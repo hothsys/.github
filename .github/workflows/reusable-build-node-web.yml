@@ -1,7 +1,7 @@
 name: Build web app (reusable)
-# Shared web build for the hothsys apps that ship a browser bundle. Install,
-# typecheck, test, then build:web, uploaded as a workflow artifact. Installers
-# use reusable-build-app.yml instead. Callers carry their own triggers (push
+# Shared build for hothsys Node-built web bundles. Install, typecheck, test,
+# then build:web, uploaded as a workflow artifact. Installers use
+# reusable-build-electron.yml instead. Callers carry their own triggers (push
 # to main + bare tags) and pass the artifact name and path.
 on:
   workflow_call:
