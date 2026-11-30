@@ -2,6 +2,21 @@
 
 To maintain clean repository histories and automate issue tracking, all work across this organization should adhere to the following development lifecycle.
 
+### 🚀 Creating a new project repo
+
+New project repos start from [hothsys/starter-template](https://github.com/hothsys/starter-template), a template repository carrying the shared basic structure: README template, `.gitignore`, Dependabot config, a CONTRIBUTING pointer and the PR summary workflow. No stack is prescribed; stack-specific tooling lands per repo as the project takes shape.
+
+1. On the [starter-template](https://github.com/hothsys/starter-template) main page, click **Use this template** above the file list, then **Create a new repository**.
+2. Set **Owner** to `hothsys`, then type the repository name and an optional description.
+3. Choose the visibility (the existing hothsys project repos are public).
+4. Leave **Include all branches** unchecked and click **Create repository from template**.
+
+First steps in the new repo:
+
+* Replace the README placeholders (project name, one-line description, overview).
+* Dependabot starts with `github-actions` only. Package ecosystems follow the org template once the repo has manifests; the rollout automation's org-level setup is tracked in [#37](https://github.com/hothsys/.github/issues/37).
+* Add the lint and security-audit callers (sections 5 and 6) when the repo has code.
+
 ### 1. 🎫 Issue Creation
 Usually each task (feature, bug, or refactor) should begin with an Issue.
 * Use the corresponding issue template (`bug.md`, `enhancement.md`, `refactor.md`).
@@ -83,7 +98,7 @@ jobs:
       issues: write
 ```
 
-**README:** new repos start from `docs/README-template.md` (Description, Features, Documentation in `docs/`, License).
+**README:** new repos start from [hothsys/starter-template](https://github.com/hothsys/starter-template), which seeds the README from `docs/README-template.md` (Description, Features, Documentation in `docs/`, License).
 
 Audit outcomes are distinct: `clean` (detected dependencies scanned with no findings),
 `findings` (issue updated and run fails), `not-applicable` (OSV-Scanner found no
