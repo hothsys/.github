@@ -1,0 +1,46 @@
+name: Build web app (reusable)
+# Shared web build for the hothsys apps that ship a browser bundle. Install,
+# typecheck, test, then build:web, uploaded as a workflow artifact. Installers
+# use reusable-build-app.yml instead. Callers carry their own triggers (push
+# to main + bare tags) and pass the artifact name and path.
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner label for the build job'
+        type: string
+        default: ubuntu-latest
+      node-version:
+        description: 'Node version for the build'
+        type: string
+        default: '24'
+      artifact-name:
+        description: 'Name of the uploaded artifact, e.g. delta-web'
+        type: string
+        required: true
+      artifact-path:
+        description: 'Web bundle paths to upload, one per line (multiline string)'
+        type: string
+        required: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+          retention-days: 14
