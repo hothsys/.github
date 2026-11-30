@@ -14,7 +14,7 @@ New project repos start from [hothsys/starter-template](https://github.com/hoths
 First steps in the new repo:
 
 * Replace the README placeholders (project name, one-line description, overview).
-* Dependabot starts with `github-actions` only; the org sync workflow opens a PR adding package ecosystems once the repo has manifests.
+* Dependabot starts with `github-actions` only. Package ecosystems follow the org template once the repo has manifests; the rollout automation's org-level setup is tracked in [#37](https://github.com/hothsys/.github/issues/37).
 * Add the lint and security-audit callers (sections 5 and 6) when the repo has code.
 
 ### 1. 🎫 Issue Creation
