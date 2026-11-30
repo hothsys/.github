@@ -1,8 +1,8 @@
 name: Build app (reusable)
 # Shared build for the hothsys Node/Electron apps. Mirrors delta's build job:
 # install, typecheck, test, package, upload the installer artifacts. Callers
-# carry their own triggers (push to main + bare tags, per the Nov 28
-# decision) and pass the artifact name and paths. A multi-OS build puts a
+# carry their own triggers (push to main + bare tags) and pass the artifact
+# name and paths. A multi-OS build puts a
 # matrix in the caller job and passes runs-on: ${{ matrix.os }}.
 on:
   workflow_call:
