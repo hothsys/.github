@@ -1,10 +1,8 @@
 # Build and release setup
 
-Standard for building, launching and releasing the hothsys apps. Free tooling only: no Apple Developer Program, no paid services. Settled in [#24](https://github.com/hothsys/.github/issues/24) (November 2026).
+Standard for building, launching and releasing the hothsys apps. Free tooling only: no Apple Developer Program, no paid services.
 
 ## Entry points
-
-Verified from clean checkouts on Nov 29, 2026:
 
 | Repo | Entry point | Notes |
 | --- | --- | --- |
