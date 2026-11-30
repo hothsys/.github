@@ -1,0 +1,47 @@
+name: Build app (reusable)
+# Shared build for the hothsys Node/Electron apps. Mirrors delta's build job:
+# install, typecheck, test, package, upload the installer artifacts. Callers
+# carry their own triggers (push to main + bare tags) and pass the artifact
+# name and paths. A multi-OS build puts a
+# matrix in the caller job and passes runs-on: ${{ matrix.os }}.
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner label for the build job'
+        type: string
+        default: ubuntu-latest
+      node-version:
+        description: 'Node version for the build'
+        type: string
+        default: '24'
+      artifact-name:
+        description: 'Name of the uploaded artifact, e.g. delta-macos-latest'
+        type: string
+        required: true
+      artifact-path:
+        description: 'Artifact paths to upload, one per line (multiline string)'
+        type: string
+        required: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dist -- --publish never
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+          retention-days: 14
