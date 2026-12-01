@@ -22,6 +22,13 @@ Usually each task (feature, bug, or refactor) should begin with an Issue.
 * Use the corresponding issue template (`bug.md`, `enhancement.md`, `refactor.md`).
 * Ensure every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
 
+#### Epics and sub-issues
+An **epic** is a parent issue for one theme. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Create sub-issue** or **Add existing issue**).
+* **Check the epic list first.** Before filing, look for an epic that already fits and attach the new issue to it.
+* **Open a new epic only for 3 or more related issues** that share a theme. One or two issues do not need an epic.
+* **One issue, one branch, one PR.** A PR closes its sub-issue only (`Closes #<sub-issue-number>`), never the epic.
+* **Closing the epic.** Close an epic only after verifying that all of its sub-issues are complete.
+
 ### 2. 🌿 Branch Naming Convention
 Branches must be lowercase, use hyphens, and include the issue number (if applicable).
 * **Format:** `<type>/#<issue-number>-<short-description>`
