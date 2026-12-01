@@ -27,7 +27,7 @@ An **epic** is a parent issue for one theme. The work itself stays in ordinary i
 * **Check the epic list first.** Before filing, look for an epic that already fits and attach the new issue to it.
 * **Open a new epic only for 3 or more related issues** that share a theme. One or two issues do not need an epic.
 * **One issue, one branch, one PR.** A PR closes its sub-issue only (`Closes #<sub-issue-number>`), never the epic.
-* **Closing the epic.** GitHub does not close a parent when its last sub-issue closes. When the last sub-issue is done, close the epic by hand.
+* **Closing the epic.** Close an epic only after verifying that all of its sub-issues are complete.
 
 ### 2. 🌿 Branch Naming Convention
 Branches must be lowercase, use hyphens, and include the issue number (if applicable).
