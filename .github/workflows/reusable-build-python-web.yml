@@ -1,0 +1,62 @@
+name: Build Python web app (reusable)
+# Shared build for the hothsys Python + static web apps. Creates a venv and
+# installs requirements.txt when present, runs the optional test command,
+# runs the optional build or packaging command, then uploads the artifact
+# with 14-day retention. Callers carry their own triggers (push to main +
+# bare tags) and pass the artifact name and path.
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner label for the build job'
+        type: string
+        default: ubuntu-latest
+      python-version:
+        description: 'Python version for the build'
+        type: string
+        default: '3.12'
+      artifact-name:
+        description: 'Name of the uploaded artifact, e.g. frayme-web'
+        type: string
+        required: true
+      artifact-path:
+        description: 'App paths to upload, one per line (multiline string)'
+        type: string
+        required: true
+      test-command:
+        description: 'Test command run after dependency install, e.g. .venv/bin/python -m pytest. Skipped when empty.'
+        type: string
+        default: ''
+      build-command:
+        description: 'Build or packaging command run after tests, e.g. sh launcher/build-app.sh. Skipped when empty.'
+        type: string
+        default: ''
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+      - name: Create venv and install dependencies
+        if: hashFiles('requirements.txt') != ''
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - name: Run tests
+        if: ${{ inputs.test-command != '' }}
+        run: ${{ inputs.test-command }}
+      - name: Build and package
+        if: ${{ inputs.build-command != '' }}
+        run: ${{ inputs.build-command }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+          retention-days: 14
