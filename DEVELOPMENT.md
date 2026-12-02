@@ -23,9 +23,10 @@ Usually each task (feature, bug, or refactor) should begin with an Issue.
 * Ensure every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
 
 #### Epics and sub-issues
-An **epic** is a parent issue for one theme. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Create sub-issue** or **Add existing issue**).
+An **epic** is a parent issue for one theme. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Create sub-issue** or **Add existing issue**). Epics live in `hothsys/.github` and are tracked on the HothSys Operations board.
 * **Check the epic list first.** Before filing, look for an epic that already fits and attach the new issue to it.
 * **Open a new epic only for 3 or more related issues** that share a theme. One or two issues do not need an epic.
+* **Standalone work stays unlinked.** Not every issue belongs to an epic; standalone and held work stays unlinked.
 * **One issue, one branch, one PR.** A PR closes its sub-issue only (`Closes #<sub-issue-number>`), never the epic.
 * **Closing the epic.** Close an epic only after verifying that all of its sub-issues are complete.
 
