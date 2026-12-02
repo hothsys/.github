@@ -12,6 +12,7 @@ Welcome to the frozen wastes of the Outer Rim. **hothsys** is an open-source dev
 *   **[Frayme](https://github.com/hothsys/frayme)**
 *   **[Foto Nerve Shatter](https://github.com/hothsys/fotonervic)**
 *   **[Sweepr](https://github.com/hothsys/sweepr)**
+*   **[CineFetch](https://github.com/hothsys/cinefetch)**
 
 ---
 
