@@ -100,13 +100,23 @@ jobs:
         with:
           token: ${{ steps.chief.outputs.token }}
 
-      - uses: anomalyco/opencode/github@v1.19.6
+      - uses: actions/cache@v4
+        id: opencode-cache
+        with:
+          path: ~/.opencode/bin
+          key: opencode-${{ runner.os }}-${{ runner.arch }}-1.19.6
+      - name: Install opencode (pinned; skips the latest-release lookup)
+        if: steps.guard.outputs.ok == 'true' && steps.opencode-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
+          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+      - name: Run opencode
         if: steps.guard.outputs.ok == 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-        with:
-          model: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
-          mentions: "@admiral-worlock"
-          use_github_token: true
+          MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
+          USE_GITHUB_TOKEN: "true"
+          MENTIONS: "@admiral-worlock"
+        run: opencode github run
