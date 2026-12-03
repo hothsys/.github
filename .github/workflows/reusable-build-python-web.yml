@@ -42,7 +42,7 @@ jobs:
       # No pip cache: setup-python errors when the dependency file is absent,
       # and callers without requirements.txt (matrix keeps dependencies.json)
       # must still build. Requirements here are small, so install uncached.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python-version }}
       - name: Create venv and install dependencies
