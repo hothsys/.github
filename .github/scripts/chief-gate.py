@@ -298,7 +298,7 @@ def apply(repo, d, stage, dry, cfg):
             r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
             print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
     if d["action"] in ("wait_human", "escalate") and d["state"] == "success" or d["action"] == "escalate":
-        if cfg["summary"] != "off" and not have_summary and not os.environ.get("_SUMMARY_SENT"):
+        if cfg["summary"] != "off" and "no-summary" not in d["labels"] and not have_summary and not os.environ.get("_SUMMARY_SENT"):
             r = subprocess.run(["gh", "workflow", "run", "chief-summary.yml", "--repo", repo, "-f", "pr=%d" % n, "-f", "sha=%s" % sha], capture_output=True, text=True)
             os.environ["_SUMMARY_SENT"] = "1"
             print("summary requested for PR #%d: %s" % (n, "ok" if r.returncode == 0 else "could not start (%s)" % (r.stderr or r.stdout).strip()[:160]))
