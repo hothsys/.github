@@ -40,7 +40,8 @@ jobs:
         if: steps.opencode-cache.outputs.cache-hit != 'true'
         run: |
           curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
-          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+      - name: Put opencode on PATH (cache restores skip the install step)
+        run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - name: Run opencode
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
@@ -76,8 +77,8 @@ jobs:
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
             echo "Trying model: $m"
-            rc=0
-            MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log || rc=$?
+            MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log
+            rc=${PIPESTATUS[0]}
             # opencode github run exits 0 even on a terminal API error (it posts
             # the error as the issue comment); the ##[error] annotation marks it.
             if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
