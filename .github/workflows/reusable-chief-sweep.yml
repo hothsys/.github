@@ -143,6 +143,37 @@ jobs:
           total=$(gh api -X GET search/issues -f q="repo:$GITHUB_REPOSITORY updated:>=$since -in:title \"Factory Digest\"" --jq '.total_count')
           if [ "${total:-0}" -gt 0 ]; then echo "active=true" >> "$GITHUB_OUTPUT"; else echo "active=false" >> "$GITHUB_OUTPUT"; fi
 
+      - name: Find or create today's Factory Digest issue
+        if: steps.quiet.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          # One issue per day, org-wide: "YYYY-MM-DD Factory Digest" on the ET date.
+          TODAY=$(TZ=America/New_York date +%F)
+          TITLE="$TODAY Factory Digest"
+          # Exact-title match over the REST list (read-your-writes, no search-index lag),
+          # so concurrent repo runs see each other's issue immediately.
+          list_titles() {
+            gh api "repos/hothsys/.github/issues?state=all&per_page=100" --paginate \
+              --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv'
+          }
+          num=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
+          if [ -z "$num" ]; then
+            url=$(gh issue create --repo hothsys/.github --title "$TITLE" \
+              --body "Daily org Factory Digest. Each repo's digest run upserts its own marked section comment (<!-- factory-digest:REPO -->) on this issue. One issue per day, org-wide.")
+            num=${url##*/}
+            # Race recheck: if a same-title issue with a lower number now exists,
+            # close ours as the duplicate and use the lower. Both racers converge.
+            winner=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
+            if [ -n "$winner" ] && [ "$winner" != "$num" ]; then
+              gh issue close "$num" --repo hothsys/.github \
+                --comment "Duplicate of #$winner: two digest runs created today's issue at the same time; using #$winner."
+              num=$winner
+            fi
+          fi
+          echo "DIGEST_ISSUE_NUMBER=$num" >> "$GITHUB_ENV"
+          echo "Today's Factory Digest issue: #$num"
+
       - uses: actions/checkout@v6
         if: steps.quiet.outputs.active == 'true'
         with: { token: "${{ steps.chief.outputs.token }}" }
@@ -168,11 +199,12 @@ jobs:
           FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           PROMPT: |
             You are Admiral Worlock. Follow AGENTS.md. Post this repository's section
-            of the org Factory Digest: the pinned issue titled "Factory Digest" in
-            hothsys/.github. Find the comment that carries the marker
-            <!-- factory-digest:REPO --> with this repository's name in place of REPO;
-            update that comment in place if it exists, otherwise create ONE new
-            comment starting with the marker. Section: what merged in this repository
+            of the org Factory Digest: today's issue in hothsys/.github, one issue per
+            day titled "YYYY-MM-DD Factory Digest". Its number is in the
+            DIGEST_ISSUE_NUMBER environment variable; act on exactly that issue. Find
+            the comment that carries the marker <!-- factory-digest:REPO --> with this
+            repository's name in place of REPO; update that comment in place if it
+            exists, otherwise create ONE new comment starting with the marker. Section: what merged in this repository
             in the last 24 hours, what is stuck and why, and what needs the human.
             Flag dependabot security updates explicitly either way: list the ones
             that merged, and name the ones still waiting with the action needed.
