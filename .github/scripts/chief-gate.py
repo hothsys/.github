@@ -127,11 +127,11 @@ def ci_state(check_runs, statuses):
     if wait: return "pending"
     return "passing" if total else "none"
 
-def risk_of(files, lines, labels, owner_globs):
+def risk_of(files, lines, labels, owner_globs, high_globs=None):
     reasons = []
     if lines > TOO_BIG:
         return "high", ["too big (%d changed lines)" % lines]
-    high = [f for f in files if matches(f, HIGH_GLOBS) or matches(f, owner_globs)]
+    high = [f for f in files if matches(f, high_globs or HIGH_GLOBS) or matches(f, owner_globs)]
     if high:
         risk = "high"; reasons.append("sensitive path: " + high[0])
     elif files and all(matches(f, LOW_GLOBS) for f in files) and lines <= LOW_MAX_LINES and len(files) <= LOW_MAX_FILES:
@@ -165,7 +165,10 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     head = pr["head"]["sha"]
     labels = [l["name"] for l in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
-    risk, risk_reasons = risk_of(files, lines, labels, owner_globs)
+    actions_bump = dep_bot and bool(files) and all(f.startswith(".github/workflows/") for f in files)
+    globs = [g for g in HIGH_GLOBS if g != ".github/**"] if actions_bump else HIGH_GLOBS
+    risk, risk_reasons = risk_of(files, lines, labels, owner_globs, globs)
+    if actions_bump: risk_reasons.append("dependabot actions bump, touches only .github/workflows")
     latest = latest_reviews(reviews, author, cfg["bot"], cfg["approvers"])
     approved_now = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") == head]
     approved_old = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") != head]
@@ -195,7 +198,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     if escalate:
         action = "escalate"
     elif state == "success" and dep_bot:
-        if cfg["stage"] == "2" and bump in ("patch", "minor") and risk != "high" and ci == "passing" and not held:
+        if cfg["stage"] == "2" and (bump in ("patch", "minor") or (bump == "major" and actions_bump)) and risk != "high" and ci == "passing" and not held:
             action = "merge"
         else:
             action = "wait_human"
@@ -206,7 +209,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             action = "wait_human"
     if risk == "high" and state == "success": action = "wait_human" if action != "escalate" else action
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
-            "dep_bot": dep_bot, "bump": bump,
+            "dep_bot": dep_bot, "bump": bump, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels}
 
@@ -215,7 +218,7 @@ def next_step_text(d, stage):
         return "Admiral Worlock will merge this dependency bump (%s), no peer approval needed." % d["bump"]
     if d["action"] == "merge": return "Admiral Worlock will merge this one (risk:low, everything green)."
     if d["action"] == "wait_human" and d.get("dep_bot"):
-        if d["bump"] == "major": return "Major version bump: a human merges."
+        if d["bump"] == "major" and not d.get("actions_bump"): return "Major version bump: a human merges."
         if d["bump"] is None and d["ci"] == "passing": return "The version bump could not be parsed: a human merges."
         if d["ci"] != "passing": return "Waiting on green CI before this dependency bump can merge."
         return "Ready for a human to press Merge."
