@@ -44,7 +44,8 @@ jobs:
         if: steps.opencode-cache.outputs.cache-hit != 'true'
         run: |
           curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
-          echo "$HOME/.opencode/bin" >> $GITHUB_PATH
+      - name: Put opencode on PATH (cache restores skip the install step)
+        run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - name: Run opencode
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
