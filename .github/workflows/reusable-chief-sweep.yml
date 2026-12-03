@@ -54,7 +54,7 @@ jobs:
       # first, capped per run, and give each untriaged issue the standard outcome.
       # Anything already assigned or agent-labeled is skipped, so a quiet sweep
       # costs nothing and a new repo gets its backlog triaged on adoption.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: opencode-cache
         with:
           path: ~/.opencode/bin
@@ -177,7 +177,7 @@ jobs:
       - uses: actions/checkout@v6
         if: steps.quiet.outputs.active == 'true'
         with: { token: "${{ steps.chief.outputs.token }}" }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: opencode-cache
         with:
           path: ~/.opencode/bin
