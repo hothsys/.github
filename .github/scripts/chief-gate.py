@@ -9,6 +9,8 @@ For each open pull request it checks, with plain GitHub data:
   - are the reviewers going back and forth too long?
 Then it (a) keeps ONE report comment up to date, (b) sets risk labels, and in stage 2
 (c) sets the commit status "chief-of-staff" and (d) merges risk:low PRs that are fully green.
+Dependency-bot PRs (dependabot, renovate) need no peer approval: at stage 2 they merge
+when CI is passing, the bump is patch or minor, and risk is not high; majors stay human.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1" or "2"), APPROVERS (JSON list of logins),
 BOT_LOGIN, CHIEF_SUMMARY ("on" or "off"). Optional flag: --dry-run (print decisions, change nothing).
@@ -20,7 +22,7 @@ MARK_SUMMARY = "admiral-worlock-summary sha="
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
-SKIP_AUTHORS = {"dependabot[bot]", "renovate[bot]"}
+DEPENDENCY_BOTS = {"dependabot[bot]", "renovate[bot]"}
 
 HIGH_GLOBS = [".github/**", "**/auth/**", "**/migrations/**", "infra/**", "**/infra/**", "terraform/**", "**/terraform/**",
               "**/Dockerfile", "**/docker-compose*", "**/.env*", "**/*secret*"]
@@ -142,8 +144,24 @@ def risk_of(files, lines, labels, owner_globs):
         elif lab == "risk:medium" and order[risk] < 1: risk = "medium"; reasons.append("labeled risk:medium")
     return risk, reasons
 
+def parse_bump(title):
+    """Semver delta of a dependency-bot title ("... from A to B ..."). Returns
+    "major", "minor", "patch" or None when the versions cannot be parsed."""
+    m = re.search(r"from\s+\D*([0-9][0-9A-Za-z.\-+]*)\s+to\s+\D*([0-9][0-9A-Za-z.\-+]*)", title or "")
+    if not m: return None
+    def ver(v):
+        nums = re.findall(r"\d+", v)
+        return tuple(int(x) for x in (nums + ["0", "0", "0"])[:3]) if nums else None
+    a, b = ver(m.group(1)), ver(m.group(2))
+    if a is None or b is None or a == b: return None
+    if a[0] != b[0]: return "major"
+    if a[1] != b[1]: return "minor"
+    return "patch"
+
 def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
     author = pr["user"]["login"]
+    dep_bot = author in DEPENDENCY_BOTS
+    bump = parse_bump(pr.get("title")) if dep_bot else None
     head = pr["head"]["sha"]
     labels = [l["name"] for l in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
@@ -162,17 +180,25 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
 
     if changes: state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
     elif ci == "failing": state, why = "failure", "CI is failing"
-    elif not approved_now:
+    elif not approved_now and not dep_bot:
         state = "pending"
         why = "waiting for a peer approval on the latest commit" + (" (the approval is for an older commit)" if approved_old else "")
     elif unresolved > 0: state, why = "pending", "%d unresolved review thread(s)" % unresolved
     elif ci == "pending": state, why = "pending", "CI is still running"
+    elif dep_bot:
+        state = "success"
+        why = ("dependency bump (%s), no peer approval needed" % bump) if bump else "dependency bump, but the version delta could not be parsed"
     else: state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
 
-    escalate = (not approved_now) and (n_changes >= MAX_CHANGE_REQUESTS or n_reviews >= MAX_REVIEWS)
+    escalate = (not approved_now) and not dep_bot and (n_changes >= MAX_CHANGE_REQUESTS or n_reviews >= MAX_REVIEWS)
     action = "wait"
     if escalate:
         action = "escalate"
+    elif state == "success" and dep_bot:
+        if cfg["stage"] == "2" and bump in ("patch", "minor") and risk != "high" and ci == "passing" and not held:
+            action = "merge"
+        else:
+            action = "wait_human"
     elif state == "success":
         if cfg["stage"] == "2" and risk == "low" and ci == "passing" and not held:
             action = "merge"
@@ -180,11 +206,19 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             action = "wait_human"
     if risk == "high" and state == "success": action = "wait_human" if action != "escalate" else action
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
+            "dep_bot": dep_bot, "bump": bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels}
 
 def next_step_text(d, stage):
+    if d["action"] == "merge" and d.get("dep_bot"):
+        return "Admiral Worlock will merge this dependency bump (%s), no peer approval needed." % d["bump"]
     if d["action"] == "merge": return "Admiral Worlock will merge this one (risk:low, everything green)."
+    if d["action"] == "wait_human" and d.get("dep_bot"):
+        if d["bump"] == "major": return "Major version bump: a human merges."
+        if d["bump"] is None and d["ci"] == "passing": return "The version bump could not be parsed: a human merges."
+        if d["ci"] != "passing": return "Waiting on green CI before this dependency bump can merge."
+        return "Ready for a human to press Merge."
     if d["action"] == "escalate": return "The reviewers are going back and forth. A human needs to decide."
     if d["action"] == "wait_human":
         who = "A human must review and merge it (high risk)." if d["risk"] == "high" else "Ready for a human to press Merge."
@@ -197,7 +231,8 @@ def report_body(d, stage):
     lines = [MARK_REPORT, "### Admiral Worlock: gate report", "",
              "| Check | Result |", "|---|---|",
              "| Risk | **%s** (%d files, %d changed lines)%s |" % (d["risk"], d["files"], d["lines"], (" - " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
-             "| Peer approval on latest commit | %s |" % (("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else "not yet"),
+             "| Peer approval on latest commit | %s |" % (("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not required (dependency bot)" if d.get("dep_bot") else "not yet")),
+             ] + (["| Dependency bump | %s |" % d["bump"]] if d.get("dep_bot") else []) + [
              "| Changes requested | %s |" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
              "| CI | %s |" % {"passing": "passing", "pending": "still running", "failing": "failing", "none": "no checks found"}[d["ci"]],
              "| Unresolved review threads | %d |" % d["unresolved"],
@@ -212,7 +247,6 @@ def collect(repo, number, cfg):
     pr = api("repos/%s/pulls/%d" % (repo, number))
     if pr["state"] != "open" or pr.get("draft"): return None, "closed or draft"
     if pr["head"]["repo"] is None or pr["head"]["repo"]["full_name"] != repo: return None, "fork"
-    if pr["user"]["login"] in SKIP_AUTHORS: return None, "dependency bot"
     if any(l["name"] == "no-chief" for l in pr.get("labels", [])): return None, "no-chief label"
     files = [f["filename"] for f in api("repos/%s/pulls/%d/files?per_page=100" % (repo, number), paginate=True)]
     reviews = api("repos/%s/pulls/%d/reviews?per_page=100" % (repo, number), paginate=True)
