@@ -24,7 +24,7 @@ on:
         type: string
         required: true
       test-command:
-        description: 'Test command run after dependency install, e.g. .venv/bin/python -m pytest. Skipped when empty.'
+        description: 'Test command run after dependency install, e.g. .venv/bin/python -m pytest. Skipped when empty. No requirements.txt means no .venv: do not reference it here.'
         type: string
         default: ''
       build-command:
@@ -39,10 +39,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+      # No pip cache: setup-python errors when the dependency file is absent,
+      # and callers without requirements.txt (matrix keeps dependencies.json)
+      # must still build. Requirements here are small, so install uncached.
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python-version }}
-          cache: pip
       - name: Create venv and install dependencies
         if: hashFiles('requirements.txt') != ''
         run: |
