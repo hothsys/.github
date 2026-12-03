@@ -114,7 +114,7 @@ def latest_reviews(reviews, author, bot, approvers):
 def ci_state(check_runs, statuses):
     bad, wait, total = 0, 0, 0
     for c in check_runs or []:
-        if (c.get("name") or "").lower().startswith(OWN_CHECK_PREFIX): continue
+        if OWN_CHECK_PREFIX in (c.get("name") or "").lower(): continue
         total += 1
         if c.get("status") != "completed": wait += 1
         elif c.get("conclusion") not in ("success", "neutral", "skipped"): bad += 1
