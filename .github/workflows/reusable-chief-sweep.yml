@@ -1,0 +1,93 @@
+name: admiral-worlock-sweep (reusable)
+# Hourly nudges for stuck work, plus a daily morning report. The caller carries
+# the two schedule triggers and calls this workflow twice, once per mode:
+#   sweep:  if github.event.schedule == '7 * * * *', inputs.mode = sweep
+#   digest: if github.event.schedule == '0 12 * * *', inputs.mode = digest
+# The digest job posts on the pinned "Factory Digest" issue; create it in the
+# repo first. Both jobs skip the model entirely when nothing is happening.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "sweep (hourly nudges) or digest (daily report)"
+        required: true
+        type: string
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
+      CHIEF_OPENROUTER_KEY:
+        required: true
+
+jobs:
+  sweep:
+    if: inputs.mode == 'sweep' && vars.FACTORY_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}" }
+
+      - name: Is anything in flight?
+        id: idle
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          n_issues=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "status:in-progress" --state open --json number --jq 'length')
+          n_prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number --jq 'length')
+          if [ "$((n_issues + n_prs))" -gt 0 ]; then echo "busy=true" >> "$GITHUB_OUTPUT"; else echo "busy=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v6
+        if: steps.idle.outputs.busy == 'true'
+        with: { token: "${{ steps.chief.outputs.token }}" }
+      - uses: anomalyco/opencode/github@v1.19.6
+        if: steps.idle.outputs.busy == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+          GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        with:
+          model: ${{ vars.CHIEF_MODEL_CHEAP }}
+          use_github_token: true
+          prompt: |
+            You are Admiral Worlock. Follow AGENTS.md. List open issues labeled
+            status:in-progress and open PRs. For anything with no activity for 3 hours,
+            add a short nudge comment that @mentions the owner agent once. Muse only
+            checks hourly, so allow it extra time. Never nudge the same item twice in
+            24 hours. Use gh.
+
+  digest:
+    if: inputs.mode == 'digest' && vars.FACTORY_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}" }
+
+      - name: Did anything happen in the last 24 hours?
+        id: quiet
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          n_issues=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search "updated:>=$since" --json number --jq 'length')
+          n_prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --search "updated:>=$since" --json number --jq 'length')
+          if [ "$((n_issues + n_prs))" -gt 0 ]; then echo "active=true" >> "$GITHUB_OUTPUT"; else echo "active=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@v6
+        if: steps.quiet.outputs.active == 'true'
+        with: { token: "${{ steps.chief.outputs.token }}" }
+      - uses: anomalyco/opencode/github@v1.19.6
+        if: steps.quiet.outputs.active == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+          GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        with:
+          model: ${{ vars.CHIEF_MODEL_CHEAP }}
+          use_github_token: true
+          prompt: |
+            You are Admiral Worlock. Follow AGENTS.md. Post ONE new comment on the pinned
+            issue "Factory Digest" using gh: what merged in the last 24 hours, what is
+            stuck and why, and what needs the human. Under 15 lines.
