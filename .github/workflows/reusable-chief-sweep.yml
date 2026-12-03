@@ -83,7 +83,11 @@ jobs:
           model: ${{ vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
           use_github_token: true
           prompt: |
-            You are Admiral Worlock. Follow AGENTS.md. Post ONE new comment on the pinned
-            issue "Factory Digest" using gh: what merged in the last 24 hours, what is
-            stuck and why, and what needs the human. Under 15 lines. Start the comment
-            with @hgosalia so he gets notified.
+            You are Admiral Worlock. Follow AGENTS.md. Post this repository's section
+            of the org Factory Digest: the pinned issue titled "Factory Digest" in
+            hothsys/.github. Find the comment that carries the marker
+            <!-- factory-digest:REPO --> with this repository's name in place of REPO;
+            update that comment in place if it exists, otherwise create ONE new
+            comment starting with the marker. Section: what merged in this repository
+            in the last 24 hours, what is stuck and why, and what needs the human.
+            Under 15 lines. Start the section with @hgosalia so he gets notified.
