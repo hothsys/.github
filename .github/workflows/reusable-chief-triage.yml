@@ -109,10 +109,13 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
-      - name: Remove failure comments the handler posted
-        # The opencode handler posts the raw error text as an issue comment when a
-        # model dies, and it is a pinned binary we cannot patch. On failure the issue
-        # should carry nothing: delete this run's failure comments after the loop.
+      - name: Leave exactly one bot comment on the event issue
+        # The opencode handler always posts the model's final response as a comment,
+        # and on failure it also posts the raw error text; models sometimes post their
+        # own comments on top. The handler is a pinned binary we cannot patch, so the
+        # one-comment rule is enforced here: after the loop, delete this run's failure
+        # dumps and every earlier bot duplicate, keeping only the newest (the final
+        # response).
         if: always()
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
@@ -120,9 +123,12 @@ jobs:
           N=${{ github.event.issue.number }}
           since=$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
           gh api "repos/${{ github.repository }}/issues/$N/comments?per_page=100&since=$since" \
-            --jq '.[] | select(.user.login == "admiral-worlock[bot]") | select(.body | test("APIError|AI_APICallError|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]")) | .id' \
+            --jq '([.[] | select(.user.login == "admiral-worlock[bot]")] | sort_by(.created_at)) as $b
+              | ($b | map(select(.body | test("APIError|AI_APICallError|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]")) | .id)) as $fail
+              | ($b | map(select(.body | test("APIError|AI_APICallError|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]") | not) | .id)) as $ok
+              | ($fail + ($ok[:-1])) | .[]' \
             | while read -r id; do
-                echo "Deleting failure comment $id from issue #$N"
+                echo "Deleting extra bot comment $id from issue #$N"
                 gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"
               done
       - name: Verify the triage landed on the event issue
