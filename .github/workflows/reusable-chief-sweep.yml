@@ -30,7 +30,7 @@ jobs:
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
-        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}" }
+        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
 
       # Run the script from THIS repo at the commit the caller pinned (v2 tag),
       # never from the caller's working tree. GITHUB_WORKFLOW_SHA is that commit.
@@ -124,7 +124,7 @@ jobs:
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
-        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}" }
+        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
 
       - name: Did anything happen in the last 24 hours?
         id: quiet
