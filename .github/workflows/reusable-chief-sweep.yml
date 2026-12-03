@@ -120,4 +120,6 @@ jobs:
             update that comment in place if it exists, otherwise create ONE new
             comment starting with the marker. Section: what merged in this repository
             in the last 24 hours, what is stuck and why, and what needs the human.
+            Flag dependabot security updates explicitly either way: list the ones
+            that merged, and name the ones still waiting with the action needed.
             Under 15 lines. Start the section with @hgosalia so he gets notified.
