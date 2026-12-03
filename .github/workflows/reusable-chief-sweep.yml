@@ -99,8 +99,14 @@ jobs:
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
             echo "Trying model: $m"
-            MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log
+            # Per-model wall-clock budget: a healthy nemotron digest run measured ~110s,
+            # so 150s leaves headroom while a saturated primary stops chewing for ~4 minutes.
+            MODEL="$m" timeout 150 opencode github run 2>&1 | tee /tmp/opencode-run.log
             rc=${PIPESTATUS[0]}
+            if [ "$rc" -eq 124 ]; then
+              echo "Time budget (150s) exhausted on $m; trying the next model."
+              continue
+            fi
             # opencode github run exits 0 even on a terminal API error (it posts
             # the error as the issue comment); the ##[error] annotation marks it.
             if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
@@ -181,8 +187,14 @@ jobs:
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
             echo "Trying model: $m"
-            MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log
+            # Per-model wall-clock budget: a healthy nemotron digest run measured ~110s,
+            # so 150s leaves headroom while a saturated primary stops chewing for ~4 minutes.
+            MODEL="$m" timeout 150 opencode github run 2>&1 | tee /tmp/opencode-run.log
             rc=${PIPESTATUS[0]}
+            if [ "$rc" -eq 124 ]; then
+              echo "Time budget (150s) exhausted on $m; trying the next model."
+              continue
+            fi
             # opencode github run exits 0 even on a terminal API error (it posts
             # the error as the issue comment); the ##[error] annotation marks it.
             if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
