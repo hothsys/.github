@@ -41,7 +41,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         with:
-          model: ${{ vars.CHIEF_MODEL_CHEAP }}
+          model: ${{ vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
           use_github_token: true
           prompt: |
             You are Admiral Worlock. Follow AGENTS.md. Write ONE comment on pull request
