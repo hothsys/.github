@@ -1,0 +1,50 @@
+name: admiral-worlock-gate (reusable)
+# Shared gate logic for every repo. Lives in hothsys/.github; each repo calls it
+# from a thin .github/workflows/chief-gate.yml caller that carries the triggers
+# (pull_request_target, pull_request_review, workflow_run for "CI", a 15-minute
+# schedule, workflow_dispatch) and the concurrency group gate-<pr number or 'all'>.
+# The caller file must be named chief-gate.yml: the respond workflow's recheck job
+# dispatches it by that name.
+# The gate script is .github/scripts/chief-gate.py in THIS repo, checked out at the
+# exact commit the caller pinned, so workflow and script versions never drift.
+on:
+  workflow_call:
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  gate:
+    name: admiral-worlock-gate
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      github.actor != 'admiral-worlock[bot]' &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      # Run the script from THIS repo at the commit the caller pinned (v2 tag),
+      # never from the PR's own code. GITHUB_WORKFLOW_SHA is that commit.
+      - uses: actions/checkout@v6
+        with:
+          repository: hothsys/.github
+          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          path: .chief-src
+
+      - name: Run the gate
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGE: ${{ vars.CHIEF_STAGE || '1' }}
+          APPROVERS: ${{ vars.TRUSTED_ACTORS || '[]' }}
+          CHIEF_SUMMARY: ${{ vars.CHIEF_SUMMARY || 'on' }}
+          BOT_LOGIN: admiral-worlock[bot]
+        run: python3 .chief-src/.github/scripts/chief-gate.py

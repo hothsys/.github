@@ -1,0 +1,112 @@
+name: admiral-worlock-respond (reusable)
+# Answers @admiral-worlock in issue comments, PR comments and inline PR review
+# comments. The caller carries the triggers (issue_comment created,
+# pull_request_review_comment created) and the concurrency group
+# respond-<issue or pr number>, and must live in a repo that also has a
+# chief-gate.yml caller: the recheck job dispatches the gate by that file name.
+on:
+  workflow_call:
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
+      CHIEF_OPENROUTER_KEY:
+        required: true
+
+jobs:
+  ping:
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      github.actor != 'admiral-worlock[bot]' &&
+      startsWith(github.event.comment.body, '@admiral-worlock ping') &&
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
+       contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
+    runs-on: ubuntu-latest
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          WHO: ${{ github.actor }}
+        run: |
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "pong. Admiral Worlock heard $WHO at $(date -u +%H:%M) UTC."
+
+  recheck:
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      github.actor != 'admiral-worlock[bot]' &&
+      startsWith(github.event.comment.body, '@admiral-worlock recheck') &&
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
+       contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
+    runs-on: ubuntu-latest
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          gh workflow run chief-gate.yml --repo "$GITHUB_REPOSITORY"
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "Rechecking every open PR now. The gate report on each PR will update in a minute or two."
+
+  respond:
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      github.actor != 'admiral-worlock[bot]' &&
+      contains(github.event.comment.body, '@admiral-worlock') &&
+      !startsWith(github.event.comment.body, '@admiral-worlock ping') &&
+      !startsWith(github.event.comment.body, '@admiral-worlock recheck') &&
+      (github.event_name == 'issue_comment' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
+       contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Loop guard (at most 8 replies per thread in 2 hours)
+        id: guard
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          since=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" | jq -s --arg since "$since" '[.[][] | select(.user.login == "admiral-worlock[bot]" and .created_at > $since)] | length')
+          if [ "$n" -ge 8 ]; then echo "ok=false" >> "$GITHUB_OUTPUT"; else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Hand over to a human if the cap is hit
+        if: steps.guard.outputs.ok == 'false'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-human
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "I have replied 8 times in this thread in the last 2 hours, so I am pausing here and handing over to a human."
+
+      - uses: actions/checkout@v6
+        if: steps.guard.outputs.ok == 'true'
+        with:
+          token: ${{ steps.chief.outputs.token }}
+
+      - uses: anomalyco/opencode/github@v1.19.6
+        if: steps.guard.outputs.ok == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+          GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        with:
+          model: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP }}
+          mentions: "@admiral-worlock"
+          use_github_token: true
