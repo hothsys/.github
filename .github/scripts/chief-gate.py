@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Admiral Worlock gate: the referee that uses NO AI.
+
+For each open pull request it checks, with plain GitHub data:
+  - has another trusted reviewer approved the CURRENT commit?
+  - did anyone request changes? are there unresolved review threads?
+  - is CI passing, still running, failing, or missing?
+  - how risky are the changed files (low / medium / high)?
+  - are the reviewers going back and forth too long?
+Then it (a) keeps ONE report comment up to date, (b) sets risk labels, and in stage 2
+(c) sets the commit status "chief-of-staff" and (d) merges risk:low PRs that are fully green.
+
+Environment: GH_TOKEN, REPO (owner/name), STAGE ("1" or "2"), APPROVERS (JSON list of logins),
+BOT_LOGIN, CHIEF_SUMMARY ("on" or "off"). Optional flag: --dry-run (print decisions, change nothing).
+"""
+import json, os, re, subprocess, sys, time
+
+MARK_REPORT = "<!-- admiral-worlock-gate -->"
+MARK_SUMMARY = "admiral-worlock-summary sha="
+OWN_STATUS = "chief-of-staff"
+OWN_CHECK_PREFIX = "admiral-worlock"
+TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
+SKIP_AUTHORS = {"dependabot[bot]", "renovate[bot]"}
+
+HIGH_GLOBS = [".github/**", "**/auth/**", "**/migrations/**", "infra/**", "**/infra/**", "terraform/**", "**/terraform/**",
+              "**/Dockerfile", "**/docker-compose*", "**/.env*", "**/*secret*"]
+LOW_GLOBS = ["docs/**", "**/docs/**", "**/*.md", "tests/**", "**/tests/**", "test/**", "**/test/**",
+             "**/*_test.*", "**/test_*.*", "**/*.test.*", "**/*.spec.*"]
+LOW_MAX_LINES, LOW_MAX_FILES, TOO_BIG = 100, 10, 1500
+MAX_CHANGE_REQUESTS, MAX_REVIEWS = 3, 8
+
+
+# ---------- small helpers ----------
+def _rx(pat):
+    out, i = "", 0
+    while i < len(pat):
+        if pat.startswith("**/", i): out += "(?:.*/)?"; i += 3
+        elif pat.startswith("**", i): out += ".*"; i += 2
+        elif pat[i] == "*": out += "[^/]*"; i += 1
+        elif pat[i] == "?": out += "[^/]"; i += 1
+        else: out += re.escape(pat[i]); i += 1
+    return re.compile("^" + out + "$")
+
+def matches(path, globs):
+    return any(_rx(g).match(path) for g in globs)
+
+def codeowners_globs(text):
+    """Approximate CODEOWNERS parsing. A lone '*' line (everything) is ignored on purpose."""
+    globs = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"): continue
+        pat = line.split()[0]
+        if pat in ("*", "/*", "**"): continue
+        anchored = pat.startswith("/")
+        pat = pat.lstrip("/")
+        base = pat if anchored else "**/" + pat
+        if pat.endswith("/"): globs.append(base + "**")
+        else: globs += [base, base.rstrip("/") + "/**"]
+    return globs
+
+def parse_json_stream(text):
+    dec, i, out = json.JSONDecoder(), 0, []
+    text = text.strip()
+    while i < len(text):
+        obj, j = dec.raw_decode(text, i)
+        out.append(obj)
+        i = j
+        while i < len(text) and text[i].isspace(): i += 1
+    return out
+
+def gh(args, check=True, stdin=None):
+    r = subprocess.run(["gh"] + args, capture_output=True, text=True, input=stdin)
+    if check and r.returncode != 0:
+        raise RuntimeError("gh %s failed: %s" % (" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+    return r.stdout
+
+def api(path, paginate=False, method=None, fields=None):
+    args = ["api", path]
+    if paginate: args.append("--paginate")
+    if method: args += ["-X", method]
+    for k, v in (fields or {}).items(): args += ["-f", "%s=%s" % (k, v)]
+    out = gh(args)
+    if not out.strip(): return None
+    objs = parse_json_stream(out)
+    if paginate:
+        merged = []
+        for o in objs:
+            if isinstance(o, list): merged += o
+            elif isinstance(o, dict):
+                for key in ("check_runs", "statuses"):
+                    if key in o: merged += o[key]
+                if not any(k in o for k in ("check_runs", "statuses")): merged.append(o)
+        return merged
+    return objs[0]
+
+
+# ---------- the decision (pure function, easy to test) ----------
+def latest_reviews(reviews, author, bot, approvers):
+    latest = {}
+    for r in sorted(reviews, key=lambda r: r.get("submitted_at") or ""):
+        login = (r.get("user") or {}).get("login")
+        if not login or login == author or login == bot: continue
+        trusted = login in approvers or r.get("author_association") in TRUSTED_ASSOC
+        if not trusted: continue
+        st = r.get("state")
+        if st == "PENDING": continue
+        if st == "COMMENTED" and login in latest: continue
+        latest[login] = r
+    return latest
+
+def ci_state(check_runs, statuses):
+    bad, wait, total = 0, 0, 0
+    for c in check_runs or []:
+        if (c.get("name") or "").lower().startswith(OWN_CHECK_PREFIX): continue
+        total += 1
+        if c.get("status") != "completed": wait += 1
+        elif c.get("conclusion") not in ("success", "neutral", "skipped"): bad += 1
+    for s in statuses or []:
+        if s.get("context") == OWN_STATUS: continue
+        total += 1
+        if s.get("state") in ("failure", "error"): bad += 1
+        elif s.get("state") == "pending": wait += 1
+    if bad: return "failing"
+    if wait: return "pending"
+    return "passing" if total else "none"
+
+def risk_of(files, lines, labels, owner_globs):
+    reasons = []
+    if lines > TOO_BIG:
+        return "high", ["too big (%d changed lines)" % lines]
+    high = [f for f in files if matches(f, HIGH_GLOBS) or matches(f, owner_globs)]
+    if high:
+        risk = "high"; reasons.append("sensitive path: " + high[0])
+    elif files and all(matches(f, LOW_GLOBS) for f in files) and lines <= LOW_MAX_LINES and len(files) <= LOW_MAX_FILES:
+        risk = "low"
+    else:
+        risk = "medium"
+    order = {"low": 0, "medium": 1, "high": 2}
+    for lab in labels:
+        if lab == "risk:high": risk = "high"; reasons.append("labeled risk:high")
+        elif lab == "risk:medium" and order[risk] < 1: risk = "medium"; reasons.append("labeled risk:medium")
+    return risk, reasons
+
+def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
+    author = pr["user"]["login"]
+    head = pr["head"]["sha"]
+    labels = [l["name"] for l in pr.get("labels", [])]
+    lines = pr.get("additions", 0) + pr.get("deletions", 0)
+    risk, risk_reasons = risk_of(files, lines, labels, owner_globs)
+    latest = latest_reviews(reviews, author, cfg["bot"], cfg["approvers"])
+    approved_now = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") == head]
+    approved_old = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") != head]
+    changes = [l for l, r in latest.items() if r["state"] == "CHANGES_REQUESTED"]
+    counted = [r for r in reviews if (r.get("user") or {}).get("login") not in (author, cfg["bot"], None)
+               and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
+               and ((r["user"]["login"] in cfg["approvers"]) or r.get("author_association") in TRUSTED_ASSOC)]
+    n_reviews = len(counted)
+    n_changes = len([r for r in counted if r["state"] == "CHANGES_REQUESTED"])
+    ci = ci_state(check_runs, statuses)
+    held = "needs-human" in labels
+
+    if changes: state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
+    elif ci == "failing": state, why = "failure", "CI is failing"
+    elif not approved_now:
+        state = "pending"
+        why = "waiting for a peer approval on the latest commit" + (" (the approval is for an older commit)" if approved_old else "")
+    elif unresolved > 0: state, why = "pending", "%d unresolved review thread(s)" % unresolved
+    elif ci == "pending": state, why = "pending", "CI is still running"
+    else: state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
+
+    escalate = (not approved_now) and (n_changes >= MAX_CHANGE_REQUESTS or n_reviews >= MAX_REVIEWS)
+    action = "wait"
+    if escalate:
+        action = "escalate"
+    elif state == "success":
+        if cfg["stage"] == "2" and risk == "low" and ci == "passing" and not held:
+            action = "merge"
+        else:
+            action = "wait_human"
+    if risk == "high" and state == "success": action = "wait_human" if action != "escalate" else action
+    return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
+            "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
+            "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels}
+
+def next_step_text(d, stage):
+    if d["action"] == "merge": return "Admiral Worlock will merge this one (risk:low, everything green)."
+    if d["action"] == "escalate": return "The reviewers are going back and forth. A human needs to decide."
+    if d["action"] == "wait_human":
+        who = "A human must review and merge it (high risk)." if d["risk"] == "high" else "Ready for a human to press Merge."
+        if d["risk"] == "low" and stage != "2": who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
+        if d["held"]: who += " (Held: the needs-human label is on.)"
+        return who
+    return "Waiting. Nothing for a human to do yet."
+
+def report_body(d, stage):
+    lines = [MARK_REPORT, "### Admiral Worlock: gate report", "",
+             "| Check | Result |", "|---|---|",
+             "| Risk | **%s** (%d files, %d changed lines)%s |" % (d["risk"], d["files"], d["lines"], (" - " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
+             "| Peer approval on latest commit | %s |" % (("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else "not yet"),
+             "| Changes requested | %s |" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
+             "| CI | %s |" % {"passing": "passing", "pending": "still running", "failing": "failing", "none": "no checks found"}[d["ci"]],
+             "| Unresolved review threads | %d |" % d["unresolved"],
+             "| Review activity | %d reviews, %d asking for changes |" % (d["n_reviews"], d["n_changes"]),
+             "", "**Verdict:** %s." % d["why"], "", "**Next step:** %s" % next_step_text(d, stage), "",
+             "<sub>Updated for commit %s. Stage %s%s. This report is made by a script, not an AI.</sub>" % (d["head"][:7], stage, " (report only)" if stage != "2" else "")]
+    return "\n".join(lines)
+
+
+# ---------- talking to GitHub ----------
+def collect(repo, number, cfg):
+    pr = api("repos/%s/pulls/%d" % (repo, number))
+    if pr["state"] != "open" or pr.get("draft"): return None, "closed or draft"
+    if pr["head"]["repo"] is None or pr["head"]["repo"]["full_name"] != repo: return None, "fork"
+    if pr["user"]["login"] in SKIP_AUTHORS: return None, "dependency bot"
+    if any(l["name"] == "no-chief" for l in pr.get("labels", [])): return None, "no-chief label"
+    files = [f["filename"] for f in api("repos/%s/pulls/%d/files?per_page=100" % (repo, number), paginate=True)]
+    reviews = api("repos/%s/pulls/%d/reviews?per_page=100" % (repo, number), paginate=True)
+    owner, name = repo.split("/")
+    q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}"
+    g = json.loads(gh(["api", "graphql", "-f", "query=" + q, "-F", "owner=" + owner, "-F", "name=" + name, "-F", "number=%d" % number]))
+    threads = g["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    unresolved = len([t for t in threads if not t["isResolved"]])
+    sha = pr["head"]["sha"]
+    check_runs = api("repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), paginate=True)
+    statuses = api("repos/%s/commits/%s/status?per_page=100" % (repo, sha), paginate=True)
+    owners_txt = ""
+    r = subprocess.run(["gh", "api", "repos/%s/contents/.github/CODEOWNERS?ref=%s" % (repo, pr["base"]["ref"]), "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True)
+    if r.returncode == 0: owners_txt = r.stdout
+    return (pr, files, reviews, unresolved, check_runs, statuses, codeowners_globs(owners_txt)), None
+
+def pr_numbers(repo):
+    path, ev = os.environ.get("GITHUB_EVENT_PATH"), {}
+    if path and os.path.exists(path): ev = json.load(open(path))
+    nums = []
+    if ev.get("pull_request"): nums = [ev["pull_request"]["number"]]
+    elif ev.get("workflow_run", {}).get("pull_requests"): nums = [p["number"] for p in ev["workflow_run"]["pull_requests"]]
+    if nums: return nums
+    return [p["number"] for p in api("repos/%s/pulls?state=open&per_page=100" % repo, paginate=True)]
+
+def apply(repo, d, stage, dry, cfg):
+    n, sha = d["number"], d["head"]
+    comments = api("repos/%s/issues/%d/comments?per_page=100" % (repo, n), paginate=True) or []
+    body = report_body(d, stage)
+    mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
+    have_summary = any(MARK_SUMMARY + sha in (c.get("body") or "") for c in comments)
+    if dry: print(body); return
+    if mine:
+        if mine[-1]["body"] != body: api("repos/%s/issues/comments/%d" % (repo, mine[-1]["id"]), method="PATCH", fields={"body": body})
+    else:
+        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": body})
+    want = "risk:" + d["risk"]
+    have = [l for l in d["labels"] if l.startswith("risk:")]
+    if want not in have: api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": want})
+    for l in have:
+        if l != want: gh(["api", "-X", "DELETE", "repos/%s/issues/%d/labels/%s" % (repo, n, l.replace(":", "%3A"))], check=False)
+    if d["action"] == "escalate" and not d["held"]:
+        api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
+        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "The reviewers have gone back and forth %d times without converging, so I am handing this to a human. See the gate report above." % d["n_reviews"]})
+    if stage == "2":
+        api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": ("%s risk: %s" % (d["risk"], d["why"]))[:140]})
+        if d["action"] == "merge":
+            time.sleep(3)
+            r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
+            print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
+    if d["action"] in ("wait_human", "escalate") and d["state"] == "success" or d["action"] == "escalate":
+        if cfg["summary"] != "off" and not have_summary and not os.environ.get("_SUMMARY_SENT"):
+            r = subprocess.run(["gh", "workflow", "run", "chief-summary.yml", "--repo", repo, "-f", "pr=%d" % n, "-f", "sha=%s" % sha], capture_output=True, text=True)
+            os.environ["_SUMMARY_SENT"] = "1"
+            print("summary requested for PR #%d: %s" % (n, "ok" if r.returncode == 0 else "could not start (%s)" % (r.stderr or r.stdout).strip()[:160]))
+
+def main():
+    dry = "--dry-run" in sys.argv
+    repo = os.environ["REPO"]
+    cfg = {"stage": os.environ.get("STAGE", "1"), "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
+           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")), "summary": os.environ.get("CHIEF_SUMMARY", "on")}
+    for n in pr_numbers(repo):
+        try:
+            data, skip = collect(repo, n, cfg)
+            if skip: print("PR #%d skipped: %s" % (n, skip)); continue
+            d = decide(*data, cfg)
+            print("PR #%d: risk=%s state=%s action=%s (%s)" % (n, d["risk"], d["state"], d["action"], d["why"]))
+            apply(repo, d, cfg["stage"], dry, cfg)
+        except Exception as e:
+            print("PR #%d: error: %s" % (n, e)); 
+
+if __name__ == "__main__":
+    main()
+
