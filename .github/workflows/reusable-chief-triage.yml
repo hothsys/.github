@@ -51,7 +51,9 @@ jobs:
           USE_GITHUB_TOKEN: "true"
           FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           PROMPT: |
-            You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage this new issue:
+            You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
+            #${{ github.event.issue.number }} (opened by ${{ github.actor }}). Use exactly that
+            issue number in every gh command; never act on any other issue:
             1. Add ONE risk label (risk:low, risk:medium or risk:high).
             2. Add ONE agent label. Use agent:mindfazer for quick, iterative work and
                agent:vetch for larger self-contained tasks that end in one PR.
@@ -94,3 +96,13 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
+      - name: Verify the triage landed on the event issue
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          N=${{ github.event.issue.number }}
+          labels=$(gh issue view "$N" --json labels --jq '.labels | length')
+          if [ "$labels" -eq 0 ]; then
+            echo "Issue #$N has no labels after triage; the run likely mistargeted another issue."
+            exit 1
+          fi
