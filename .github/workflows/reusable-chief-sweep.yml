@@ -85,4 +85,5 @@ jobs:
           prompt: |
             You are Admiral Worlock. Follow AGENTS.md. Post ONE new comment on the pinned
             issue "Factory Digest" using gh: what merged in the last 24 hours, what is
-            stuck and why, and what needs the human. Under 15 lines.
+            stuck and why, and what needs the human. Under 15 lines. Start the comment
+            with @hgosalia so he gets notified.
