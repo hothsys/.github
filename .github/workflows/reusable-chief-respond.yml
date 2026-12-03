@@ -107,6 +107,6 @@ jobs:
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         with:
-          model: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP }}
+          model: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
           mentions: "@admiral-worlock"
           use_github_token: true
