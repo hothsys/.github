@@ -76,7 +76,12 @@ jobs:
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
             echo "Trying model: $m"
-            if MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log; then
+            rc=0
+            MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log || rc=$?
+            # opencode github run exits 0 even on a terminal API error (it posts
+            # the error as the issue comment); the ##[error] annotation marks it.
+            if grep -q '##\[error\]' /tmp/opencode-run.log; then rc=1; fi
+            if [ "$rc" -eq 0 ]; then
               ok=1
               break
             fi
