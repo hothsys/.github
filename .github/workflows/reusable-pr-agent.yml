@@ -80,7 +80,7 @@ jobs:
         if: steps.check.outputs.reviewable == 'true'
         # Pinned to the v0.50.0 commit because this step reads the OpenRouter
         # secret (same pinning practice as reusable-pr-summary.yml).
-        uses: the-pr-agent/pr-agent@e673a02076ce09a4726c3d0c3cc85780e59ca52b
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Dedicated key: the GitHub PR Review Bot OpenRouter key, kept
