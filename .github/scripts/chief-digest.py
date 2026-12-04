@@ -11,7 +11,7 @@ Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO
 BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
-import datetime as dt, json, os, re, subprocess, sys, urllib.request
+import datetime as dt, json, os, re, subprocess, sys, urllib.error, urllib.request
 
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -108,15 +108,21 @@ def prose(text):
         if not key or not m.endswith(":free"):
             continue
         req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions",
-            data=json.dumps({"model": m, "max_tokens": 150, "messages": [{"role": "user", "content": ask}]}).encode(),
+            data=json.dumps({"model": m, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}).encode(),
             headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=25) as r:
-                out = " ".join(json.load(r)["choices"][0]["message"]["content"].split())
-        except Exception as e:
-            print(f"prose: {m} failed ({type(e).__name__}); trying the next model", file=sys.stderr)
+                out = " ".join((json.load(r)["choices"][0]["message"].get("content") or "").split())
+        except urllib.error.HTTPError as e:
+            print(f"prose: {m} HTTP {e.code}: {e.read()[:160]!r}; trying the next model", file=sys.stderr)
             continue
-        if out and not re.search(r"#\d|\d{2,}", out) and out.count(". ") <= 2:
+        except Exception as e:
+            print(f"prose: {m} failed ({type(e).__name__}: {e}); trying the next model", file=sys.stderr)
+            continue
+        if not out:
+            print(f"prose: {m} returned no text (reasoning used the token budget?); trying the next model", file=sys.stderr)
+            continue
+        if not re.search(r"#\d|\d{2,}", out) and out.count(". ") <= 2:
             return out[:400]
         print(f"prose: {m} answer dropped (numbers or too long)", file=sys.stderr)
     return ""
