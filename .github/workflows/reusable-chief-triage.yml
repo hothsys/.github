@@ -49,9 +49,9 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-          MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
+          MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           USE_GITHUB_TOKEN: "true"
-          FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
+          FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/google/gemma-4-31b-it:free' }}
           PROMPT: |
             You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
             #${{ github.event.issue.number }} (opened by ${{ github.actor }}). Use exactly that
