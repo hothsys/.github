@@ -62,7 +62,9 @@ jobs:
                If it is empty, add ONE agent label: agent:mindfazer for quick, iterative
                work and agent:vetch for larger self-contained tasks that end in one PR,
                and set the issue's assignee to that agent.
-            3. Add the label status:ready.
+            3. Run gh pr list --state open --search "#${{ github.event.issue.number }} in:body" --json number.
+               If it lists any PR, skip this step: work is already under review, so the
+               issue is not ready. Otherwise add the label status:ready.
             4. Never call gh issue comment or gh pr comment: this run posts your final
                response as the issue's ONE comment automatically. Make your final
                response exactly that comment: rewrite the job as a short spec with
