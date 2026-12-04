@@ -1,0 +1,26 @@
+name: admiral-worlock-digest-guard
+# The Factory Digest issue is written by the chief only. Agent accounts must not comment on it:
+# this hides any such comment (reversible, shown as "off topic"). The chief's triage and respond
+# workflows skip the issue by title, and the sweep skips it in its backlog.
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  guard:
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      endsWith(github.event.issue.title, 'Factory Digest') &&
+      contains(fromJSON(vars.AGENT_ACTORS || '["VetchTheSpy","mindfazer"]'), github.actor)
+    runs-on: ubuntu-latest
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          NODE_ID: ${{ github.event.comment.node_id }}
+        run: |
+          gh api graphql -f query='mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OFF_TOPIC}) { minimizedComment { isMinimized } } }' -f id="$NODE_ID"
