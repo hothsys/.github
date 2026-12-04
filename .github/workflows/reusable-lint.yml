@@ -65,7 +65,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: biomejs/setup-biome@v2
         with:
-          version: latest
+          # Keep in sync with the $schema version in configs/biome.json; bump both together.
+          version: 2.6.8
       - continue-on-error: true
         run: biome ci ${{ needs.detect.outputs.js }}
 
