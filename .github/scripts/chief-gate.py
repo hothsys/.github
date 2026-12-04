@@ -181,7 +181,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     ci = ci_state(check_runs, statuses)
     held = "needs-human" in labels
 
-    if changes: state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
+    if pr.get("mergeable_state") == "dirty": state, why = "failure", "merge conflicts: the author rebases on main"
+    elif changes: state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
     elif ci == "failing": state, why = "failure", "CI is failing"
     elif not approved_now and not dep_bot:
         state = "pending"
