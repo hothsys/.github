@@ -47,3 +47,20 @@ This applies to repos with a CI screenshot check, starting with the sweepr pilot
 - The check runs on a single runner (`ubuntu-latest`) with a fixed Playwright browser build, because PNG bytes differ across platforms and font versions.
 - Start with strict tolerances. Relax them (`maxDiffPixels` or `maxDiffPixelRatio`) only if flaky runs show up.
 - Generate on the same platform the check runs on. A capture from a local Mac is a preview and is not committed.
+
+**Adding the check to a repo** takes one workflow file at `.github/workflows/e2e.yml`:
+
+```yaml
+name: e2e
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  test:
+    uses: hothsys/.github/.github/workflows/reusable-e2e-screenshots.yml@v2
+    permissions:
+      contents: read
+```
+
+Repos whose app needs installing first pass `app-install-command`, e.g. `pip install -r requirements.txt` for cinefetch. The reusable runs the repo's own `tests/capture.js` (`--write`, then `--check`); the shared capture core lands separately.
