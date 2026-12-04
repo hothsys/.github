@@ -122,9 +122,11 @@ def prose(text):
         if not out:
             print(f"prose: {m} returned no text (reasoning used the token budget?); trying the next model", file=sys.stderr)
             continue
-        if not re.search(r"#\d|\d{2,}", out) and out.count(". ") <= 2:
-            return out[:400]
-        print(f"prose: {m} answer dropped (numbers or too long)", file=sys.stderr)
+        if re.search(r"#\d", out):
+            print(f"prose: {m} answer dropped (names an issue or PR number): {out[:200]!r}", file=sys.stderr)
+            continue
+        # Keep the first two sentences; a model that rambles is trimmed, not discarded.
+        return " ".join(re.split(r"(?<=[.!?])\s+", out)[:2])[:400]
     return ""
 
 def upsert(body, name):
