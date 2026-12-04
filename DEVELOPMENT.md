@@ -23,12 +23,20 @@ Usually each task (feature, bug, or refactor) should begin with an Issue.
 * Ensure every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
 
 #### Epics and sub-issues
-An **epic** is a parent issue for one theme. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Create sub-issue** or **Add existing issue**). Epics live in `hothsys/.github` and are tracked on the HothSys Operations board.
-* **Check the epic list first.** Before filing, look for an epic that already fits and attach the new issue to it.
-* **Open a new epic only for 3 or more related issues** that share a theme. One or two issues do not need an epic.
-* **Standalone work stays unlinked.** Not every issue belongs to an epic; standalone and held work stays unlinked.
-* **One issue, one branch, one PR.** A PR closes its sub-issue only (`Closes #<sub-issue-number>`), never the epic.
-* **Closing the epic.** Close an epic only after verifying that all of its sub-issues are complete.
+An **epic** is a plain parent issue. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Add existing issue**). All epics live in `hothsys/.github` and are tracked on the HothSys Operations board. Epics are containers, not tasks: their bodies imply no work, and triage and the sweep give them no spec and no agent or status label.
+
+**Per-repo epics.** Each project repo has one `Epic: <repo>` with nine themed sub-epics named `<repo>: <theme>`:
+* Core, Performance, CI / Tests, Security, Docs, Maintenance, UX / UI, Build / Release, and Triage / Other (the catch-all for issues that fit no other theme).
+* Attach each open issue to the one sub-epic that fits best. Closed issues are not attached.
+* **80 is a ceiling, not a target.** A sub-epic holds at most 80 children. When one reaches 80, add a successor with a number in its name (`<repo>: Performance 2`), and not before.
+
+**Factory epic.** `Epic: Factory` covers the org tooling in `hothsys/.github`. Its digests are grouped under monthly sub-epics (`Factory: Digest <YYYY-MM>`). Digest issues carry no labels and no assignee.
+
+**Rules**
+* **Check the epic tree first.** Before filing, attach the new issue to the sub-epic that fits.
+* **Standalone work stays unlinked** only when it is genuinely cross-cutting; otherwise it goes under a sub-epic, in Triage / Other if nothing fits.
+* **One issue, one branch, one PR.** A PR closes its sub-issue only (`Closes #<sub-issue-number>`), never an epic.
+* **Closing an epic.** Close an epic only after verifying that all of its sub-issues are complete.
 
 ### 2. 🌿 Branch Naming Convention
 Branches must be lowercase, use hyphens, and include the issue number (if applicable).
