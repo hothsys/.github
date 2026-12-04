@@ -41,23 +41,18 @@ jobs:
   ruff:
     needs: detect
     if: needs.detect.outputs.python != ''
-    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/ruff-action@v3
-        continue-on-error: true
-      - continue-on-error: true
-        run: ruff check --output-format=github ${{ needs.detect.outputs.python }}
-      - continue-on-error: true
-        run: ruff format --check ${{ needs.detect.outputs.python }}
+      - run: ruff check --output-format=github ${{ needs.detect.outputs.python }}
+      - run: ruff format --check ${{ needs.detect.outputs.python }}
 
   biome:
     needs: detect
     if: needs.detect.outputs.js != ''
-    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -67,13 +62,11 @@ jobs:
         with:
           # Keep in sync with the $schema version in configs/biome.json; bump both together.
           version: 2.6.8
-      - continue-on-error: true
-        run: biome ci ${{ needs.detect.outputs.js }}
+      - run: biome ci ${{ needs.detect.outputs.js }}
 
   java:
     needs: detect
     if: needs.detect.outputs.java != ''
-    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -84,7 +77,6 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Spotless check (Maven or Gradle, per module)
-        continue-on-error: true
         shell: bash
         run: |
           for dir in ${{ needs.detect.outputs.java }}; do
