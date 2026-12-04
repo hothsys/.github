@@ -43,10 +43,10 @@ jobs:
           N=${{ github.event.issue.number }}
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           state=$(gh api "repos/${{ github.repository }}/issues/$N/comments?per_page=100" \
-            --arg since "$since" --jq '
+            | jq --arg since "$since" '
             [.[] | select(.user.login == "admiral-worlock[bot]")] as $b
             | if ([$b[] | select(.body | contains("<!-- chief-design-proposal -->"))] | length) > 0 then "done"
-              elif ([$b[] | select(.body | contains("<!-- chief-design-skipped -->") and .created_at > $since)] | length) > 0 then "skipped"
+              elif ([$b[] | select((.body | contains("<!-- chief-design-skipped -->")) and (.created_at > $since))] | length) > 0 then "skipped"
               else "go" end')
           echo "Design state for issue #$N: $state"
           echo "state=$state" >> "$GITHUB_OUTPUT"

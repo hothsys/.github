@@ -177,7 +177,7 @@ jobs:
           if [ -z "$INSTINCT_LOGIN" ] || [ -z "$MUSE_LOGIN" ]; then echo "INSTINCT_LOGIN and MUSE_LOGIN must both be set. Nothing to do."; exit 0; fi
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           gh issue list --state open --limit 100 --json number,title,assignees \
-            --arg instinct "$INSTINCT_LOGIN" --arg muse "$MUSE_LOGIN" --jq '
+            | jq --arg instinct "$INSTINCT_LOGIN" --arg muse "$MUSE_LOGIN" '
             [.[] | select(.title | endswith("Factory Digest") | not)
               | select(([.assignees[].login] | map(select(. == $instinct or . == $muse)) | length) > 0)]
             | sort_by(.number) | .[0:10]
@@ -186,10 +186,10 @@ jobs:
           while IFS="$(printf '\t')" read -r num assignee; do
             [ -z "$num" ] && continue
             state=$(gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments?per_page=100" \
-              --arg since "$since" --jq '
+              | jq --arg since "$since" '
               [.[] | select(.user.login == "admiral-worlock[bot]")] as $b
               | if ([$b[] | select(.body | contains("<!-- chief-design-proposal -->"))] | length) > 0 then "done"
-                elif ([$b[] | select(.body | contains("<!-- chief-design-skipped -->") and .created_at > $since)] | length) > 0 then "skipped"
+                elif ([$b[] | select((.body | contains("<!-- chief-design-skipped -->")) and (.created_at > $since))] | length) > 0 then "skipped"
                 else "go" end')
             if [ "$state" = "go" ]; then printf '%s\t%s\n' "$num" "$assignee" >> /tmp/design-queue.txt; fi
           done < /tmp/design-candidates.txt
