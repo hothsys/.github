@@ -1,0 +1,6 @@
+name = "hothsys-chief-scheduler"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["2-57/5 * * * *", "0 12 * * *"]
