@@ -1,0 +1,101 @@
+name: E2E screenshots (reusable)
+# Shared e2e + README screenshot check for the hothsys apps that capture
+# screenshots with Playwright. Runs the repo's own tests and its capture.js
+# (--write to an artifact, --check against the committed images in
+# docs/images). The capture core itself is shared separately (see #56); this
+# workflow only runs the per-repo harness. Callers carry their own triggers
+# (pull_request + push to main) and pin @v2; v2 moves to the merge commit
+# after this lands, per move-tag.yml. The check runs on ubuntu-latest only,
+# with a fixed Playwright browser build, per docs/screenshots.md. The check
+# never regenerates images: it compares fresh captures against what is
+# committed, and updating docs/images stays a human step (download the
+# artifact, review, commit the images in a pull request).
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner label for the job'
+        type: string
+        default: ubuntu-latest
+      python-version:
+        description: 'Python version for the app under test'
+        type: string
+        default: '3.12'
+      node-version:
+        description: 'Node version for the tests and capture script'
+        type: string
+        default: '22'
+      working-directory:
+        description: 'Directory holding package.json, package-lock.json and capture.js'
+        type: string
+        default: tests
+      app-install-command:
+        description: 'Command installing the app under test, e.g. pip install -r requirements.txt. Skipped when empty.'
+        type: string
+        default: ''
+      test-command:
+        description: 'Test command run after dependency install, e.g. npm test'
+        type: string
+        default: npm test
+      artifact-name:
+        description: 'Name of the uploaded screenshots artifact'
+        type: string
+        default: screenshots
+      images-glob:
+        description: 'Glob for the committed images the check compares against'
+        type: string
+        default: docs/images/*.png
+
+jobs:
+  e2e-screenshots:
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install app dependencies
+        if: ${{ inputs.app-install-command != '' }}
+        run: ${{ inputs.app-install-command }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install test dependencies
+        run: npm ci
+        working-directory: ${{ inputs.working-directory }}
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: ${{ inputs.working-directory }}
+
+      - name: Run e2e tests
+        run: ${{ inputs.test-command }}
+        working-directory: ${{ inputs.working-directory }}
+
+      - name: Capture screenshots
+        # Fresh captures are uploaded as an artifact. Updating docs/images is a
+        # human step: download this artifact, review, and commit the images.
+        run: node capture.js --write "$RUNNER_TEMP/screenshots"
+        working-directory: ${{ inputs.working-directory }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check committed screenshots
+        # Only runs once docs/images has committed images. The check never
+        # regenerates them; it compares fresh captures against what is committed.
+        if: hashFiles(inputs.images-glob) != ''
+        run: node capture.js --check
+        working-directory: ${{ inputs.working-directory }}
