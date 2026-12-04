@@ -18,6 +18,7 @@ jobs:
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
       startsWith(github.event.comment.body, '@admiral-worlock ping') &&
+      !endsWith(github.event.issue.title, 'Factory Digest') &&
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
        contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
     runs-on: ubuntu-latest
@@ -60,6 +61,7 @@ jobs:
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
       contains(github.event.comment.body, '@admiral-worlock') &&
+      !endsWith(github.event.issue.title, 'Factory Digest') &&
       !startsWith(github.event.comment.body, '@admiral-worlock ping') &&
       !startsWith(github.event.comment.body, '@admiral-worlock recheck') &&
       (github.event_name == 'issue_comment' ||
