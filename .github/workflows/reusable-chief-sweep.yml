@@ -106,10 +106,14 @@ jobs:
             for m in "${list[@]}"; do
               m="$(echo "$m" | tr -d ' ')"
               [ -z "$m" ] && continue
+              case "$m" in
+                *:free) ;;
+                *) echo "::warning::Skipping non-free model $m (chief runs are free-only)"; continue ;;
+              esac
               echo "Issue #$num, trying model: $m"
               # Per-model wall-clock budget: a healthy nemotron run measured ~110s for a
               # whole digest, one issue takes far less.
-              MODEL="$m" timeout 150 opencode github run </dev/null 2>&1 | tee /tmp/opencode-run.log
+              OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" MODEL="$m" timeout 150 opencode github run </dev/null 2>&1 | tee /tmp/opencode-run.log
               rc=${PIPESTATUS[0]}
               if [ "$rc" -eq 124 ]; then
                 # Work already landed (gh commands ran): the next sweep continues, so do not fail.
@@ -234,10 +238,14 @@ jobs:
           for m in "${list[@]}"; do
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
+            case "$m" in
+              *:free) ;;
+              *) echo "::warning::Skipping non-free model $m (chief runs are free-only)"; continue ;;
+            esac
             echo "Trying model: $m"
             # Per-model wall-clock budget: a healthy nemotron digest run measured ~110s,
             # so 150s leaves headroom while a saturated primary stops chewing for ~4 minutes.
-            MODEL="$m" timeout 150 opencode github run 2>&1 | tee /tmp/opencode-run.log
+            OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" MODEL="$m" timeout 150 opencode github run 2>&1 | tee /tmp/opencode-run.log
             rc=${PIPESTATUS[0]}
             if [ "$rc" -eq 124 ]; then
               echo "Time budget (150s) exhausted on $m; trying the next model."

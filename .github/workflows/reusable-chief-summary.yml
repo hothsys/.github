@@ -72,8 +72,12 @@ jobs:
           for m in "${list[@]}"; do
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
+            case "$m" in
+              *:free) ;;
+              *) echo "::warning::Skipping non-free model $m (chief runs are free-only)"; continue ;;
+            esac
             echo "Trying model: $m"
-            if MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log; then
+            if OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" MODEL="$m" opencode github run 2>&1 | tee /tmp/opencode-run.log; then
               ok=1
               break
             fi
