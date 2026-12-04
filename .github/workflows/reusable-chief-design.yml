@@ -43,7 +43,7 @@ jobs:
           N=${{ github.event.issue.number }}
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           state=$(gh api "repos/${{ github.repository }}/issues/$N/comments?per_page=100" \
-            | jq --arg since "$since" '
+            | jq -r --arg since "$since" '
             [.[] | select(.user.login == "admiral-worlock[bot]")] as $b
             | if ([$b[] | select(.body | contains("<!-- chief-design-proposal -->"))] | length) > 0 then "done"
               elif ([$b[] | select((.body | contains("<!-- chief-design-skipped -->")) and (.created_at > $since))] | length) > 0 then "skipped"
