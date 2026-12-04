@@ -180,7 +180,7 @@ jobs:
           num=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
           if [ -z "$num" ]; then
             url=$(gh issue create --repo hothsys/.github --title "$TITLE" \
-              --body "Daily org Factory Digest. Each repo's digest run upserts its own marked section comment (<!-- factory-digest:REPO -->) on this issue. One issue per day, org-wide.")
+              --body "<!-- factory-digest -->")
             num=${url##*/}
             # Race recheck: if a same-title issue with a lower number now exists,
             # close ours as the duplicate and use the lower. Both racers converge.
@@ -197,6 +197,21 @@ jobs:
       - uses: actions/checkout@v6
         if: steps.quiet.outputs.active == 'true'
         with: { token: "${{ steps.chief.outputs.token }}" }
+      # The numbers, titles and buckets come from chief-digest.py (no AI), run from THIS
+      # repo at the commit the caller pinned (checked out after the caller repo, which cleans the workspace). The model below only writes prose.
+      - uses: actions/checkout@v6
+        if: steps.quiet.outputs.active == 'true'
+        with:
+          repository: hothsys/.github
+          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          path: .chief-src
+      - name: Compute this repo's digest data
+        if: steps.quiet.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          BOSS_LOGIN: hgosalia
+        run: python3 .chief-src/.github/scripts/chief-digest.py --data-only
       - uses: actions/cache@v6
         id: opencode-cache
         with:
@@ -208,8 +223,9 @@ jobs:
           curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
       - name: Put opencode on PATH (cache restores skip the install step)
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
-      - name: Run opencode
+      - name: Run opencode (prose only)
         if: steps.quiet.outputs.active == 'true'
+        continue-on-error: true
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
@@ -218,17 +234,11 @@ jobs:
           USE_GITHUB_TOKEN: "true"
           FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           PROMPT: |
-            You are Admiral Worlock. Follow AGENTS.md. Post this repository's section
-            of the org Factory Digest: today's issue in hothsys/.github, one issue per
-            day titled "YYYY-MM-DD Factory Digest". Its number is in the
-            DIGEST_ISSUE_NUMBER environment variable; act on exactly that issue. Find
-            the comment that carries the marker <!-- factory-digest:REPO --> with this
-            repository's name in place of REPO; update that comment in place if it
-            exists, otherwise create ONE new comment starting with the marker. Section: what merged in this repository
-            in the last 24 hours, what is stuck and why, and what needs the human.
-            Flag dependabot security updates explicitly either way: list the ones
-            that merged, and name the ones still waiting with the action needed.
-            Under 15 lines. Start the section with @hgosalia so he gets notified.
+            You are Admiral Worlock. Follow AGENTS.md. Read /tmp/digest-data.md, this
+            repository's digest section, already computed from the GitHub API. Do NOT
+            post, edit or create anything on GitHub. Write one or two plain sentences
+            that sum up the section for the Boss and save them to /tmp/digest-prose.txt.
+            Use only facts that are in the file. Do not add issue or PR numbers or titles.
 
         run: |
           models="$MODEL"
@@ -266,3 +276,12 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
+
+      - name: Post this repo's section
+        if: always() && steps.quiet.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          BOSS_LOGIN: hgosalia
+          PROSE_FILE: /tmp/digest-prose.txt
+        run: python3 .chief-src/.github/scripts/chief-digest.py
