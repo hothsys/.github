@@ -29,22 +29,47 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - name: Skip epics
+        # Epics and parents are plain containers: no spec, no agent or status label.
+        id: epic
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          is_epic() {
+            # Epics: titles starting "Epic:", the themed sub-epics ("<repo>: Core",
+            # "<repo>: Performance 2", ...), and any issue that already has sub-issues.
+            local num="$1" title total
+            title="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json title --jq .title)"
+            total="$(gh api "repos/$GITHUB_REPOSITORY/issues/$num" --jq '.sub_issues_summary.total // 0')"
+            [[ "$title" == Epic:* ]] && return 0
+            [[ "$title" =~ ^[A-Za-z0-9._-]+:\ (Core|Performance|CI\ /\ Tests|Security|Docs|Maintenance|UX\ /\ UI|Build\ /\ Release|Triage\ /\ Other)(\ [0-9]+)?$ ]] && return 0
+            [ "${total:-0}" -gt 0 ] && return 0
+            return 1
+          }
+          if is_epic "${{ github.event.issue.number }}"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Issue is an epic or a parent: nothing to triage."
+          fi
       - uses: actions/checkout@v6
+        if: steps.epic.outputs.skip != 'true'
         with:
           token: ${{ steps.chief.outputs.token }}
       - uses: actions/cache@v6
+        if: steps.epic.outputs.skip != 'true'
         id: opencode-cache
         with:
           path: ~/.opencode/bin
           key: opencode-${{ runner.os }}-${{ runner.arch }}-1.19.6
       - name: Install opencode (pinned; skips the latest-release lookup)
-        if: steps.opencode-cache.outputs.cache-hit != 'true'
+        if: steps.epic.outputs.skip != 'true' && steps.opencode-cache.outputs.cache-hit != 'true'
         run: |
           curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
       - name: Put opencode on PATH (cache restores skip the install step)
+        if: steps.epic.outputs.skip != 'true'
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - name: Run opencode
         id: run-opencode
+        if: steps.epic.outputs.skip != 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
@@ -142,7 +167,7 @@ jobs:
         # one-comment rule is enforced here: after the loop, delete this run's failure
         # dumps and every earlier bot duplicate, keeping only the newest (the final
         # response).
-        if: always()
+        if: always() && steps.epic.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
@@ -178,7 +203,7 @@ jobs:
           Triage reasoning was skipped: the strong model was unavailable. The sweep will retry the reasoning pass on its next cycle."
       - name: Verify the triage landed on the event issue
         # Runs even after a failed model run, so it also checks the fallback's labels.
-        if: always()
+        if: always() && steps.epic.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
