@@ -49,6 +49,11 @@ jobs:
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief-nudge.py
 
+      # opencode needs a git repo at the workspace root; the checkout above is a
+      # subdirectory. Check out the caller repo so backlog triage can run.
+      - uses: actions/checkout@v6
+        with: { token: "${{ steps.chief.outputs.token }}" }
+
       # Backlog triage: triage never saw issues opened before a repo adopted the
       # callers (its only trigger is issues.opened). Walk the open backlog oldest
       # first, capped per run, and give each untriaged issue the standard outcome.
