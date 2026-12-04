@@ -160,7 +160,9 @@ jobs:
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           # One search over issues AND pull requests together (so nothing is counted twice),
           # leaving out the digest issue itself.
-          total=$(gh api -X GET search/issues -f q="repo:$GITHUB_REPOSITORY updated:>=$since -in:title \"Factory Digest\"" --jq '.total_count')
+          # REST list (issues and PRs together, updated since), not search: the search API
+          # rejects a query without is:issue or is:pull-request, which made this step read 0.
+          total=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=all&since=$since&per_page=100" --paginate --jq '[.[] | select(.title | endswith("Factory Digest") | not)] | length' | awk '{s+=$1} END {print s+0}')
           if [ "${total:-0}" -gt 0 ]; then echo "active=true" >> "$GITHUB_OUTPUT"; else echo "active=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Find or create today's Factory Digest issue
