@@ -19,6 +19,7 @@ import json, os, re, subprocess, sys, time
 
 MARK_REPORT = "<!-- admiral-worlock-gate -->"
 MARK_SUMMARY = "admiral-worlock-summary sha="
+MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -212,7 +213,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
             "dep_bot": dep_bot, "bump": bump, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
-            "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels}
+            "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels,
+            "requested": sorted((u.get("login") or "") for u in pr.get("requested_reviewers", []) if u.get("login"))}
 
 def next_step_text(d, stage):
     if d["action"] == "merge" and d.get("dep_bot"):
@@ -230,6 +232,25 @@ def next_step_text(d, stage):
         if d["held"]: who += " (Held: the needs-human label is on.)"
         return who
     return "Waiting. Nothing for a human to do yet."
+
+def ci_red_body(d, failing, agents):
+    """One plain reminder for a red head commit. Only agent logins are mentioned, never the owner."""
+    who = []
+    for login in [d["author"]] + d.get("requested", []):
+        if login in agents and login not in who: who.append(login)
+    if not who: return None
+    return "\n".join([MARK_CI_RED + d["head"] + " -->",
+                      " ".join("@" + w for w in who) + ", CI is failing on this PR (commit %s)%s. Please take a look." % (
+                          d["head"][:7], (": " + ", ".join(failing)) if failing else "")])
+
+def failing_checks(check_runs, statuses):
+    names = []
+    for c in check_runs or []:
+        if OWN_CHECK_PREFIX in (c.get("name") or "").lower(): continue
+        if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"): names.append(c.get("name") or "check")
+    for s in statuses or []:
+        if s.get("context") != OWN_STATUS and s.get("state") in ("failure", "error"): names.append(s.get("context") or "status")
+    return sorted(set(names))[:5]
 
 def report_body(d, stage):
     lines = [MARK_REPORT, "### Admiral Worlock: gate report", "",
@@ -282,7 +303,14 @@ def apply(repo, d, stage, dry, cfg):
     body = report_body(d, stage)
     mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
     have_summary = any(MARK_SUMMARY + sha in (c.get("body") or "") for c in comments)
-    if dry: print(body); return
+    red = ci_red_body(d, d.get("failing", []), cfg["agents"]) if d["ci"] == "failing" else None
+    have_red = any(MARK_CI_RED + sha + " " in (c.get("body") or "") for c in comments)
+    if dry:
+        print(body)
+        if red and not have_red: print(red)
+        return
+    if red and not have_red:
+        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": red})
     if mine:
         if mine[-1]["body"] != body: api("repos/%s/issues/comments/%d" % (repo, mine[-1]["id"]), method="PATCH", fields={"body": body})
     else:
@@ -311,12 +339,14 @@ def main():
     dry = "--dry-run" in sys.argv
     repo = os.environ["REPO"]
     cfg = {"stage": os.environ.get("STAGE", "1"), "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
-           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")), "summary": os.environ.get("CHIEF_SUMMARY", "on")}
+           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")), "summary": os.environ.get("CHIEF_SUMMARY", "on"),
+           "agents": {x for x in (os.environ.get("INSTINCT_LOGIN"), os.environ.get("MUSE_LOGIN")) if x}}
     for n in pr_numbers(repo):
         try:
             data, skip = collect(repo, n, cfg)
             if skip: print("PR #%d skipped: %s" % (n, skip)); continue
             d = decide(*data, cfg)
+            d["failing"] = failing_checks(data[4], data[5])
             print("PR #%d: risk=%s state=%s action=%s (%s)" % (n, d["risk"], d["state"], d["action"], d["why"]))
             apply(repo, d, cfg["stage"], dry, cfg)
         except Exception as e:

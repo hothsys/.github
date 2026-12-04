@@ -47,4 +47,6 @@ jobs:
           APPROVERS: ${{ vars.TRUSTED_ACTORS || '[]' }}
           CHIEF_SUMMARY: ${{ vars.CHIEF_SUMMARY || 'on' }}
           BOT_LOGIN: admiral-worlock[bot]
+          INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
+          MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief-gate.py
