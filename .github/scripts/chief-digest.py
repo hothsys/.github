@@ -3,14 +3,15 @@
 
 Every number, title and bucket comes from the GitHub API. Closed items appear only under Merged.
 Buckets: Merged (24h), Waiting on the Boss, Stuck (waiting on an agent, idle), In progress, Dependabot.
-An optional prose file (written by a model) is appended as a short summary; it never adds facts.
+A one or two sentence summary is asked from a free OpenRouter model (PROSE_MODELS, ids ending in :free only, 25s per model, no tools);
+the summary is dropped if it carries numbers or titles. The section posts without it when every model fails.
 The section carries <!-- factory-digest:REPO --> and is upserted in place on the digest issue.
 
 Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO (default hothsys/.github),
-BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), PROSE_FILE. Flags: --dry-run (print, do not post), --data-only (write the
+BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
-import datetime as dt, json, os, subprocess, sys
+import datetime as dt, json, os, re, subprocess, sys, urllib.request
 
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -97,6 +98,29 @@ def section(repo, data, prose, boss):
         lines += ["", prose]
     return "\n".join(lines)
 
+def prose(text):
+    """One or two sentences about the section, from the first free model that answers. Empty on any failure."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    models = [m.strip().removeprefix("openrouter/") for m in os.environ.get("PROSE_MODELS", "").split(",") if m.strip()]
+    ask = ("Summarize this repository digest section for the Boss in one or two plain sentences. "
+           "Use only facts in it. Do not write issue or PR numbers or titles. No markdown.\n\n" + text)
+    for m in models:
+        if not key or not m.endswith(":free"):
+            continue
+        req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps({"model": m, "max_tokens": 150, "messages": [{"role": "user", "content": ask}]}).encode(),
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                out = " ".join(json.load(r)["choices"][0]["message"]["content"].split())
+        except Exception as e:
+            print(f"prose: {m} failed ({type(e).__name__}); trying the next model", file=sys.stderr)
+            continue
+        if out and not re.search(r"#\d|\d{2,}", out) and out.count(". ") <= 2:
+            return out[:400]
+        print(f"prose: {m} answer dropped (numbers or too long)", file=sys.stderr)
+    return ""
+
 def upsert(body, name):
     issue_repo = os.environ.get("DIGEST_ISSUE_REPO", "hothsys/.github")
     num = os.environ["DIGEST_ISSUE_NUMBER"]
@@ -112,11 +136,8 @@ def main():
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
     idle_h = float(os.environ.get("IDLE_HOURS", "24"))
     data = compute(repo, boss, idle_h)
-    prose = ""
-    pf = os.environ.get("PROSE_FILE")
-    if pf and os.path.exists(pf):
-        prose = " ".join(open(pf).read().split())[:400]
-    body = section(repo, data, prose, boss)
+    base = section(repo, data, "", boss)
+    body = section(repo, data, prose(base), boss)
     if "--data-only" in sys.argv:
         open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w").write(body + "\n")
         return
