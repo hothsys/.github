@@ -1,0 +1,41 @@
+name: admiral-worlock-board
+# Keeps the HothSys Operations board (org project 2) in step with issue and PR state.
+# One run covers every org repo, so it lives only here. Needs the Admiral Worlock App
+# permission Organization, Projects: Read and write. Pause with the FACTORY_PAUSED variable.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Log the changes without writing them"
+        type: boolean
+        default: false
+
+concurrency:
+  group: board-sync
+
+jobs:
+  board:
+    if: vars.FACTORY_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          permission-organization-projects: write
+          permission-issues: read
+          permission-pull-requests: read
+          permission-contents: read
+      - uses: actions/checkout@v6
+      - name: Sync the board
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          ORG: hothsys
+          PROJECT_NUMBER: "2"
+        run: python3 .github/scripts/chief-board.py ${{ inputs.dry_run && '--dry-run' || '' }}
