@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Admiral Worlock board sync. NO AI. Keeps the HothSys Operations board lanes equal to GitHub state.
+
+Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
+  Done        issue closed, or PR merged or closed
+  In Review   open PR, or open issue with an open linked (closing) PR
+  In Progress open issue that is assigned and has a pushed branch named type/#N-..., or has status:in-progress
+  Ready       open issue with status:ready or an assignee
+  Backlog     any other open issue
+Writes only when a card differs. It never edits labels, issues or PRs.
+Environment: GH_TOKEN (App token, Organization Projects: read and write), ORG (hothsys),
+PROJECT_NUMBER (2), SKIP_REPOS (demo-repository,starter-template). Flag: --dry-run
+"""
+import json, os, re, subprocess, sys
+
+DRY = "--dry-run" in sys.argv
+BRANCH = re.compile(r"^[a-z]+/#?(\d+)-")
+
+def gql(query, **v):
+    cmd = ["gh", "api", "graphql", "-f", "query=" + query]
+    for k, val in v.items():
+        cmd += ["-F" if isinstance(val, int) else "-f", f"{k}={val}"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[:400])
+    out = json.loads(r.stdout)
+    if out.get("errors"):
+        raise RuntimeError(json.dumps(out["errors"])[:400])
+    return out["data"]
+
+def lane_for_issue(issue, branches):
+    if issue["state"] != "OPEN":
+        return "Done"
+    if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
+        return "In Review"
+    labels = {l["name"] for l in issue["labels"]["nodes"]}
+    assigned = issue["assignees"]["totalCount"] > 0
+    if "status:in-progress" in labels or (assigned and issue["number"] in branches):
+        return "In Progress"
+    if "status:ready" in labels or assigned:
+        return "Ready"
+    return "Backlog"
+
+def lane_for_pr(pr):
+    return "In Review" if pr["state"] == "OPEN" else "Done"
+
+def paged(query, path, **v):
+    after, nodes = None, []
+    while True:
+        d = gql(query, **v, **({"after": after} if after else {}))
+        for k in path:
+            d = d[k]
+        nodes += d["nodes"]
+        if not d["pageInfo"]["hasNextPage"]:
+            return nodes
+        after = d["pageInfo"]["endCursor"]
+
+PROJ = """query($org:String!,$n:Int!){organization(login:$org){projectV2(number:$n){id
+ field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}"""
+ITEMS = """query($org:String!,$n:Int!,$after:String){organization(login:$org){projectV2(number:$n){
+ items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id
+ status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+ content{__typename ... on Issue{id state} ... on PullRequest{id state}}}}}}}"""
+REPOS = """query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
+ pageInfo{hasNextPage endCursor} nodes{name}}}}"""
+REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
+ refs(refPrefix:"refs/heads/",first:100){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state assignees{totalCount} labels(first:30){nodes{name}}
+  closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
+ pullRequests(states:OPEN,first:100){nodes{id number state}}}}"""
+ADD = """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
+SET = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
+ fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
+
+def main():
+    org, num = os.environ.get("ORG", "hothsys"), int(os.environ.get("PROJECT_NUMBER", "2"))
+    p = gql(PROJ, org=org, n=num)["organization"]["projectV2"]
+    pid, fid = p["id"], p["field"]["id"]
+    opts = {o["name"]: o["id"] for o in p["field"]["options"]}
+    for need in ("Backlog", "Ready", "In Progress", "In Review", "Done"):
+        if need not in opts:
+            sys.exit(f"::error::Status option missing: {need}")
+    cards = {}  # content id -> (item id, current lane, content state)
+    for it in paged(ITEMS, ["organization", "projectV2", "items"], org=org, n=num):
+        c = it.get("content") or {}
+        if c.get("id"):
+            cards[c["id"]] = (it["id"], (it["status"] or {}).get("name"), c["state"])
+    want = {}  # content id -> (label, lane)
+    skip = set(os.environ.get("SKIP_REPOS", "demo-repository,starter-template").split(","))
+    for r in paged(REPOS, ["organization", "repositories"], org=org):
+        if r["name"] in skip:
+            continue
+        d = gql(REPO, org=org, name=r["name"])["repository"]
+        branches = {int(m.group(1)) for b in d["refs"]["nodes"] if (m := BRANCH.match(b["name"]))}
+        for i in d["issues"]["nodes"]:
+            want[i["id"]] = (f'{r["name"]}#{i["number"]}', lane_for_issue(i, branches))
+        for pr in d["pullRequests"]["nodes"]:
+            want[pr["id"]] = (f'{r["name"]}#{pr["number"]} (PR)', lane_for_pr(pr))
+    # cards whose item has closed or merged since: Done
+    for cid, (item, lane, state) in cards.items():
+        if cid not in want and state != "OPEN":
+            want[cid] = (item, "Done")
+    added = moved = 0
+    for cid, (label, lane) in want.items():
+        if cid in cards:
+            item, cur, _ = cards[cid]
+            if cur == lane:
+                continue
+            action = f"move {label}: {cur} -> {lane}"
+        else:
+            item, action = None, f"add {label} -> {lane}"
+        print(action)
+        if DRY:
+            continue
+        if item is None:
+            item = gql(ADD, p=pid, c=cid)["addProjectV2ItemById"]["item"]["id"]
+            added += 1
+        else:
+            moved += 1
+        gql(SET, p=pid, i=item, f=fid, o=opts[lane])
+    print(f"board sync done: {added} added, {moved} moved, {len(want)} tracked" + (" (dry run)" if DRY else ""))
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as e:
+        print(f"::error::board sync failed: {e}")
+        sys.exit(1)
