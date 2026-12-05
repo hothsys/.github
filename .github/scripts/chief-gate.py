@@ -233,7 +233,7 @@ def next_step_text(d, stage):
         if d["risk"] == "low" and stage != "2": who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
         if d["held"]: who += " (Held: the needs-human label is on.)"
         return who
-    return "Waiting. Nothing for a human to do yet."
+    return "Waiting. Nothing for the Boss to do yet."
 
 def ci_red_body(d, failing, agents):
     """One plain reminder for a red head commit. Only agent logins are mentioned, never the owner."""
