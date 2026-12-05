@@ -49,9 +49,18 @@ export default {
       const minute = new Date(event.scheduledTime).getUTCMinutes();
       const targets = digest ? repos : repos.filter((r, i) => SLOTS[i] === minute);
       for (const repo of targets) {
-        const r = await gh(token, `/repos/hothsys/${repo}/actions/workflows/chief-sweep.yml/dispatches`,
-          { method: "POST", body: JSON.stringify({ ref: "main", inputs: { mode: digest ? "digest" : "sweep" } }) });
-        console.log(r.status === 404 ? `${repo}: skipped, no chief-sweep.yml` : `${repo}: ${r.status}`);
+        // The daily digest has its own workflow, chief-digest.yml. A repo that has not
+        // adopted it yet still gets the old dispatch (chief-sweep.yml, mode digest).
+        let file = digest ? "chief-digest.yml" : "chief-sweep.yml";
+        let body = { ref: "main" }; // no inputs: sweep callers default to the sweep mode, new callers take none
+        let r = await gh(token, `/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
+          { method: "POST", body: JSON.stringify(body) });
+        if (digest && r.status === 404) {
+          file = "chief-sweep.yml";
+          r = await gh(token, `/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
+            { method: "POST", body: JSON.stringify({ ref: "main", inputs: { mode: "digest" } }) });
+        }
+        console.log(r.status === 404 ? `${repo}: skipped, no ${file}` : `${repo}: ${file} ${r.status}`);
         if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
       }
     })());
