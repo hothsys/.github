@@ -114,6 +114,7 @@ jobs:
       - name: Put opencode on PATH (cache restores skip the install step)
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - name: Run opencode
+        id: run
         if: steps.guard.outputs.ok == 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
@@ -148,3 +149,15 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
+      - uses: actions/checkout@v6
+        if: always() && steps.chief.outputs.token != ''
+        with:
+          repository: hothsys/.github
+          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          path: .chief-src
+      - name: Scrub failure and env dumps the run may have left
+        if: always() && steps.chief.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: bash .chief-src/.github/scripts/chief-scrub.sh "$NUMBER" "${{ steps.run.outcome == 'success' && '0' || '1' }}"
