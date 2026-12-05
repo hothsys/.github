@@ -61,9 +61,8 @@ def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
     return None
 
 def nudge_text(login, idle, cfg):
-    return "\n".join([MARK, "Status check: nothing has happened on this for about %d hours." % int(idle),
-                      "@%s, please post a short status update, or say if you are blocked." % login, "",
-                      "<sub>This is a reminder, not an instruction. Admiral Worlock sends at most one reminder per item every %d hours.</sub>" % cfg["cooldown"]])
+    return "\n".join([MARK, "No activity for about %d hours. @%s, please post a short status, or say if you are blocked." % (int(idle), login), "",
+                      "## Action Items", "- [ ] Post a status update."])
 
 # ---------- GitHub I/O ----------
 def gh(args, check=True):
