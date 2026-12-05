@@ -25,7 +25,7 @@ Usually each task (feature, bug, or refactor) should begin with an Issue.
 #### Epics and sub-issues
 An **epic** is a plain parent issue. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Add existing issue**). All epics live in `hothsys/.github` and are tracked on the HothSys Operations board. Epics are containers, not tasks: their bodies imply no work, and triage and the sweep give them no spec and no agent or status label.
 
-**Per-repo epics.** Each project repo has one `Epic: <repo>` with nine themed sub-epics named `<repo>: <theme>`:
+**Per-repo epics.** Each project repo (not the sandbox repos `demo-repository` and `starter-template`, which have none) has one `Epic: <repo>` with nine themed sub-epics named `<repo>: <theme>`:
 * Core, Performance, CI / Tests, Security, Docs, Maintenance, UX / UI, Build / Release, and Triage / Other (the catch-all for issues that fit no other theme).
 * Attach each open issue to the one sub-epic that fits best. Closed issues are not attached.
 * **80 is a ceiling, not a target.** A sub-epic holds at most 80 children. When one reaches 80, add a successor with a number in its name (`<repo>: Performance 2`), and not before.
