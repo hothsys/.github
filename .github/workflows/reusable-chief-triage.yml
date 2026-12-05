@@ -98,11 +98,11 @@ jobs:
             esac
             echo "Trying model: $m"
             # Per-model wall-clock budget: a healthy nemotron digest run measured ~110s,
-            # so 150s leaves headroom while a saturated primary stops chewing for ~4 minutes.
-            OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" MODEL="$m" timeout 150 opencode github run 2>&1 | tee /tmp/opencode-run.log
+            # and bursts of triage runs push it past 150s, so 300s leaves headroom.
+            OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" MODEL="$m" timeout 300 opencode github run 2>&1 | tee /tmp/opencode-run.log
             rc=${PIPESTATUS[0]}
             if [ "$rc" -eq 124 ]; then
-              echo "Time budget (150s) exhausted on $m; trying the next model."
+              echo "Time budget (300s) exhausted on $m; trying the next model."
               continue
             fi
             # opencode github run exits 0 even on a terminal API error (it posts
