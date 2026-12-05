@@ -59,6 +59,11 @@ jobs:
       - name: Keep the pinned scripts out of the agent's git status
         if: steps.epic.outputs.skip != 'true'
         run: echo '.chief-src/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
+      - name: Give the agent a git identity so a stray git command cannot fail the run
+        if: steps.epic.outputs.skip != 'true'
+        run: |
+          git config --global user.name "admiral-worlock"
+          git config --global user.email "admiral-worlock@users.noreply.github.com"
       - uses: actions/cache@v6
         if: steps.epic.outputs.skip != 'true'
         id: opencode-cache
