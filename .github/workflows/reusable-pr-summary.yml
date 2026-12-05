@@ -94,6 +94,14 @@ jobs:
             core.info(`Summarizing ${owner}/${repo}#${prNumber} (event: ${context.eventName}, actor: ${context.actor})`);
 
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+
+            // The event payload's labels can predate a label attached right after
+            // the PR is created (gh pr create --label adds it in a second call), so
+            // the opt-out is checked against the PR as it is now.
+            if (context.eventName !== 'workflow_dispatch' && pr.labels.some(l => l.name === 'no-summary')) {
+              core.info('PR carries no-summary, skipping the summary.');
+              return;
+            }
             const commits = await github.paginate(github.rest.pulls.listCommits, {
               owner, repo, pull_number: prNumber, per_page: 100,
             });
