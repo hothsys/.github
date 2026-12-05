@@ -119,12 +119,8 @@ jobs:
             # opencode github run exits 0 even on a terminal API error (it posts
             # the error as the issue comment); the ##[error] annotation marks it.
             if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
-            # A failed run can leave its error dump (which may include the environment) as a bot comment: remove it now, before the next model or the next run.
-            if [ "$rc" -ne 0 ]; then
-              gh api "repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments?per_page=100&since=$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" \
-                --jq '.[] | select(.user.login == "admiral-worlock[bot]") | select(.body | test("APIError|AI_APICallError|declare -x|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]")) | .id' \
-                | while read -r cid; do gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$cid" || true; done
-            fi
+            # Remove any failure or env dump the run left as a bot comment, before the next model or run.
+            bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-scrub.sh" "${{ github.event.issue.number }}" "$rc"
             if [ "$rc" -eq 0 ]; then
               ok=1
               break
