@@ -56,7 +56,10 @@ jobs:
           FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           PROMPT: |
             You are Admiral Worlock. Follow AGENTS.md. Write ONE comment on pull request
-            number ${{ inputs.pr }} for the human owner, using the gh command. Start the comment
+            number ${{ inputs.pr }} for the human owner, using the gh command. Write the comment
+            text to a file with a quoted heredoc (cat > /tmp/comment.md <<'EOF_COMMENT') and post it
+            with gh pr comment ${{ inputs.pr }} --body-file /tmp/comment.md. Never pass the text with
+            --body or inside double quotes: the shell would run anything in backticks or $( ). Start the comment
             with exactly this first line: <!-- admiral-worlock-summary sha=${{ inputs.sha }} -->
             Then, in under 15 lines: (1) what changed, in 2 or 3 bullets; (2) what Instinct and
             Muse debated in their reviews and how it was settled; (3) what the human should look
