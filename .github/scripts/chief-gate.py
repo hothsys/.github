@@ -222,6 +222,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             "requested": sorted((u.get("login") or "") for u in pr.get("requested_reviewers", []) if u.get("login"))}
 
 def next_step_text(d, stage):
+    if d.get("merge_refused"):
+        return "Ready for a human to press Merge. The automatic merge was refused: " + d["merge_refused"]
     if d["action"] == "merge" and d.get("dep_bot"):
         return "Admiral Worlock will merge this dependency bump (%s), no peer approval needed." % d["bump"]
     if d["action"] == "merge": return "Admiral Worlock will merge this one (risk:low, everything green)."
@@ -347,6 +349,12 @@ def apply(repo, d, stage, dry, cfg):
             time.sleep(3)
             r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
             print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
+            if r.returncode != 0:
+                why = "the base branch rules block it (for example a required approving review)." if "policy" in (r.stderr or r.stdout) else "see the gate run log."
+                d["merge_refused"], d["action"] = why, "wait_human"
+                fresh = report_body(d, stage)
+                if mine and fresh != body: api("repos/%s/issues/comments/%d" % (repo, mine[-1]["id"]), method="PATCH", fields={"body": fresh})
+                elif not mine: api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": fresh})
 
 def main():
     dry = "--dry-run" in sys.argv
