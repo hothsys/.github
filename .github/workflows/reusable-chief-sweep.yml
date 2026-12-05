@@ -32,6 +32,12 @@ jobs:
         uses: actions/create-github-app-token@v3
         with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
 
+      # opencode needs a git repo at the workspace root. Check out the caller repo
+      # FIRST: this checkout empties the workspace, so it must come before the
+      # .chief-src checkout below or it deletes the scripts.
+      - uses: actions/checkout@v6
+        with: { token: "${{ steps.chief.outputs.token }}" }
+
       # Run the script from THIS repo at the commit the caller pinned (v2 tag),
       # never from the caller's working tree. job.workflow_sha is that commit.
       - uses: actions/checkout@v6
@@ -48,11 +54,6 @@ jobs:
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief-nudge.py
-
-      # opencode needs a git repo at the workspace root; the checkout above is a
-      # subdirectory. Check out the caller repo so backlog triage can run.
-      - uses: actions/checkout@v6
-        with: { token: "${{ steps.chief.outputs.token }}" }
 
       # Backlog triage: triage never saw issues opened before a repo adopted the
       # callers (its only trigger is issues.opened). Walk the open backlog oldest
