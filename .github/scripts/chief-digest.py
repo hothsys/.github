@@ -3,8 +3,12 @@
 
 Every number, title and bucket comes from the GitHub API. Closed items appear only under Merged.
 Buckets: Merged (24h), Waiting on the Boss, Stuck (waiting on an agent, idle), In progress, Dependabot.
+The section leads with what blocks: the script computes the blocking graph from explicit links only
+(sub-issues, blocked-by relations in issue bodies, open PRs that close an issue), never from prose.
 A one or two sentence summary is asked from a free OpenRouter model (PROSE_MODELS, ids ending in :free only, 25s per model, no tools);
-the summary is dropped if it carries numbers or titles. The section posts without it when every model fails.
+the model ranks within that graph and names the single unblocking action, and may only name issue or PR
+numbers the script computed. The summary is dropped if it names any other number.
+The section posts without it when every model fails.
 The section carries <!-- factory-digest:REPO --> and is upserted in place on the digest issue.
 
 Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO (default hothsys/.github),
@@ -48,6 +52,89 @@ def last_action_item_is_boss(body, boss):
     return any(("the boss" in ln.lower() or "@" + boss.lower() in ln.lower()) and "[x]" not in ln.lower()
                for ln in tail.splitlines()[1:])
 
+BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
+CLOSES_RE = re.compile(r"(?i)\b(?:closes?|fixes?|resolves?)\s+#(\d+)")
+REF_RE = re.compile(r"#(\d+)")
+
+
+def blocking_graph(repo, open_issues, open_prs):
+    """Explicit blocking links only, from the issue graph.
+
+    Returns (blocked, linked). blocked is a list of dicts {issue, blocker,
+    kind, blocker_assignees}; linked is a list of (issue, other) pairs for
+    plain cross-references with no blocking claim. Kinds: sub-issue (a parent
+    is blocked by its open sub-issues), blocked-by (the issue body says so),
+    closes (an open PR closes the issue, so the issue waits on the PR). The
+    model ranks within this graph; it never invents dependencies from prose.
+    """
+    by_number = {i["number"]: i for i in open_issues}
+    blocked, linked = [], []
+    blocked_seen, linked_seen = set(), set()
+
+    def add_blocked(issue_n, blocker_label, kind, blocker_assignees):
+        key = (issue_n, blocker_label, kind)
+        if key in blocked_seen:
+            return
+        blocked_seen.add(key)
+        blocked.append(
+            {
+                "issue": issue_n,
+                "blocker": blocker_label,
+                "kind": kind,
+                "blocker_assignees": blocker_assignees,
+            }
+        )
+
+    for i in open_issues:
+        n = i["number"]
+        try:
+            subs = api(f"repos/{repo}/issues/{n}/sub_issues")
+        except (subprocess.CalledProcessError, ValueError, OSError) as e:
+            print(
+                f"digest: sub-issues for #{n} unavailable ({e}); skipping",
+                file=sys.stderr,
+            )
+            subs = []
+        for s in subs:
+            if s.get("state") == "open":
+                add_blocked(
+                    n,
+                    f"#{s['number']} {title(s['title'])}",
+                    "sub-issue",
+                    [a["login"] for a in s.get("assignees", [])],
+                )
+        body = i.get("body") or ""
+        text = (
+            body + "\n" + "\n".join(c.get("body") or "" for c in i.get("_comments", []))
+        )
+        for m in BLOCKED_BY_RE.finditer(body):
+            target = int(m.group(1) or m.group(2))
+            if target in by_number and target != n:
+                t = by_number[target]
+                add_blocked(
+                    n,
+                    f"#{target} {title(t['title'])}",
+                    "blocked-by",
+                    [a["login"] for a in t.get("assignees", [])],
+                )
+        for m in REF_RE.finditer(text):
+            target = int(m.group(1))
+            if target in by_number and target != n and (n, target) not in linked_seen:
+                linked_seen.add((n, target))
+                linked.append((n, target))
+    for p in open_prs:
+        for m in CLOSES_RE.finditer(p.get("body") or ""):
+            target = int(m.group(1))
+            if target in by_number:
+                add_blocked(
+                    target,
+                    f"PR #{p['number']} {title(p['title'])}",
+                    "closes",
+                    [p["user"]["login"]],
+                )
+    return blocked, linked
+
+
 def compute(repo, boss, idle_h):
     since = NOW - dt.timedelta(hours=24)
     merged, waiting, stuck, active, dep_merged, dep_wait = [], [], [], [], [], []
@@ -55,7 +142,8 @@ def compute(repo, boss, idle_h):
     for p in closed:
         if p.get("merged_at") and ts(p["merged_at"]) >= since:
             (dep_merged if p["user"]["login"].startswith("dependabot") else merged).append(p)
-    for p in api(f"repos/{repo}/pulls?state=open&per_page=100"):
+    open_prs = api(f"repos/{repo}/pulls?state=open&per_page=100")
+    for p in open_prs:
         n = p["number"]
         reviews = api(f"repos/{repo}/pulls/{n}/reviews?per_page=100")
         decided = [r for r in reviews if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
@@ -69,25 +157,40 @@ def compute(repo, boss, idle_h):
             stuck.append(label + f" (no activity for {int((NOW - ts(p['updated_at'])).total_seconds() // 3600)}h)")
         else:
             active.append(label)
+    open_issues = []
     for i in api(f"repos/{repo}/issues?state=open&per_page=100"):
         if i.get("pull_request") or i["title"].endswith("Factory Digest"):
             continue
         n = i["number"]
         label = f"#{n} {title(i['title'])}"
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
+        open_issues.append(dict(i, _comments=comments))
         last_body = comments[-1]["body"] if comments else i.get("body")
         if last_action_item_is_boss(last_body, boss):
             waiting.append(label + " (his decision)")
         elif (NOW - ts(i["updated_at"])).total_seconds() / 3600 >= idle_h and i.get("assignees"):
             stuck.append(label + f" (no activity for {int((NOW - ts(i['updated_at'])).total_seconds() // 3600)}h)")
-    return merged, waiting, stuck, active, dep_merged, dep_wait
+    blocked, linked = blocking_graph(repo, open_issues, open_prs)
+    return merged, waiting, stuck, active, dep_merged, dep_wait, blocked, linked
 
 def section(repo, data, prose, boss):
-    merged, waiting, stuck, active, dep_merged, dep_wait = data
+    merged, waiting, stuck, active, dep_merged, dep_wait, blocked, _linked = data
     name = repo.split("/")[-1]
     def line(head, items):
         return f"- {head}: " + ("; ".join(items) if items else "none")
     lines = [f"@{boss} <!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}"]
+    if blocked:
+        lines.append(
+            line(
+                "Blocked",
+                [
+                    f"#{b['issue']} blocked by {b['blocker']} ({b['kind']})"
+                    for b in blocked
+                ],
+            )
+        )
+    else:
+        lines.append("- Blocked: no explicit blockers linked")
     lines.append(line("Merged (24h)", [f"#{p['number']} {title(p['title'])}" for p in merged]))
     lines.append(line("Waiting on you", waiting))
     lines.append(line("Stuck (waiting on an agent)", stuck))
@@ -98,12 +201,33 @@ def section(repo, data, prose, boss):
         lines += ["", prose]
     return "\n".join(lines)
 
-def prose(text):
+def prose(text, blocked, linked):
     """One or two sentences about the section, from the first free model that answers. Empty on any failure."""
     key = os.environ.get("OPENROUTER_API_KEY")
     models = [m.strip().removeprefix("openrouter/") for m in os.environ.get("PROSE_MODELS", "").split(",") if m.strip()]
-    ask = ("Summarize this repository digest section for the Boss in one or two plain sentences. "
-           "Use only facts in it. Do not write issue or PR numbers or titles. No markdown.\n\n" + text)
+    graph = []
+    for b in blocked:
+        who = (
+            f" (assignee {b['blocker_assignees'][0]})"
+            if b["blocker_assignees"]
+            else ""
+        )
+        graph.append(f"#{b['issue']} is blocked by {b['blocker']} [{b['kind']}]" + who)
+    for n, target in linked:
+        graph.append(f"#{n} links to #{target} (no blocking claim)")
+    ask = (
+        "Summarize this repository digest section for the Boss in one or two plain sentences. "
+        "Use only facts in it. Rank the blockers below and name the single unblocking action, "
+        "with its issue or PR number and the assignee who can do it, so the nudge goes only to "
+        "the assignee on the blocking path. No markdown.\n\n"
+        "Blocking graph (script-computed, use only these links):\n"
+        + ("\n".join(graph) if graph else "no explicit blockers linked")
+        + "\n\n"
+        + text
+    )
+    # The model may only name issue or PR numbers the script computed; any
+    # other number means it invented a link, so the answer is dropped.
+    allowed = set(re.findall(r"#(\d+)", ask))
     for m in models:
         if not key or not m.endswith(":free"):
             continue
@@ -122,8 +246,9 @@ def prose(text):
         if not out:
             print(f"prose: {m} returned no text (reasoning used the token budget?); trying the next model", file=sys.stderr)
             continue
-        if re.search(r"#\d", out):
-            print(f"prose: {m} answer dropped (names an issue or PR number): {out[:200]!r}", file=sys.stderr)
+        named = set(re.findall(r"#(\d+)", out))
+        if not named <= allowed:
+            print(f"prose: {m} answer dropped (names an issue or PR number outside the script-computed graph): {out[:200]!r}", file=sys.stderr)
             continue
         # Keep the first two sentences; a model that rambles is trimmed, not discarded.
         return " ".join(re.split(r"(?<=[.!?])\s+", out)[:2])[:400]
@@ -144,8 +269,9 @@ def main():
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
     idle_h = float(os.environ.get("IDLE_HOURS", "24"))
     data = compute(repo, boss, idle_h)
+    blocked, linked = data[6], data[7]
     base = section(repo, data, "", boss)
-    body = section(repo, data, prose(base), boss)
+    body = section(repo, data, prose(base, blocked, linked), boss)
     if "--data-only" in sys.argv:
         open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w").write(body + "\n")
         return
