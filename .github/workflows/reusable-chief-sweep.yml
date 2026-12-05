@@ -1,19 +1,17 @@
 name: admiral-worlock-sweep (reusable)
-# Hourly reminders for stuck work (NO AI, chief-nudge.py), merge conflict notices (NO AI, chief-conflicts.py) and a daily morning
-# report (cheap model). The caller carries the two schedule triggers and calls
-# this workflow twice, once per mode:
-#   sweep:  if github.event.schedule == '7 * * * *', inputs.mode = sweep
-#   digest: if github.event.schedule == '0 12 * * *', inputs.mode = digest
-# The digest job posts on the pinned "Factory Digest" issue; create it in the
-# repo first. The sweep job needs the org variables INSTINCT_LOGIN and
-# MUSE_LOGIN. chief-nudge.py is checked out from THIS repo at the commit the
-# caller pinned, so script and workflow versions never drift.
+# Hourly reminders for stuck work (NO AI, chief-nudge.py), merge conflict notices (NO AI, chief-conflicts.py) and backlog triage. The daily
+# digest lives in reusable-chief-digest.yml. The sweep job needs the org variables
+# INSTINCT_LOGIN and MUSE_LOGIN. chief-nudge.py is checked out from THIS repo at the
+# commit the caller pinned, so script and workflow versions never drift.
+# `mode` is accepted for callers that still pass it. Only mode=digest is acted on, and
+# only by skipping: the digest no longer runs from here.
 on:
   workflow_call:
     inputs:
       mode:
-        description: "sweep (hourly nudges) or digest (daily report)"
-        required: true
+        description: "Deprecated, ignored. Callers may still pass sweep."
+        required: false
+        default: sweep
         type: string
     secrets:
       APP_PRIVATE_KEY:
@@ -24,7 +22,7 @@ on:
 jobs:
   sweep:
     name: admiral-worlock-sweep
-    if: inputs.mode == 'sweep' && vars.FACTORY_PAUSED != 'true'
+    if: inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
     permissions: { contents: read }
     steps:
@@ -172,86 +170,3 @@ jobs:
             [ "$ok" = 1 ] || { echo "::error::Triage of #$num failed on every model."; failed=1; }
           done < /tmp/backlog.txt
           exit "$failed"
-  digest:
-    name: admiral-worlock-digest
-    if: inputs.mode == 'digest' && vars.FACTORY_PAUSED != 'true'
-    runs-on: ubuntu-latest
-    permissions: { contents: read }
-    steps:
-      - id: chief
-        uses: actions/create-github-app-token@v3
-        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
-
-      - name: Did anything happen in the last 24 hours?
-        id: quiet
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-        run: |
-          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          # One search over issues AND pull requests together (so nothing is counted twice),
-          # leaving out the digest issue itself.
-          # REST list (issues and PRs together, updated since), not search: the search API
-          # rejects a query without is:issue or is:pull-request, which made this step read 0.
-          total=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=all&since=$since&per_page=100" --paginate --jq '[.[] | select(.title | endswith("Factory Digest") | not)] | length' | awk '{s+=$1} END {print s+0}')
-          if [ "${total:-0}" -gt 0 ]; then echo "active=true" >> "$GITHUB_OUTPUT"; else echo "active=false" >> "$GITHUB_OUTPUT"; fi
-
-      - name: Find or create today's Factory Digest issue
-        if: steps.quiet.outputs.active == 'true'
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-        run: |
-          # One issue per day, org-wide: "YYYY-MM-DD Factory Digest" on the ET date.
-          TODAY=$(TZ=America/New_York date +%F)
-          TITLE="$TODAY Factory Digest"
-          # Exact-title match over the REST list (read-your-writes, no search-index lag),
-          # so concurrent repo runs see each other's issue immediately.
-          list_titles() {
-            gh api "repos/hothsys/.github/issues?state=all&per_page=100" --paginate \
-              --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv'
-          }
-          num=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
-          if [ -z "$num" ]; then
-            url=$(gh issue create --repo hothsys/.github --title "$TITLE" \
-              --body "<!-- factory-digest -->")
-            num=${url##*/}
-            # Race recheck: if a same-title issue with a lower number now exists,
-            # close ours as the duplicate and use the lower. Both racers converge.
-            winner=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
-            if [ -n "$winner" ] && [ "$winner" != "$num" ]; then
-              gh issue close "$num" --repo hothsys/.github \
-                --comment "Duplicate of #$winner: two digest runs created today's issue at the same time; using #$winner."
-              num=$winner
-            fi
-          fi
-          echo "DIGEST_ISSUE_NUMBER=$num" >> "$GITHUB_ENV"
-          echo "Today's Factory Digest issue: #$num"
-
-      - name: Keep the digest issue free of labels and agent assignees
-        if: steps.quiet.outputs.active == 'true'
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-        run: |
-          # The digest is for the Boss: no labels, and the assignee is him or nobody.
-          gh api -X PUT "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER/labels" --input - <<< '{"labels":[]}' > /dev/null
-          others=$(gh api "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER" --jq '[.assignees[].login | select(. != "hgosalia")]')
-          if [ "$others" != "[]" ]; then
-            jq -n --argjson a "$others" '{assignees: $a}' | gh api -X DELETE "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER/assignees" --input - > /dev/null
-          fi
-
-      # The numbers, titles and buckets come from chief-digest.py (no AI), run from THIS
-      # repo at the commit the caller pinned (checked out after the caller repo, which cleans the workspace). The script asks a free model for the summary sentence itself, with a short timeout per model.
-      - uses: actions/checkout@v6
-        if: steps.quiet.outputs.active == 'true'
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .chief-src
-      - name: Post this repo's section
-        if: steps.quiet.outputs.active == 'true'
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-          REPO: ${{ github.repository }}
-          BOSS_LOGIN: hgosalia
-          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
-          PROSE_MODELS: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
-        run: python3 .chief-src/.github/scripts/chief-digest.py
