@@ -61,12 +61,11 @@ jobs:
               *) sfx=th ;;
             esac
             BODY="Daily Digest for Hothsys ($(TZ=America/New_York date +%b) ${day}${sfx}, $(TZ=America/New_York date +%Y))."
-            # The digest label is what the chief's other workflows skip. Created here on first use
-            # (a no-op once it exists) so the issue is born with it, before any workflow can react.
-            gh label create digest --repo hothsys/.github --color ededed \
-              --description "Daily Factory Digest, not triaged by the chief" 2>/dev/null || true
-            url=$(gh issue create --repo hothsys/.github --title "$TITLE" \
-              --body "$BODY" --label digest)
+            # The digest label (created in the repo, not by this workflow) is what the chief's other
+            # workflows skip; the title match is the fallback. If the label were ever missing, still
+            # create the issue so the digest is not lost.
+            url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --label digest) ||
+              url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY")
             num=${url##*/}
             # Race recheck: if a same-title issue with a lower number now exists,
             # close ours as the duplicate and use the lower. Both racers converge.
