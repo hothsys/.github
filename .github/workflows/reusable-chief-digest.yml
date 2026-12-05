@@ -76,16 +76,16 @@ jobs:
           echo "DIGEST_ISSUE_NUMBER=$num" >> "$GITHUB_ENV"
           echo "Today's Factory Digest issue: #$num"
 
-      - name: Keep the digest issue free of labels and agent assignees
+      - name: Keep the digest issue free of labels and assignees
         if: steps.quiet.outputs.active == 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
-          # The digest is for the Boss: no labels, and the assignee is him or nobody.
+          # Runs on every digest run, so anything added since the last run is removed again.
           gh api -X PUT "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER/labels" --input - <<< '{"labels":[]}' > /dev/null
-          others=$(gh api "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER" --jq '[.assignees[].login | select(. != "hgosalia")]')
-          if [ "$others" != "[]" ]; then
-            jq -n --argjson a "$others" '{assignees: $a}' | gh api -X DELETE "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER/assignees" --input - > /dev/null
+          current=$(gh api "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER" --jq '[.assignees[].login]')
+          if [ "$current" != "[]" ]; then
+            jq -n --argjson a "$current" '{assignees: $a}' | gh api -X DELETE "repos/hothsys/.github/issues/$DIGEST_ISSUE_NUMBER/assignees" --input - > /dev/null
           fi
 
       # The numbers, titles and buckets come from chief-digest.py (no AI), run from THIS
