@@ -32,8 +32,8 @@ jobs:
       # Run the shared check from THIS repo at the commit the caller pinned.
       - uses: actions/checkout@v6
         with:
-          repository: hothsys/.github
-          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .chief-src
       - name: Skip epics
         # Epics and parents are plain containers: no spec, no agent or status label.

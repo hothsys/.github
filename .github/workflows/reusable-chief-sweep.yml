@@ -33,11 +33,11 @@ jobs:
         with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
 
       # Run the script from THIS repo at the commit the caller pinned (v2 tag),
-      # never from the caller's working tree. GITHUB_WORKFLOW_SHA is that commit.
+      # never from the caller's working tree. job.workflow_sha is that commit.
       - uses: actions/checkout@v6
         with:
-          repository: hothsys/.github
-          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .chief-src
 
       - name: Remind agents about stuck work
@@ -346,8 +346,8 @@ jobs:
       - uses: actions/checkout@v6
         if: steps.quiet.outputs.active == 'true'
         with:
-          repository: hothsys/.github
-          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .chief-src
       - name: Post this repo's section
         if: steps.quiet.outputs.active == 'true'
