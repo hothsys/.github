@@ -52,7 +52,7 @@ jobs:
           num=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
           if [ -z "$num" ]; then
             url=$(gh issue create --repo hothsys/.github --title "$TITLE" \
-              --body "<!-- factory-digest -->")
+              --body "")
             num=${url##*/}
             # Race recheck: if a same-title issue with a lower number now exists,
             # close ours as the duplicate and use the lower. Both racers converge.
