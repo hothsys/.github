@@ -29,6 +29,7 @@ HIGH_GLOBS = [".github/**", "**/auth/**", "**/migrations/**", "infra/**", "**/in
               "**/Dockerfile", "**/docker-compose*", "**/.env*", "**/*secret*"]
 LOW_GLOBS = ["docs/**", "**/docs/**", "**/*.md", "tests/**", "**/tests/**", "test/**", "**/test/**",
              "**/*_test.*", "**/test_*.*", "**/*.test.*", "**/*.spec.*"]
+DOCS_GLOBS = ["docs/**", "**/docs/**", "**/*.md"]  # docs-only PRs may merge with no CI checks
 LOW_MAX_LINES, LOW_MAX_FILES, TOO_BIG = 100, 10, 1500
 MAX_CHANGE_REQUESTS, MAX_REVIEWS = 3, 8
 
@@ -205,7 +206,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         else:
             action = "wait_human"
     elif state == "success":
-        if cfg["stage"] == "2" and risk == "low" and ci == "passing" and not held:
+        docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
+        if cfg["stage"] == "2" and risk == "low" and (ci == "passing" or (ci == "none" and docs_only)) and not held:
             action = "merge"
         else:
             action = "wait_human"
