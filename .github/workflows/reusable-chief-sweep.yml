@@ -159,6 +159,7 @@ jobs:
                 fi
               fi
               # Remove any failure or env dump the run left as a bot comment, before the next model or run.
+              [ "$rc" -eq 0 ] || bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-final-text.sh" --error /tmp/opencode-run.log || true
               bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-scrub.sh" "$num" "$rc"
               if [ "$rc" -eq 0 ]; then
                 ok=1
