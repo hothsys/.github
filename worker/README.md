@@ -4,9 +4,9 @@ A Cloudflare Worker that runs the chief sweep on a real clock. GitHub's `schedul
 
 ## What it does
 - Wakes every 5 minutes (`2-57/5 * * * *`). Each repo has a minute slot, so each repo sweeps once an hour.
-- At 12:00 UTC (`0 12 * * *`) it dispatches `mode: digest` to every repo, 30 seconds apart.
+- At 12:00 UTC (`0 12 * * *`) it dispatches each repo's `chief-digest.yml`, 30 seconds apart. A repo without it falls back to `chief-sweep.yml` with `mode: digest`.
 - Repos come from the Admiral Worlock App installation (public, not archived), sorted, one slot each. A new repo needs no code change if the App is installed on All repositories. Twelve slots fit; the worker logs a warning beyond that.
-- A repo without `chief-sweep.yml` returns 404 and is logged as skipped.
+- A repo without the workflow it needs returns 404 and is logged as skipped.
 - A 204 means GitHub accepted the dispatch, not that the run passed. The worker does not poll run status.
 
 ## Secrets
