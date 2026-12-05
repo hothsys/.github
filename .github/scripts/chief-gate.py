@@ -30,7 +30,7 @@ LOW_GLOBS = ["docs/**", "**/docs/**", "**/*.md", "tests/**", "**/tests/**", "tes
              "**/*_test.*", "**/test_*.*", "**/*.test.*", "**/*.spec.*"]
 DOCS_GLOBS = ["docs/**", "**/docs/**", "**/*.md"]  # docs-only PRs may merge with no CI checks
 LOW_MAX_LINES, LOW_MAX_FILES, TOO_BIG = 100, 10, 1500
-MAX_CHANGE_REQUESTS, MAX_REVIEWS = 3, 8
+MAX_REVIEWS = 8
 
 
 # ---------- small helpers ----------
@@ -195,7 +195,11 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         why = ("dependency bump (%s), no peer approval needed" % bump) if bump else "dependency bump, but the version delta could not be parsed"
     else: state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
 
-    escalate = (not approved_now) and not dep_bot and (n_changes >= MAX_CHANGE_REQUESTS or n_reviews >= MAX_REVIEWS)
+    # A real stalemate: one reviewer approved the latest commit while another asked for changes
+    # on that same commit, or the review count is very high. Each fixed round of change requests is normal.
+    changes_now = [l for l, r in latest.items() if r["state"] == "CHANGES_REQUESTED" and r.get("commit_id") == head]
+    split = bool(approved_now) and bool(changes_now)
+    escalate = not dep_bot and (split or (not approved_now and n_reviews >= MAX_REVIEWS))
     action = "wait"
     if escalate:
         action = "escalate"
@@ -226,7 +230,7 @@ def next_step_text(d, stage):
         if d["bump"] is None and d["ci"] == "passing": return "The version bump could not be parsed: a human merges."
         if d["ci"] != "passing": return "Waiting on green CI before this dependency bump can merge."
         return "Ready for a human to press Merge."
-    if d["action"] == "escalate": return "The reviewers are going back and forth. A human needs to decide."
+    if d["action"] == "escalate": return "The reviewers disagree on the latest commit." if d.get("approved_by") and d.get("changes_by") else "Many review rounds on this PR."
     if d["action"] == "wait_human":
         who = "A human must review and merge it (high risk)." if d["risk"] == "high" else "Ready for a human to press Merge."
         if d["risk"] == "low" and stage != "2": who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
@@ -253,10 +257,19 @@ def failing_checks(check_runs, statuses):
         if s.get("context") != OWN_STATUS and s.get("state") in ("failure", "error"): names.append(s.get("context") or "status")
     return sorted(set(names))[:5]
 
+def escalation(d):
+    """One line on why a human is needed, and the Action Items line that names who must act."""
+    who = lambda k: ", ".join("@" + x for x in d[k])
+    if d.get("approved_by") and d.get("changes_by"):
+        return ("%s approved the latest commit but %s still asks for changes." % (who("approved_by"), who("changes_by")),
+                "- [ ] @hgosalia: decide whether the requested changes are needed.")
+    return ("%d review rounds without approval." % d["n_reviews"], "- [ ] @hgosalia: look at this PR.")
+
+
 def report_body(d, stage):
     """Short and plain: a few facts, the next step, and an Action Items block."""
     if d["action"] == "wait_human": todo = "- [ ] Review and merge."
-    elif d["action"] == "escalate": todo = "- [ ] Decide between the reviewers."
+    elif d["action"] == "escalate": todo = escalation(d)[1]
     else: todo = "None"
     approval = ("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not needed (dependency bot)" if d.get("dep_bot") else "not yet")
     lines = [MARK_REPORT, "### Gate", "",
@@ -327,7 +340,7 @@ def apply(repo, d, stage, dry, cfg):
         if l != want: gh(["api", "-X", "DELETE", "repos/%s/issues/%d/labels/%s" % (repo, n, l.replace(":", "%3A"))], check=False)
     if d["action"] == "escalate" and not d["held"]:
         api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
-        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "The reviewers disagree after %d rounds.\n\n## Action Items\n- [ ] Decide between the reviewers." % d["n_reviews"]})
+        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "%s\n\n## Action Items\n%s" % escalation(d)})
     if stage == "2":
         api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": ("%s risk: %s" % (d["risk"], d["why"]))[:140]})
         if d["action"] == "merge":
