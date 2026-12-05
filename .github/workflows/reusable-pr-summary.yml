@@ -46,6 +46,8 @@ jobs:
     # author login is in the author exclude list (GitHub expressions have no
     # any(), so each excluded label gets its own contains()). Extend these
     # lists as new agent identities appear.
+    # A PR with the no-summary label is skipped too: the manual opt-out for a
+    # single PR.
     # workflow_dispatch still runs on them as the manual escape hatch when a
     # summary is wanted anyway.
     if: >-
@@ -56,6 +58,7 @@ jobs:
         !contains(github.event.pull_request.labels.*.name, 'ai-agent') &&
         !contains(github.event.pull_request.labels.*.name, 'mindphaser') &&
         !contains(github.event.pull_request.labels.*.name, 'mindfazer') &&
+        !contains(github.event.pull_request.labels.*.name, 'no-summary') &&
         !contains(fromJSON('["instinct-agent", "instinctagent", "instinct-agent[bot]", "mindphaser", "mindphaser[bot]", "mindfazer", "VetchTheSpy", "dependabot[bot]"]'), github.event.pull_request.user.login)
       )
     runs-on: ubuntu-latest
