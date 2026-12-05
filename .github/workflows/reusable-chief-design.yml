@@ -37,8 +37,8 @@ jobs:
           token: ${{ steps.chief.outputs.token }}
       - uses: actions/checkout@v6
         with:
-          repository: hothsys/.github
-          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .chief-src
       - name: Skip if a proposal (or a recent skip) already exists
         id: guard
