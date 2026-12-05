@@ -1,5 +1,5 @@
 name: admiral-worlock-sweep (reusable)
-# Hourly reminders for stuck work (NO AI, chief-nudge.py) and a daily morning
+# Hourly reminders for stuck work (NO AI, chief-nudge.py), merge conflict notices (NO AI, chief-conflicts.py) and a daily morning
 # report (cheap model). The caller carries the two schedule triggers and calls
 # this workflow twice, once per mode:
 #   sweep:  if github.event.schedule == '7 * * * *', inputs.mode = sweep
@@ -56,6 +56,13 @@ jobs:
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief-nudge.py
+
+      - name: Tell authors about merge conflicts
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          BOT_LOGIN: admiral-worlock[bot]
+        run: python3 .chief-src/.github/scripts/chief-conflicts.py
 
       # Backlog triage: triage never saw issues opened before a repo adopted the
       # callers (its only trigger is issues.opened). Walk the open backlog oldest
