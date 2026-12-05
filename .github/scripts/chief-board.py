@@ -3,6 +3,8 @@
 
 Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
+  Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue whose last
+              Action Items block names him with an open item. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/#N-..., or has status:in-progress
   Ready       open issue with status:ready or an assignee
@@ -28,9 +30,24 @@ def gql(query, **v):
         raise RuntimeError(json.dumps(out["errors"])[:400])
     return out["data"]
 
+BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
+
+def boss_has_action_item(body):
+    """True when the last Action Items block names the Boss as the owner of an open item (same rule as the digest)."""
+    if not body:
+        return False
+    idx = body.lower().rfind("action item")
+    if idx < 0:
+        return False
+    return any(("the boss" in ln.lower() or "@" + BOSS.lower() in ln.lower()) and "[x]" not in ln.lower()
+               for ln in body[idx:].splitlines()[1:])
+
 def lane_for_issue(issue, branches):
     if issue["state"] != "OPEN":
         return "Done"
+    last = (issue["comments"]["nodes"] or [{}])[-1].get("body") or issue.get("body")
+    if "digest" not in {l["name"] for l in issue["labels"]["nodes"]} and boss_has_action_item(last):
+        return "Blocked"
     if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
         return "In Review"
     labels = {l["name"] for l in issue["labels"]["nodes"]}
@@ -42,7 +59,12 @@ def lane_for_issue(issue, branches):
     return "Backlog"
 
 def lane_for_pr(pr):
-    return "In Review" if pr["state"] == "OPEN" else "Done"
+    if pr["state"] != "OPEN":
+        return "Done"
+    states = [r["state"] for r in pr["latestReviews"]["nodes"]]
+    if not pr["isDraft"] and "APPROVED" in states and "CHANGES_REQUESTED" not in states:
+        return "Blocked"
+    return "In Review"
 
 def paged(query, path, **v):
     after, nodes = None, []
@@ -65,9 +87,9 @@ REPOS = """query($org:String!,$after:String){organization(login:$org){repositori
  pageInfo{hasNextPage endCursor} nodes{name}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issues(states:OPEN,first:100){nodes{id number state assignees{totalCount} labels(first:30){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state body comments(last:1){nodes{body}} assignees{totalCount} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
- pullRequests(states:OPEN,first:100){nodes{id number state}}}}"""
+ pullRequests(states:OPEN,first:100){nodes{id number state isDraft latestReviews(first:10){nodes{state}}}}}}"""
 ADD = """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
 SET = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
  fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
@@ -80,6 +102,8 @@ def main():
     for need in ("Backlog", "Ready", "In Progress", "In Review", "Done"):
         if need not in opts:
             sys.exit(f"::error::Status option missing: {need}")
+    if "Blocked" not in opts:
+        print("note: no Blocked status on the board, so items that need the Boss stay in their usual lane")
     cards = {}  # content id -> (item id, current lane, content state)
     for it in paged(ITEMS, ["organization", "projectV2", "items"], org=org, n=num):
         c = it.get("content") or {}
@@ -100,6 +124,8 @@ def main():
     for cid, (item, lane, state) in cards.items():
         if cid not in want and state != "OPEN":
             want[cid] = (item, "Done")
+    if "Blocked" not in opts:
+        want = {c: (l, "In Review" if lane == "Blocked" and l.endswith("(PR)") else ("Ready" if lane == "Blocked" else lane)) for c, (l, lane) in want.items()}
     added = moved = 0
     for cid, (label, lane) in want.items():
         if cid in cards:
