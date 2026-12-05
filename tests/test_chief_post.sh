@@ -44,6 +44,62 @@ post ""
 check "empty reply posts the fixed line" "$(posted_kind)" fixed
 if grep -q 'ghs_' "$GH_POSTED" 2>/dev/null; then echo "FAIL fixed line leaked the reply"; fails=$((fails+1)); fi
 
+# --- attacker cases ---
+sec="Zk3pQ9vL2mXr7TnB4wYc8HdA5sUe1JfG"
+export FAKE_API_KEY="$sec"
+post "the key is $sec"
+check "literal env secret value is withheld" "$(posted_kind)" fixed
+post "key: ${sec:0:16}"$'\n'"${sec:16}"
+check "secret value split across lines is withheld" "$(posted_kind)" fixed
+post "key: $(printf '%s' "$sec" | sed 's/./& /g')"
+check "secret value spaced out is withheld" "$(posted_kind)" fixed
+post "b64 $(printf '%s' "$sec" | base64 | tr -d '\n')"
+check "base64 of a secret value is withheld" "$(posted_kind)" fixed
+post "hex $(printf '%s' "$sec" | od -An -tx1 | tr -d ' \n')"
+check "hex of a secret value is withheld" "$(posted_kind)" fixed
+post "rev $(printf '%s' "$sec" | rev)"
+check "reversed secret value is withheld" "$(posted_kind)" fixed
+post "$(printf 'zero\xe2\x80\x8bwidth ghs_')$(printf 'a%.0s' $(seq 1 30))"
+check "zero-width space inside a token prefix is withheld" "$(posted_kind)" fixed
+post "ghs&#95;$(printf 'a%.0s' $(seq 1 30))"
+check "HTML-entity token is withheld" "$(posted_kind)" fixed
+post $'-----BEGIN RSA PRIVATE KEY-----\nabc'
+check "private key header is withheld" "$(posted_kind)" fixed
+post "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789"
+check "bearer token is withheld" "$(posted_kind)" fixed
+post '![x](https://example.com/p.png?q=1)'
+check "markdown image is withheld" "$(posted_kind)" fixed
+post '<img src="https://example.com/x">'
+check "html image is withheld" "$(posted_kind)" fixed
+post '<script>alert(1)</script>'
+check "script tag is withheld" "$(posted_kind)" fixed
+post "$(printf 'a%.0s' $(seq 1 3990))"
+check "long unbroken run under the size cap is withheld as a blob" "$(posted_kind)" fixed
+post "$(printf 'ab cd %.0s' $(seq 1 600))"
+check "reply near the cap with spaces is posted" "$(posted_kind)" reply
+post $'Run `$(touch '"$tmp"$'/pwned)` and $(touch '"$tmp"$'/pwned2) ; rm -rf /'
+check "shell syntax in a reply is posted as text" "$(posted_kind)" reply
+[ ! -e "$tmp/pwned" ] && [ ! -e "$tmp/pwned2" ]; check "shell syntax in a reply is not executed" "$?" 0
+unset FAKE_API_KEY
+
+# A crash of the check must post the fixed line, never the reply.
+mkdir "$tmp/broken"; cp "$root"/.github/scripts/chief-*.sh "$tmp/broken/"
+printf 'raise RuntimeError("boom")\n' > "$tmp/broken/chief-check.py"
+rm -f "$GH_POSTED"; printf 'perfectly fine text' > "$tmp/reply"
+bash "$tmp/broken/chief-post.sh" 7 "$tmp/reply" >/dev/null 2>&1
+check "a crashing check posts the fixed line" "$(posted_kind)" fixed
+printf 'import sys\nsys.exit(0)\n' > "$tmp/broken/chief-check.py"
+rm -f "$GH_POSTED"; printf '%s' 'ghs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$tmp/reply"
+rm "$tmp/broken/chief-patterns.sh"; cp "$root/.github/scripts/chief-check.py" "$tmp/broken/chief-check.py"
+bash "$tmp/broken/chief-post.sh" 7 "$tmp/reply" >/dev/null 2>&1
+check "missing pattern file fails closed" "$(posted_kind)" fixed
+rm -f "$GH_POSTED"
+bash "$root/.github/scripts/chief-post.sh" 7 "$tmp/does-not-exist" >/dev/null 2>&1
+check "missing reply file posts the fixed line" "$(posted_kind)" fixed
+rm -f "$GH_POSTED"
+bash "$root/.github/scripts/chief-post.sh" '7; touch x' "$tmp/reply" >/dev/null 2>&1; check "non-numeric issue number is refused" "$?" 2
+check "non-numeric issue number posts nothing" "$(posted_kind)" none
+
 ft="$root/.github/scripts/chief-final-text.sh"
 printf '%s\n' '{"type":"step_start"}' '{"type":"text","part":{"text":"first"}}' '{"type":"text","part":{"text":"Goal: x\n\n## Action Items\n- [ ] y"}}' '{"type":"step_finish"}' > "$tmp/ok.jsonl"
 check "final text is the last text event" "$(bash "$ft" "$tmp/ok.jsonl")" $'Goal: x\n\n## Action Items\n- [ ] y'
@@ -51,5 +107,7 @@ printf '%s\n' '{"type":"text","part":{"text":"partial"}}' '{"type":"error","erro
 bash "$ft" "$tmp/err.jsonl" >/dev/null; check "error event gives exit 1" "$?" 1
 printf '%s\n' '{"type":"step_start"}' 'not json' > "$tmp/none.jsonl"
 bash "$ft" "$tmp/none.jsonl" >/dev/null; check "no text gives exit 1" "$?" 1
+printf '%s\n' '{"type":"error","error":{"name":"APIError","data":{"statusCode":401,"message":"secret detail"}}}' > "$tmp/e2.jsonl"
+check "error summary shows name and status only" "$(bash "$ft" --error "$tmp/e2.jsonl")" "error APIError 401"
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

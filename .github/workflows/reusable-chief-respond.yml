@@ -162,6 +162,7 @@ jobs:
               ok=1
               break
             fi
+            bash .chief-src/.github/scripts/chief-final-text.sh --error /tmp/opencode-run.log || true
             if grep -qE '"statusCode": ?(429|5[0-9][0-9])' /tmp/opencode-run.log; then
               echo "Transient provider error on $m; trying the next model."
               continue
