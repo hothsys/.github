@@ -146,6 +146,12 @@ jobs:
               # opencode github run exits 0 even on a terminal API error (it posts
               # the error as the issue comment); the ##[error] annotation marks it.
               if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
+              # A failed run can leave its error dump (which may include the environment) as a bot comment: remove it now, before the next model or the next run.
+              if [ "$rc" -ne 0 ]; then
+                gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments?per_page=100&since=$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" \
+                  --jq '.[] | select(.user.login == "admiral-worlock[bot]") | select(.body | test("APIError|AI_APICallError|declare -x|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]")) | .id' \
+                  | while read -r cid; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$cid" || true; done
+              fi
               if [ "$rc" -eq 0 ]; then
                 ok=1
                 break
@@ -237,6 +243,12 @@ jobs:
                 continue
               fi
               if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
+              # A failed run can leave its error dump (which may include the environment) as a bot comment: remove it now, before the next model or the next run.
+              if [ "$rc" -ne 0 ]; then
+                gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments?per_page=100&since=$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" \
+                  --jq '.[] | select(.user.login == "admiral-worlock[bot]") | select(.body | test("APIError|AI_APICallError|declare -x|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]")) | .id' \
+                  | while read -r cid; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$cid" || true; done
+              fi
               if [ "$rc" -eq 0 ]; then
                 ok=1
                 break
