@@ -33,7 +33,7 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           WHO: ${{ github.actor }}
         run: |
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "pong. Admiral Worlock heard $WHO at $(date -u +%H:%M) UTC."
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'pong (%s UTC).\n\n## Action Items\nNone' "$(date -u +%H:%M)")"
 
   recheck:
     if: >-
@@ -54,7 +54,7 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
         run: |
           gh workflow run chief-gate.yml --repo "$GITHUB_REPOSITORY"
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "Rechecking every open PR now. The gate report on each PR will update in a minute or two."
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking every open PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
 
   respond:
     if: >-
@@ -95,7 +95,7 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
         run: |
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-human
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "I have replied 8 times in this thread in the last 2 hours, so I am pausing here and handing over to a human."
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Pausing here after 8 replies in 2 hours.\n\n## Action Items\n- [ ] A human picks this up.')"
 
       - uses: actions/checkout@v6
         if: steps.guard.outputs.ok == 'true'
