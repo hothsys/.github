@@ -9,8 +9,10 @@ set -uo pipefail
 num="$1"
 rc="${2:-1}"
 since="$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
-pat='declare -x |GH_TOKEN=|GITHUB_TOKEN=|OPENROUTER_API_KEY=|ACTIONS_RUNTIME_TOKEN|ghs_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-or-v1-[A-Za-z0-9]{10,}'
-fail='APIError|AI_APICallError|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \(most recent call last\)|##\[error\]'
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/chief-patterns.sh"
+pat="$CHIEF_SECRET_PAT"
+fail="$CHIEF_FAIL_PAT"
 [ "$rc" -ne 0 ] && pat="$pat|$fail"
 failed=0
 for kind in issues pulls; do
