@@ -91,7 +91,7 @@ jobs:
           # title and body in the prompt, so the model never holds several issues at
           # once and cannot post one issue's spec on another (#128).
           gh issue list --state open --limit 100 --json number,title,labels,assignees,createdAt \
-            --jq '[.[] | select(.title | endswith("Factory Digest") | not) | select((.assignees | length) == 0) | select(([.labels[].name] | map(select(. == "needs-human" or startswith("agent:"))) | length) == 0)] | sort_by(.createdAt) | .[0:3] | .[].number' > /tmp/backlog.txt
+            --jq '[.[] | select(.title | endswith("Factory Digest") | not) | select(([.labels[].name] | index("digest")) == null) | select((.assignees | length) == 0) | select(([.labels[].name] | map(select(. == "needs-human" or startswith("agent:"))) | length) == 0)] | sort_by(.createdAt) | .[0:3] | .[].number' > /tmp/backlog.txt
           if [ ! -s /tmp/backlog.txt ]; then echo "Backlog is already triaged."; exit 0; fi
           models="$MODEL"
           if [ -n "$FALLBACKS" ]; then models="$models,$FALLBACKS"; fi

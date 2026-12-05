@@ -17,6 +17,7 @@ jobs:
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
+      !contains(github.event.issue.labels.*.name, 'digest') &&
       !endsWith(github.event.issue.title, 'Factory Digest') &&
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
        contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
