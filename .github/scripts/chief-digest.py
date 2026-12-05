@@ -15,7 +15,7 @@ Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO
 BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
-import datetime as dt, json, os, re, subprocess, sys, urllib.error, urllib.request
+import datetime as dt, html, json, os, re, subprocess, sys, urllib.error, urllib.request
 
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -174,31 +174,43 @@ def compute(repo, boss, idle_h):
     return merged, waiting, stuck, active, dep_merged, dep_wait, blocked, linked
 
 def section(repo, data, prose, boss):
+    """Numbered sections with lettered items.
+
+    Bare #N in a comment on another repo's issue links to hothsys/.github#N, not to this repo's #N,
+    so every number is written as an explicit link to this repo. Items sit in an HTML ordered list
+    (type a) because GitHub markdown has no lettered lists; markdown does not render inside HTML,
+    so the links there are anchors, and titles are escaped.
+    """
     merged, waiting, stuck, active, dep_merged, dep_wait, blocked, _linked = data
     name = repo.split("/")[-1]
-    def line(head, items):
-        return f"- {head}: " + ("; ".join(items) if items else "none")
-    lines = [f"@{boss} <!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}"]
+    base = f"https://github.com/{repo}/issues/"
+
+    def html_item(s):
+        return re.sub(r"#(\d+)", lambda m: f'<a href="{base}{m.group(1)}">#{m.group(1)}</a>', html.escape(s, quote=False))
+
+    def md_link(s):
+        return re.sub(r"#(\d+)", lambda m: f"[#{m.group(1)}]({base}{m.group(1)})", s)
+
+    sections = []
+    def add(head, items):
+        n = len(sections) + 1
+        if not items:
+            sections.append(f"{n}. {head}: none")
+            return
+        sections.append(f"{n}. {head}:\n   <ol type=\"a\">\n" + "\n".join(f"   <li>{html_item(i)}</li>" for i in items) + "\n   </ol>")
+
     if blocked:
-        lines.append(
-            line(
-                "Blocked",
-                [
-                    f"#{b['issue']} blocked by {b['blocker']} ({b['kind']})"
-                    for b in blocked
-                ],
-            )
-        )
-    else:
-        lines.append("- Blocked: no explicit blockers linked")
-    lines.append(line("Merged (24h)", [f"#{p['number']} {title(p['title'])}" for p in merged]))
-    lines.append(line("Waiting on you", waiting))
-    lines.append(line("Stuck (waiting on an agent)", stuck))
+        add("Blocked", [f"#{b['issue']} blocked by {b['blocker']} ({b['kind']})" for b in blocked])
+    add("Merged (24h)", [f"#{p['number']} {title(p['title'])}" for p in merged])
+    add("Waiting on you", waiting)
+    add("Stuck (waiting on an agent)", stuck)
     if active:
-        lines.append(line("In progress", active))
-    lines.append(line("Dependabot", [f"merged {', '.join('#%d' % p['number'] for p in dep_merged) or 'none'}", f"waiting {', '.join(dep_wait) or 'none'}"]))
+        add("In progress", active)
+    n = len(sections) + 1
+    sections.append(f"{n}. Dependabot: merged {', '.join(md_link('#%d' % p['number']) for p in dep_merged) or 'none'}; waiting {', '.join(md_link(w) for w in dep_wait) or 'none'}")
+    lines = [f"@{boss} <!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", ""] + sections
     if prose:
-        lines += ["", prose]
+        lines += ["", md_link(prose)]
     return "\n".join(lines)
 
 def prose(text, blocked, linked):
