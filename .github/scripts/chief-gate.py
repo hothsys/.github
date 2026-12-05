@@ -13,12 +13,11 @@ Dependency-bot PRs (dependabot, renovate) need no peer approval: at stage 2 they
 when CI is passing, the bump is patch or minor, and risk is not high; majors stay human.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1" or "2"), APPROVERS (JSON list of logins),
-BOT_LOGIN, CHIEF_SUMMARY ("on" or "off"). Optional flag: --dry-run (print decisions, change nothing).
+BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
 """
 import json, os, re, subprocess, sys, time
 
 MARK_REPORT = "<!-- admiral-worlock-gate -->"
-MARK_SUMMARY = "admiral-worlock-summary sha="
 MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
@@ -309,7 +308,6 @@ def apply(repo, d, stage, dry, cfg):
     comments = api("repos/%s/issues/%d/comments?per_page=100" % (repo, n), paginate=True) or []
     body = report_body(d, stage)
     mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
-    have_summary = any(MARK_SUMMARY + sha in (c.get("body") or "") for c in comments)
     red = ci_red_body(d, d.get("failing", []), cfg["agents"]) if d["ci"] == "failing" else None
     have_red = any(MARK_CI_RED + sha + " " in (c.get("body") or "") for c in comments)
     if dry:
@@ -329,24 +327,19 @@ def apply(repo, d, stage, dry, cfg):
         if l != want: gh(["api", "-X", "DELETE", "repos/%s/issues/%d/labels/%s" % (repo, n, l.replace(":", "%3A"))], check=False)
     if d["action"] == "escalate" and not d["held"]:
         api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
-        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "The reviewers have gone back and forth %d times without converging, so I am handing this to a human. See the gate report above." % d["n_reviews"]})
+        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "The reviewers disagree after %d rounds.\n\n## Action Items\n- [ ] Decide between the reviewers." % d["n_reviews"]})
     if stage == "2":
         api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": ("%s risk: %s" % (d["risk"], d["why"]))[:140]})
         if d["action"] == "merge":
             time.sleep(3)
             r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
             print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
-    if d["action"] in ("wait_human", "escalate") and d["state"] == "success" or d["action"] == "escalate":
-        if cfg["summary"] != "off" and "no-summary" not in d["labels"] and not have_summary and not os.environ.get("_SUMMARY_SENT"):
-            r = subprocess.run(["gh", "workflow", "run", "chief-summary.yml", "--repo", repo, "-f", "pr=%d" % n, "-f", "sha=%s" % sha], capture_output=True, text=True)
-            os.environ["_SUMMARY_SENT"] = "1"
-            print("summary requested for PR #%d: %s" % (n, "ok" if r.returncode == 0 else "could not start (%s)" % (r.stderr or r.stdout).strip()[:160]))
 
 def main():
     dry = "--dry-run" in sys.argv
     repo = os.environ["REPO"]
     cfg = {"stage": os.environ.get("STAGE", "1"), "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
-           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")), "summary": os.environ.get("CHIEF_SUMMARY", "on"),
+           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")),
            "agents": {x for x in (os.environ.get("INSTINCT_LOGIN"), os.environ.get("MUSE_LOGIN")) if x}}
     for n in pr_numbers(repo):
         try:
