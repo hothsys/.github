@@ -44,17 +44,24 @@ jobs:
       - name: Put opencode on PATH (cache restores skip the install step)
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       - name: Run opencode
+        id: run-opencode
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-          MODEL: ${{ vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
+          MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
           USE_GITHUB_TOKEN: "true"
           FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           PROMPT: |
             You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
             #${{ github.event.issue.number }} (opened by ${{ github.actor }}). Use exactly that
             issue number in every gh command; never act on any other issue:
+            0. Before you label, reason about this issue against the open backlog:
+               run gh issue list --state open --limit 100 --json number,title and read
+               the titles and numbers only (never fetch another issue's body, and skip
+               any issue titled "Factory Digest"). Weigh this issue's priority against
+               that backlog, flag likely duplicates by number with a link, and name
+               related issues by number so the assignee starts with context.
             1. Add ONE risk label (risk:low, risk:medium or risk:high).
             2. Current assignees: "${{ join(github.event.issue.assignees.*.login, ',') }}".
                If that list is not empty, keep it exactly: add the matching agent label
@@ -70,7 +77,9 @@ jobs:
                response as the issue's ONE comment automatically. Make your final
                response exactly that comment: rewrite the job as a short spec with
                acceptance criteria, list the relevant files if you can tell, and
-               @mention the chosen agent by username so it starts. If the issue text
+               @mention the chosen agent by username so it starts. Say why: one short
+               reason for the priority, the duplicate links if any, and the related
+               issue numbers from your backlog read. If the issue text
                also asks you a question (it may mention @admiral-worlock), answer it in
                the same response. No play-by-play, no list of the actions you took.
                The agent acts on the assignment only under the authorization of its own
@@ -89,6 +98,7 @@ jobs:
           if [ -n "$FALLBACKS" ]; then models="$models,$FALLBACKS"; fi
           IFS=',' read -ra list <<< "$models"
           ok=0
+          transient=0
           for m in "${list[@]}"; do
             m="$(echo "$m" | tr -d ' ')"
             [ -z "$m" ] && continue
@@ -103,6 +113,7 @@ jobs:
             rc=${PIPESTATUS[0]}
             if [ "$rc" -eq 124 ]; then
               echo "Time budget (300s) exhausted on $m; trying the next model."
+              transient=1
               continue
             fi
             # opencode github run exits 0 even on a terminal API error (it posts
@@ -114,12 +125,16 @@ jobs:
             fi
             if grep -qE '"code": ?429|statusCode: 429|"code": ?5[0-9][0-9]|statusCode: 5[0-9][0-9]' /tmp/opencode-run.log; then
               echo "Transient provider error on $m; trying the next model."
+              transient=1
               continue
             fi
             echo "Non-transient failure on $m; not failing over."
             exit 1
           done
-          [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
+          # models_down tells the fallback step whether every model failed on a
+          # transient error (rate limit, 5xx, timeout). Step outputs survive a
+          # failed step, so the fallback can read this even though we exit 1.
+          [ "$ok" = 1 ] || { echo "models_down=$([ "$transient" = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"; echo "Every model failed."; exit 1; }
       - name: Leave exactly one bot comment on the event issue
         # The opencode handler always posts the model's final response as a comment,
         # and on failure it also posts the raw error text; models sometimes post their
@@ -142,7 +157,28 @@ jobs:
                 echo "Deleting extra bot comment $id from issue #$N"
                 gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"
               done
+      - name: Fall back to rule-based labels when the strong model is down
+        # Triage falls back, never fails: when every model failed on a transient
+        # error, apply the rule-based labels (risk:medium, status:ready unless
+        # a PR already references the issue), say so in one line, and let the
+        # sweep retry the reasoning pass on its next cycle. This issue gets no
+        # agent label and no assignee here, so the sweep backlog triage picks
+        # it up; the marker comment tells that pass this is a retry. The
+        # comment is posted after the cleanup step above, so it is not deleted.
+        if: failure() && steps.run-opencode.outputs.models_down == 'true'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          N=${{ github.event.issue.number }}
+          gh issue edit "$N" --add-label risk:medium
+          if [ -z "$(gh pr list --state open --search "#$N in:body" --json number --jq '.[].number')" ]; then
+            gh issue edit "$N" --add-label status:ready
+          fi
+          gh issue comment "$N" --body "<!-- triage-reasoning-skipped -->
+          Triage reasoning was skipped: the strong model was unavailable. The sweep will retry the reasoning pass on its next cycle."
       - name: Verify the triage landed on the event issue
+        # Runs even after a failed model run, so it also checks the fallback's labels.
+        if: always()
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
