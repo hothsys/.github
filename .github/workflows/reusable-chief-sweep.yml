@@ -90,6 +90,7 @@ jobs:
           IFS=',' read -ra list <<< "$models"
           failed=0
           while read -r num; do
+            if bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-is-epic.sh" "$num"; then echo "Issue #$num is an epic or a parent: skipped."; continue; fi
             title="$(gh issue view "$num" --json title --jq .title)"
             body="$(gh issue view "$num" --json body --jq .body)"
             # A triage fallback left a one-line note marked
