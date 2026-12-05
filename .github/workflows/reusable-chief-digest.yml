@@ -51,8 +51,18 @@ jobs:
           }
           num=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
           if [ -z "$num" ]; then
+            # One-line body, e.g. "Daily Digest for Hothsys (Dec 4th, 2026)." on the ET date.
+            day=$(TZ=America/New_York date +%-d)
+            case "$day" in
+              11|12|13) sfx=th ;;
+              *1) sfx=st ;;
+              *2) sfx=nd ;;
+              *3) sfx=rd ;;
+              *) sfx=th ;;
+            esac
+            BODY="Daily Digest for Hothsys ($(TZ=America/New_York date +%b) ${day}${sfx}, $(TZ=America/New_York date +%Y))."
             url=$(gh issue create --repo hothsys/.github --title "$TITLE" \
-              --body "")
+              --body "$BODY")
             num=${url##*/}
             # Race recheck: if a same-title issue with a lower number now exists,
             # close ours as the duplicate and use the lower. Both racers converge.
