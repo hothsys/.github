@@ -40,6 +40,8 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
+      - name: Keep the pinned scripts out of the agent's git status
+        run: echo '.chief-src/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
       - name: Skip if a proposal (or a recent skip) already exists
         id: guard
         env:

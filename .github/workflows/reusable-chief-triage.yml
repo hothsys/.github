@@ -49,6 +49,16 @@ jobs:
         if: steps.epic.outputs.skip != 'true'
         with:
           token: ${{ steps.chief.outputs.token }}
+      # The root checkout above empties the workspace, so pin the scripts again.
+      - uses: actions/checkout@v6
+        if: steps.epic.outputs.skip != 'true'
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+      - name: Keep the pinned scripts out of the agent's git status
+        if: steps.epic.outputs.skip != 'true'
+        run: echo '.chief-src/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
       - uses: actions/cache@v6
         if: steps.epic.outputs.skip != 'true'
         id: opencode-cache

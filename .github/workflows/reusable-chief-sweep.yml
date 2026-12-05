@@ -45,6 +45,8 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
+      - name: Keep the pinned scripts out of the agent's git status
+        run: echo '.chief-src/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
 
       - name: Remind agents about stuck work
         env:
