@@ -255,17 +255,22 @@ def failing_checks(check_runs, statuses):
     return sorted(set(names))[:5]
 
 def report_body(d, stage):
-    lines = [MARK_REPORT, "### Admiral Worlock: gate report", "",
-             "| Check | Result |", "|---|---|",
-             "| Risk | **%s** (%d files, %d changed lines)%s |" % (d["risk"], d["files"], d["lines"], (" - " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
-             "| Peer approval on latest commit | %s |" % (("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not required (dependency bot)" if d.get("dep_bot") else "not yet")),
-             ] + (["| Dependency bump | %s |" % d["bump"]] if d.get("dep_bot") else []) + [
-             "| Changes requested | %s |" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
-             "| CI | %s |" % {"passing": "passing", "pending": "still running", "failing": "failing", "none": "no checks found"}[d["ci"]],
-             "| Unresolved review threads | %d |" % d["unresolved"],
-             "| Review activity | %d reviews, %d asking for changes |" % (d["n_reviews"], d["n_changes"]),
-             "", "**Verdict:** %s." % d["why"], "", "**Next step:** %s" % next_step_text(d, stage), "",
-             "<sub>Updated for commit %s. Stage %s%s. This report is made by a script, not an AI.</sub>" % (d["head"][:7], stage, " (report only)" if stage != "2" else "")]
+    """Short and plain: a few facts, the next step, and an Action Items block."""
+    if d["action"] == "wait_human": todo = "- [ ] Review and merge."
+    elif d["action"] == "escalate": todo = "- [ ] Decide between the reviewers."
+    else: todo = "None"
+    approval = ("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not needed (dependency bot)" if d.get("dep_bot") else "not yet")
+    lines = [MARK_REPORT, "### Gate", "",
+             "**" + d["why"][:1].upper() + d["why"][1:] + ".**", "",
+             "- Risk: %s (%d files, %d lines)%s" % (d["risk"], d["files"], d["lines"], (": " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
+             "- Approved: %s" % approval,
+             ] + (["- Dependency bump: %s" % d["bump"]] if d.get("dep_bot") else []) + [
+             "- Changes requested: %s" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
+             "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
+             "- Open threads: %d" % d["unresolved"],
+             "", next_step_text(d, stage), "",
+             "## Action Items", todo, "",
+             "<sub>Commit %s. Made by a script, not an AI.</sub>" % d["head"][:7]]
     return "\n".join(lines)
 
 
