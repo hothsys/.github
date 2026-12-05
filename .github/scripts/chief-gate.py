@@ -13,12 +13,11 @@ Dependency-bot PRs (dependabot, renovate) need no peer approval: at stage 2 they
 when CI is passing, the bump is patch or minor, and risk is not high; majors stay human.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1" or "2"), APPROVERS (JSON list of logins),
-BOT_LOGIN, CHIEF_SUMMARY ("on" or "off"). Optional flag: --dry-run (print decisions, change nothing).
+BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
 """
 import json, os, re, subprocess, sys, time
 
 MARK_REPORT = "<!-- admiral-worlock-gate -->"
-MARK_SUMMARY = "admiral-worlock-summary sha="
 MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
@@ -255,17 +254,22 @@ def failing_checks(check_runs, statuses):
     return sorted(set(names))[:5]
 
 def report_body(d, stage):
-    lines = [MARK_REPORT, "### Admiral Worlock: gate report", "",
-             "| Check | Result |", "|---|---|",
-             "| Risk | **%s** (%d files, %d changed lines)%s |" % (d["risk"], d["files"], d["lines"], (" - " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
-             "| Peer approval on latest commit | %s |" % (("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not required (dependency bot)" if d.get("dep_bot") else "not yet")),
-             ] + (["| Dependency bump | %s |" % d["bump"]] if d.get("dep_bot") else []) + [
-             "| Changes requested | %s |" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
-             "| CI | %s |" % {"passing": "passing", "pending": "still running", "failing": "failing", "none": "no checks found"}[d["ci"]],
-             "| Unresolved review threads | %d |" % d["unresolved"],
-             "| Review activity | %d reviews, %d asking for changes |" % (d["n_reviews"], d["n_changes"]),
-             "", "**Verdict:** %s." % d["why"], "", "**Next step:** %s" % next_step_text(d, stage), "",
-             "<sub>Updated for commit %s. Stage %s%s. This report is made by a script, not an AI.</sub>" % (d["head"][:7], stage, " (report only)" if stage != "2" else "")]
+    """Short and plain: a few facts, the next step, and an Action Items block."""
+    if d["action"] == "wait_human": todo = "- [ ] Review and merge."
+    elif d["action"] == "escalate": todo = "- [ ] Decide between the reviewers."
+    else: todo = "None"
+    approval = ("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not needed (dependency bot)" if d.get("dep_bot") else "not yet")
+    lines = [MARK_REPORT, "### Gate", "",
+             "**" + d["why"][:1].upper() + d["why"][1:] + ".**", "",
+             "- Risk: %s (%d files, %d lines)%s" % (d["risk"], d["files"], d["lines"], (": " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
+             "- Approved: %s" % approval,
+             ] + (["- Dependency bump: %s" % d["bump"]] if d.get("dep_bot") else []) + [
+             "- Changes requested: %s" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
+             "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
+             "- Open threads: %d" % d["unresolved"],
+             "", next_step_text(d, stage), "",
+             "## Action Items", todo, "",
+             "<sub>Commit %s. Made by a script, not an AI.</sub>" % d["head"][:7]]
     return "\n".join(lines)
 
 
@@ -304,7 +308,6 @@ def apply(repo, d, stage, dry, cfg):
     comments = api("repos/%s/issues/%d/comments?per_page=100" % (repo, n), paginate=True) or []
     body = report_body(d, stage)
     mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
-    have_summary = any(MARK_SUMMARY + sha in (c.get("body") or "") for c in comments)
     red = ci_red_body(d, d.get("failing", []), cfg["agents"]) if d["ci"] == "failing" else None
     have_red = any(MARK_CI_RED + sha + " " in (c.get("body") or "") for c in comments)
     if dry:
@@ -324,24 +327,19 @@ def apply(repo, d, stage, dry, cfg):
         if l != want: gh(["api", "-X", "DELETE", "repos/%s/issues/%d/labels/%s" % (repo, n, l.replace(":", "%3A"))], check=False)
     if d["action"] == "escalate" and not d["held"]:
         api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
-        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "The reviewers have gone back and forth %d times without converging, so I am handing this to a human. See the gate report above." % d["n_reviews"]})
+        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "The reviewers disagree after %d rounds.\n\n## Action Items\n- [ ] Decide between the reviewers." % d["n_reviews"]})
     if stage == "2":
         api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": ("%s risk: %s" % (d["risk"], d["why"]))[:140]})
         if d["action"] == "merge":
             time.sleep(3)
             r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
             print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
-    if d["action"] in ("wait_human", "escalate") and d["state"] == "success" or d["action"] == "escalate":
-        if cfg["summary"] != "off" and "no-summary" not in d["labels"] and not have_summary and not os.environ.get("_SUMMARY_SENT"):
-            r = subprocess.run(["gh", "workflow", "run", "chief-summary.yml", "--repo", repo, "-f", "pr=%d" % n, "-f", "sha=%s" % sha], capture_output=True, text=True)
-            os.environ["_SUMMARY_SENT"] = "1"
-            print("summary requested for PR #%d: %s" % (n, "ok" if r.returncode == 0 else "could not start (%s)" % (r.stderr or r.stdout).strip()[:160]))
 
 def main():
     dry = "--dry-run" in sys.argv
     repo = os.environ["REPO"]
     cfg = {"stage": os.environ.get("STAGE", "1"), "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
-           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")), "summary": os.environ.get("CHIEF_SUMMARY", "on"),
+           "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")),
            "agents": {x for x in (os.environ.get("INSTINCT_LOGIN"), os.environ.get("MUSE_LOGIN")) if x}}
     for n in pr_numbers(repo):
         try:
