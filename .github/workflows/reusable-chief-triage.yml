@@ -83,10 +83,8 @@ jobs:
         if: steps.epic.outputs.skip != 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
-          GITHUB_TOKEN: ${{ steps.chief.outputs.token }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
-          USE_GITHUB_TOKEN: "true"
           FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           PROMPT: |
             You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
@@ -109,8 +107,8 @@ jobs:
             3. Run gh pr list --state open --search "#${{ github.event.issue.number }} in:body" --json number.
                If it lists any PR, skip this step: work is already under review, so the
                issue is not ready. Otherwise add the label status:ready.
-            4. Never call gh issue comment or gh pr comment: this run posts your final
-               response as the issue's ONE comment automatically. Make your final
+            4. Never call gh issue comment or gh pr comment: the workflow posts your final
+               response as the issue's ONE comment after a safety check. Make your final
                response exactly that comment. Keep it short and in plain words, 8 lines at most:
                a one-line goal, "Done when:" with up to 3 short bullets, one short line
                on why (the priority, plus duplicate or related issue numbers only if
@@ -145,23 +143,30 @@ jobs:
             echo "Trying model: $m"
             # Per-model wall-clock budget: a healthy nemotron digest run measured ~110s,
             # and bursts of triage runs push it past 150s, so 300s leaves headroom.
-            OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" MODEL="$m" timeout 300 opencode github run 2>&1 | tee /tmp/opencode-run.log
-            rc=${PIPESTATUS[0]}
+            OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 300 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err
+            rc=$?
             if [ "$rc" -eq 124 ]; then
               echo "Time budget (300s) exhausted on $m; trying the next model."
               transient=1
               continue
             fi
-            # opencode github run exits 0 even on a terminal API error (it posts
-            # the error as the issue comment); the ##[error] annotation marks it.
-            if grep -qE '::error|##\[error\]' /tmp/opencode-run.log; then rc=1; fi
+            # opencode run posts nothing itself. The reply is the last text event;
+            # a log with an error event or no text counts as a failure.
+            if [ "$rc" -eq 0 ]; then
+              if bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-final-text.sh" /tmp/opencode-run.log > /tmp/chief-reply.md; then
+                bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-post.sh" "${{ github.event.issue.number }}" /tmp/chief-reply.md
+              else
+                rc=1
+              fi
+            fi
             # Remove any failure or env dump the run left as a bot comment, before the next model or run.
+            [ "$rc" -eq 0 ] || bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-final-text.sh" --error /tmp/opencode-run.log || true
             bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-scrub.sh" "${{ github.event.issue.number }}" "$rc"
             if [ "$rc" -eq 0 ]; then
               ok=1
               break
             fi
-            if grep -qE '"code": ?429|statusCode: 429|"code": ?5[0-9][0-9]|statusCode: 5[0-9][0-9]' /tmp/opencode-run.log; then
+            if grep -qE '"statusCode": ?(429|5[0-9][0-9])' /tmp/opencode-run.log; then
               echo "Transient provider error on $m; trying the next model."
               transient=1
               continue
@@ -174,12 +179,9 @@ jobs:
           # failed step, so the fallback can read this even though we exit 1.
           [ "$ok" = 1 ] || { echo "models_down=$([ "$transient" = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"; echo "Every model failed."; exit 1; }
       - name: Leave exactly one bot comment on the event issue
-        # The opencode handler always posts the model's final response as a comment,
-        # and on failure it also posts the raw error text; models sometimes post their
-        # own comments on top. The handler is a pinned binary we cannot patch, so the
-        # one-comment rule is enforced here: after the loop, delete this run's failure
-        # dumps and every earlier bot duplicate, keeping only the newest (the final
-        # response).
+        # The reply is posted by chief-post.sh, once per model that succeeds. This
+        # step is the backstop for the one-comment rule: delete this run's failure
+        # dumps and every earlier bot duplicate, keeping only the newest.
         if: always() && steps.epic.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}

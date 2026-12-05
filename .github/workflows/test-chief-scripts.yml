@@ -1,0 +1,20 @@
+name: Chief script tests
+on:
+  pull_request:
+    paths:
+      - .github/scripts/chief-post.sh
+      - .github/scripts/chief-final-text.sh
+      - .github/scripts/chief-patterns.sh
+      - .github/scripts/chief-check.py
+      - .github/scripts/chief-scrub.sh
+      - .github/workflows/test-chief-scripts.yml
+      - tests/test_chief_post.sh
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash tests/test_chief_post.sh
