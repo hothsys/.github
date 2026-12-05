@@ -32,11 +32,11 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       # Run the script from THIS repo at the commit the caller pinned (v2 tag),
-      # never from the PR's own code. GITHUB_WORKFLOW_SHA is that commit.
+      # never from the PR's own code. job.workflow_sha is that commit.
       - uses: actions/checkout@v6
         with:
-          repository: hothsys/.github
-          ref: ${{ env.GITHUB_WORKFLOW_SHA }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .chief-src
 
       - name: Run the gate
