@@ -347,6 +347,13 @@ def apply(repo, d, stage, dry, cfg):
         api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": ("%s risk: %s" % (d["risk"], d["why"]))[:140]})
         if d["action"] == "merge":
             time.sleep(3)
+            if d.get("dep_bot"):
+                try:
+                    done = api("repos/%s/pulls/%d/reviews?per_page=100" % (repo, n), paginate=True) or []
+                    if not any((x.get("user") or {}).get("login") == cfg["bot"] and x.get("state") == "APPROVED" and x.get("commit_id") == sha for x in done):
+                        gh(["api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n), "-f", "event=APPROVE", "-f", "commit_id=" + sha])
+                except RuntimeError as e:
+                    print("approve PR #%d: not approved: %s" % (n, e))
             r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
             print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
             if r.returncode != 0:
