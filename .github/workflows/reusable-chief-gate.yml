@@ -45,7 +45,6 @@ jobs:
           REPO: ${{ github.repository }}
           STAGE: ${{ vars.CHIEF_STAGE || '1' }}
           APPROVERS: ${{ vars.TRUSTED_ACTORS || '[]' }}
-          CHIEF_SUMMARY: ${{ vars.CHIEF_SUMMARY || 'on' }}
           BOT_LOGIN: admiral-worlock[bot]
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
