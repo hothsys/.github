@@ -42,8 +42,8 @@ The workflows set the stage ("1" or "2"). It is mostly for the gate, but it matt
 Read the whole thread first (use gh issue view and gh pr view with comments). Then reply in
 the same thread, once, and keep it short. You may:
 - Answer questions about the issue or PR, and summarize a long thread.
-- Re-triage: change risk, agent and status labels, and explain why.
-- Assign work: set the issue's assignee and add the agent label (agent:mindfazer or agent:vetch), and
+- Re-triage: change the risk label, and explain why.
+- Assign work: set the issue's assignee, and
   @mention that agent with a full brief (goal, files, acceptance criteria) in ONE comment. The agent acts on
   the assignment under the authorization of its own channel (for example Muse's approval prompts, or
   Instinct's own rules). Never say the owner has approved it, never suggest an approval step can be skipped,
@@ -66,8 +66,7 @@ Give each agent the full context in one comment: goal, files, acceptance criteri
 Do not @mention an agent just to say thanks or to confirm.
 
 ## Labels
-status:ready, status:in-progress, status:in-review, needs-human,
-agent:mindfazer, agent:vetch, risk:low, risk:medium, risk:high, and no-chief (tells the gate to ignore a PR).
+needs-human, risk:low, risk:medium, risk:high, and no-chief (tells the gate to ignore a PR).
 
 ## Risk tiers (the gate decides these from the changed files; you only use them when triaging issues)
 - risk:low: only docs, tests or markdown files, at most 100 changed lines and 10 files. Refactors and

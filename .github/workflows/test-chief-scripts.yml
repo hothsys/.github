@@ -15,6 +15,10 @@ on:
       - tests/test_chief_digest.py
       - .github/scripts/chief-close-trackers.py
       - tests/test_chief_close_trackers.py
+      - .github/scripts/chief-board.py
+      - tests/test_chief_board.py
+      - .github/scripts/chief-nudge.py
+      - tests/test_chief_nudge.py
   workflow_dispatch:
 jobs:
   test:
@@ -27,3 +31,5 @@ jobs:
       - run: bash tests/test_chief_triage_apply.sh
       - run: python3 tests/test_chief_digest.py
       - run: python3 tests/test_chief_close_trackers.py
+      - run: python3 tests/test_chief_board.py
+      - run: python3 tests/test_chief_nudge.py
