@@ -62,6 +62,12 @@ jobs:
           BOT_LOGIN: admiral-worlock[bot]
         run: python3 .chief-src/.github/scripts/chief-conflicts.py
 
+      - name: Close finished tracking issues
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: python3 .chief-src/.github/scripts/chief-close-trackers.py
+
   backlog:
     name: admiral-worlock-backlog
     if: inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true'
