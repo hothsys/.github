@@ -310,6 +310,10 @@ def collect(repo, number, cfg):
     return (pr, files, reviews, unresolved, check_runs, statuses, codeowners_globs(owners_txt)), None
 
 def pr_numbers(repo):
+    only = (os.environ.get("PR_NUMBER") or "").strip()
+    if only:
+        if not only.isdigit(): raise SystemExit("PR_NUMBER must be a plain issue number, got: %r" % only)
+        return [int(only)]
     path, ev = os.environ.get("GITHUB_EVENT_PATH"), {}
     if path and os.path.exists(path): ev = json.load(open(path))
     nums = []
