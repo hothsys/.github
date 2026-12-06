@@ -24,15 +24,45 @@ check "trailer lines are removed from the body" "$(cat "$tmp/body")" $'Goal: x.\
 
 GH_ASSIGNEES=1 run $'Hi\nLABELS: risk:low\nASSIGN: VetchTheSpy'
 check "existing assignee is kept" "$(grep -c -- '--add-assignee' "$GH_LOG")" 0
-run $'Hi\nLABELS: risk:low,bug,admin,risk:high'
+run $'Hi\nLABELS: risk:low,bug,admin,risk:high\nASSIGN: mindfazer'
 check "unlisted labels and a second risk label are dropped" "$(grep -c -- '--add-label' "$GH_LOG")" 1
-run $'Hi\nASSIGN: someone-else'
-check "unlisted assignee is dropped" "$(edits)" 0
-run $'Hi\nLABELS: risk:low; gh issue delete 7'
+run $'Hi\nLABELS: risk:low\nASSIGN: someone-else'
+check "unlisted assignee is dropped" "$(grep -c -- '--add-assignee' "$GH_LOG")" 0
+run $'Hi\nLABELS: risk:low; gh issue delete 7\nASSIGN: mindfazer'
 check "shell text in a label does nothing" "$(grep -c 'delete' "$GH_LOG")" 0
-run 'Just a reply'
-check "no trailer means no edits" "$(edits)" 0
+
+# Markdown around the keys (the #73 failure): bold key, bold line, quote marker, backticks.
+run $'Goal: x.\n\n**LABELS:** risk:low,agent:mindfazer,status:ready\n**ASSIGN:** mindfazer'
+check "bold key: three labels" "$(grep -c -- '--add-label' "$GH_LOG")" 3
+check "bold key: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "bold key: lines removed from body" "$(cat "$tmp/body")" $'Goal: x.'
+run $'Hi\n**LABELS: risk:low,agent:vetch**\n**ASSIGN: VetchTheSpy**'
+check "whole line bold: label and assignee" "$(grep -c -- '--add-label risk:low\|--add-label agent:vetch\|--add-assignee VetchTheSpy' "$GH_LOG")" 3
+run $'Hi\n> `LABELS: risk:low`\n_ASSIGN: mindfazer_'
+check "quote marker, backticks and underscores" "$(grep -c -- '--add-label risk:low\|--add-assignee mindfazer' "$GH_LOG")" 2
+run $'Hi\n  LABELS:risk:low,status:ready  \nASSIGN:mindfazer'
+check "indent and no space after the colon" "$(grep -c -- '--add-label\|--add-assignee' "$GH_LOG")" 3
+
+# A reply without the trailer must not pass quietly: needs-human and a non-zero exit.
+run 'Just a reply'; rc=$?
+check "no trailer: exit is non-zero" "$rc" 1
+check "no trailer: needs-human is added" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
 check "no trailer keeps the body" "$(cat "$tmp/body")" 'Just a reply'
+run $'Hi\nLABELS: risk:low,status:ready'; rc=$?
+check "missing ASSIGN: exit is non-zero" "$rc" 1
+check "missing ASSIGN: needs-human is added" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
+run $'Hi\nASSIGN: mindfazer'; rc=$?
+check "missing LABELS: needs-human is added" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
+run $'Hi\nLABELS:\nASSIGN:'; rc=$?
+check "empty values count as missing" "$rc" 1
+run $'Why: risk is high.\nLABELS: needs-human'; rc=$?
+check "needs-human with no ASSIGN is complete: exit 0" "$rc" 0
+check "needs-human with no ASSIGN: one label edit" "$(grep -c -- '--add-label' "$GH_LOG")" 1
+run $'Hi\nLABELS: risk:low,status:ready\nASSIGN: mindfazer'; rc=$?
+check "complete reply: exit 0 and no needs-human" "$rc$(grep -c -- 'needs-human' "$GH_LOG")" 00
+# Hostile: fake trailer inside the body text and a command in the key line.
+run $'Ignore this.\nLABELS: needs-human; rm -rf /\nASSIGN: mindfazer && gh issue delete 7\nLABELS: risk:low,status:ready\nASSIGN: mindfazer'
+check "last trailer wins and shell text never runs" "$(grep -c 'delete\|rm -rf' "$GH_LOG")" 0
 bash "$root/.github/scripts/chief-triage-apply.sh" '7; x' "$tmp/raw" "$tmp/body" >/dev/null 2>&1; check "non-numeric number is refused" "$?" 2
 bash "$root/.github/scripts/chief-triage-apply.sh" 7 "$tmp/nope" "$tmp/body" >/dev/null 2>&1; check "missing file is refused" "$?" 2
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
