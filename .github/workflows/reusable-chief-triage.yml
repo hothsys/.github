@@ -1,6 +1,6 @@
 name: admiral-worlock-triage (reusable)
 # Organizes new issues (labels, spec, assigns a cook). The caller carries the
-# trigger (issues opened). Triage assigns for real: the agent label AND the
+# trigger (issues opened). Triage applies the risk label and the assignee, and posts no comment unless it chooses needs-human. It assigns for real: the
 # assignee field. It never claims the owner approved anything and never
 # suggests an approval step can be skipped.
 on:
@@ -83,34 +83,22 @@ jobs:
                related issues by number so the assignee starts with context.
             1. Choose ONE risk label: risk:low, risk:medium or risk:high.
             2. Current assignees: "${{ join(github.event.issue.assignees.*.login, ',') }}".
-               If that list is not empty, keep it exactly: choose the matching agent label
-               (mindfazer gets agent:mindfazer, VetchTheSpy gets agent:vetch), do not
-               choose an assignee, and @mention that assignee in the spec.
-               If it is empty, choose ONE agent label: agent:mindfazer for quick, iterative
-               work and agent:vetch for larger self-contained tasks that end in one PR,
-               and choose that agent as the assignee.
-            3. Run gh pr list --state open --search "#${{ github.event.issue.number }} in:body" --json number.
-               If it lists any PR, skip this step: work is already under review, so the
-               issue is not ready. Otherwise also choose the label status:ready.
-            4. You cannot edit labels or comment: your token is read-only. The workflow posts
-               your final response as the issue's ONE comment after a safety check, and applies
-               the labels you choose. Make your final response that comment. Keep it short and in plain words, 8 lines at most:
-               a one-line goal, "Done when:" with up to 3 short bullets, one short line
-               on why (the priority, plus duplicate or related issue numbers only if
-               there are any), and "## Action Items" with one "- [ ]" line for the
-               chosen agent, who you @mention by username so it starts. If the issue
-               text also asks you a question (it may mention @admiral-worlock), answer it
-               first, in one line. No play-by-play, no list of the actions you took.
-               The agent acts on the assignment only under the authorization of its own
-               channel. Never say the owner has approved it, never say an approval
-               prompt can be skipped, and never present it as coming from the owner.
-            If the issue is risk:high, choose needs-human instead of the other labels and
+               If that list is not empty, keep it exactly and do not choose an assignee.
+               If it is empty, choose ONE assignee: mindfazer for quick, iterative
+               work and VetchTheSpy for larger self-contained tasks that end in one PR.
+            3. You cannot edit labels, assign or comment: your token is read-only. The
+               workflow applies the risk label and the assignee you choose. No comment is
+               posted for a normal triage, so your final response is just the two lines
+               below. If the issue text asks you a question (it may mention
+               @admiral-worlock), you cannot answer it here: choose needs-human.
+            If the issue is risk:high, choose needs-human instead of the risk label and
             state why in one plain sentence. If it is unclear and the rules do not settle
-            it, choose needs-human and make your final response the one-sentence question.
+            it, choose needs-human and put the one-sentence question above the two lines.
+            That sentence is the only text the workflow posts, and only with needs-human.
             Never ask a question the rules already answer, and never name AGENTS.md or any
-            other file in your reply.
+            other file in your reply. Never say the owner has approved anything.
             End your final response with these lines, last and alone on their own lines:
-            LABELS: the chosen labels, comma separated, for example risk:low,agent:vetch,status:ready
+            LABELS: the chosen label, for example risk:low (or needs-human)
             ASSIGN: the chosen assignee login, only when the current assignee list is empty
             Never edit files, never run git commit or git push, and never open a pull
             request: triage only. Your only outputs are your final response and its
@@ -211,7 +199,8 @@ jobs:
           # checked reply still posts so the issue is not left silent.
           status=0
           bash .chief-src/.github/scripts/chief-triage-apply.sh "$N" /tmp/chief-in/reply.md /tmp/chief-body.md || status=1
-          bash .chief-src/.github/scripts/chief-post.sh "$N" /tmp/chief-body.md || status=1
+          # The apply script leaves the body empty unless the reply chose needs-human.
+          if [ -s /tmp/chief-body.md ]; then bash .chief-src/.github/scripts/chief-post.sh "$N" /tmp/chief-body.md || status=1; fi
           exit "$status"
       - name: Remove any leaked dump from the issue
         if: always()
@@ -239,23 +228,15 @@ jobs:
               done
       - name: Fall back to rule-based labels when the strong model is down
         # Triage falls back, never fails: when every model failed on a transient
-        # error, apply the rule-based labels (risk:medium, status:ready unless
-        # a PR already references the issue), say so in one line, and let the
-        # sweep retry the reasoning pass on its next cycle. This issue gets no
-        # agent label and no assignee here, so the sweep backlog triage picks
-        # it up; the marker comment tells that pass this is a retry. The
-        # comment is posted after the cleanup step above, so it is not deleted.
+        # error, apply the rule-based label (risk:medium) and let the sweep retry
+        # the reasoning pass on its next cycle. This issue gets no assignee here,
+        # so the sweep backlog triage picks it up. No comment is posted.
         if: needs.triage.result == 'failure' && needs.triage.outputs.models_down == 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
           N=${{ github.event.issue.number }}
           gh issue edit "$N" --add-label risk:medium
-          if [ -z "$(gh pr list --state open --search "#$N in:body" --json number --jq '.[].number')" ]; then
-            gh issue edit "$N" --add-label status:ready
-          fi
-          gh issue comment "$N" --body "<!-- triage-reasoning-skipped -->
-          Triage reasoning was skipped: the strong model was unavailable. The sweep will retry the reasoning pass on its next cycle."
       - name: Verify the triage landed on the event issue
         # Runs even after a failed model run, so it also checks the fallback's labels.
         if: always() && needs.triage.outputs.skip != 'true'
