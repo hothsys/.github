@@ -32,11 +32,11 @@ An **epic** is a parent issue for one theme. The work itself stays in ordinary i
 
 ### 2. 🌿 Branch Naming Convention
 Branches must be lowercase, use hyphens, and include the issue number (if applicable).
-* **Format:** `<type>/#<issue-number>-<short-description>`
+* **Format:** `<type>/issue-<issue-number>-<short-description>`
 * **Examples:** 
-  * `feat/#12-add-billing`
-  * `fix/#45-resolve-session-timeout`
-  * `refactor/#19-clean-auth-service`
+  * `feat/issue-12-add-billing`
+  * `fix/issue-45-resolve-session-timeout`
+  * `refactor/issue-19-clean-auth-service`
 
 ### 🏗️ 3. Commit Messages & PR Titles
 Follow the **Conventional Commits** specification. Use the imperative, lowercase mood.
