@@ -6,6 +6,8 @@ on:
       - .github/scripts/chief-final-text.sh
       - .github/scripts/chief-patterns.sh
       - .github/scripts/chief-check.py
+      - .github/scripts/chief-conflicts.py
+      - tests/test_chief_conflicts.py
       - .github/scripts/chief-scrub.sh
       - .github/scripts/chief-triage-apply.sh
       - .github/workflows/test-chief-scripts.yml
@@ -19,5 +21,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+      - run: python3 tests/test_chief_conflicts.py
       - run: bash tests/test_chief_post.sh
       - run: bash tests/test_chief_triage_apply.sh

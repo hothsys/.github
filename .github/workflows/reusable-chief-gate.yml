@@ -49,3 +49,13 @@ jobs:
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief-gate.py
+
+      # The sweep has no schedule, so the "please rebase" notice is posted from here on the
+      # 15-minute run. chief-conflicts.py posts once per head commit, so a repeat run is quiet.
+      - name: Tell authors about merge conflicts
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          BOT_LOGIN: admiral-worlock[bot]
+        run: python3 .chief-src/.github/scripts/chief-conflicts.py
