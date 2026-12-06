@@ -11,6 +11,7 @@ Then it (a) keeps ONE report comment up to date, (b) sets risk labels, and in st
 (c) sets the commit status "chief-of-staff" and (d) merges risk:low PRs that are fully green.
 Dependency-bot PRs (dependabot, renovate) need no peer approval: at stage 2 they merge
 when CI is passing, the bump is patch or minor, and risk is not high; majors stay human.
+The bump comes from the title ("from A to B"); for a grouped PR it is read from the manifest diff instead.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1" or "2"), APPROVERS (JSON list of logins),
 BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
@@ -145,24 +146,68 @@ def risk_of(files, lines, labels, owner_globs, high_globs=None):
         elif lab == "risk:medium" and order[risk] < 1: risk = "medium"; reasons.append("labeled risk:medium")
     return risk, reasons
 
+def _ver(v):
+    nums = re.findall(r"\d+", v)
+    return tuple(int(x) for x in (nums + ["0", "0", "0"])[:3]) if nums else None
+
+def _classify(a, b, strict=False):
+    """Semver delta between two version strings: major, minor, patch, or None when it cannot be read
+    (unparseable or equal; with strict, also a downgrade)."""
+    a, b = _ver(a), _ver(b)
+    if a is None or b is None or a == b or (strict and b < a): return None
+    if a[0] != b[0]: return "major"
+    if a[1] != b[1]: return "minor"
+    return "patch"
+
 def parse_bump(title):
     """Semver delta of a dependency-bot title ("... from A to B ..."). Returns
     "major", "minor", "patch" or None when the versions cannot be parsed."""
     m = re.search(r"from\s+\D*([0-9][0-9A-Za-z.\-+]*)\s+to\s+\D*([0-9][0-9A-Za-z.\-+]*)", title or "")
     if not m: return None
-    def ver(v):
-        nums = re.findall(r"\d+", v)
-        return tuple(int(x) for x in (nums + ["0", "0", "0"])[:3]) if nums else None
-    a, b = ver(m.group(1)), ver(m.group(2))
-    if a is None or b is None or a == b: return None
-    if a[0] != b[0]: return "major"
-    if a[1] != b[1]: return "minor"
-    return "patch"
+    return _classify(m.group(1), m.group(2))
+
+LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "Pipfile.lock"}
+NPM_LINE = re.compile(r'^\s*"([^"]+)"\s*:\s*"[\^~>=<\s]*([0-9][0-9A-Za-z.\-+]*)"\s*,?\s*$')
+PIP_LINE = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*(?:===|==|~=|>=|<=|>|<)\s*([0-9][0-9A-Za-z.\-+]*)\s*(?:;[^#]*)?(?:#.*)?$")
+
+def bump_from_patches(entries):
+    """Bump type read from the manifest diffs (package.json, requirements*.txt) of a dependency PR, for
+    grouped PRs whose title carries no single "from A to B". The largest delta wins. Returns None, so a
+    human merges, when anything is unclear: a file that is not a manifest or lockfile, a missing patch,
+    a changed line that is not a plain dependency version, a dependency added or removed, or a downgrade."""
+    rank = {"patch": 1, "minor": 2, "major": 3}
+    best, seen = None, False
+    for f in entries or []:
+        name = f.get("filename") or ""
+        base = name.rsplit("/", 1)[-1]
+        if base in LOCKFILES: continue
+        if base == "package.json": rx = NPM_LINE
+        elif re.fullmatch(r"requirements[\w.\-]*\.txt", base): rx = PIP_LINE
+        else: return None
+        patch = f.get("patch")
+        if not patch: return None
+        old, new = {}, {}
+        for line in patch.split("\n"):
+            if line[:1] not in ("-", "+") or line[:3] in ("---", "+++"): continue
+            m = rx.match(line[1:])
+            if not m: return None
+            (old if line[0] == "-" else new)[m.group(1)] = m.group(2)
+        if not old or set(old) != set(new): return None
+        for dep in old:
+            d = _classify(old[dep], new[dep], strict=True)
+            if d is None: return None
+            if best is None or rank[d] > rank[best]: best = d
+        seen = True
+    return best if seen else None
 
 def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
     author = pr["user"]["login"]
     dep_bot = author in DEPENDENCY_BOTS
     bump = parse_bump(pr.get("title")) if dep_bot else None
+    bump_src = "title"
+    if dep_bot and bump is None:
+        bump = bump_from_patches(pr.get("_patches"))
+        if bump: bump_src = "diff"
     head = pr["head"]["sha"]
     labels = [l["name"] for l in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
@@ -192,7 +237,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     elif ci == "pending": state, why = "pending", "CI is still running"
     elif dep_bot:
         state = "success"
-        why = ("dependency bump (%s), no peer approval needed" % bump) if bump else "dependency bump, but the version delta could not be parsed"
+        why = ("dependency bump (%s%s), no peer approval needed" % (bump, ", read from the diff" if bump_src == "diff" else "")) if bump else "dependency bump, but the version delta could not be parsed"
     else: state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
 
     # A real stalemate: one reviewer approved the latest commit while another asked for changes
@@ -216,7 +261,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             action = "wait_human"
     if risk == "high" and state == "success": action = "wait_human" if action != "escalate" else action
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
-            "dep_bot": dep_bot, "bump": bump, "actions_bump": actions_bump,
+            "dep_bot": dep_bot, "bump": bump, "bump_src": bump_src, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels,
             "requested": sorted((u.get("login") or "") for u in pr.get("requested_reviewers", []) if u.get("login"))}
@@ -291,7 +336,9 @@ def collect(repo, number, cfg):
     if pr["state"] != "open" or pr.get("draft"): return None, "closed or draft"
     if pr["head"]["repo"] is None or pr["head"]["repo"]["full_name"] != repo: return None, "fork"
     if any(l["name"] == "no-chief" for l in pr.get("labels", [])): return None, "no-chief label"
-    files = [f["filename"] for f in api("repos/%s/pulls/%d/files?per_page=100" % (repo, number), paginate=True)]
+    entries = api("repos/%s/pulls/%d/files?per_page=100" % (repo, number), paginate=True)
+    files = [f["filename"] for f in entries]
+    if pr["user"]["login"] in DEPENDENCY_BOTS: pr["_patches"] = [{"filename": f["filename"], "patch": f.get("patch")} for f in entries]
     reviews = api("repos/%s/pulls/%d/reviews?per_page=100" % (repo, number), paginate=True)
     owner, name = repo.split("/")
     q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}"
