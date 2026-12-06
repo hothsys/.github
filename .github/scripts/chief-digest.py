@@ -208,13 +208,19 @@ def section(repo, data, prose, boss):
     name = repo.split("/")[-1]
     base = f"https://github.com/{repo}/issues/"
 
+    # owner/repo#N links to the named repo; a bare #N links to this repo.
+    REF = re.compile(r"(?<![\w./-])(?:([A-Za-z0-9][\w.-]*/[\w.-]+))?#(\d+)")
+
+    def ref_url(m):
+        return f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
+
     def html_item(s):
         if isinstance(s, tuple):  # (text, url): a linked item
             return f'{html.escape(s[0], quote=False)} (<a href="{html.escape(s[1])}">run</a>)'
-        return re.sub(r"#(\d+)", lambda m: f'<a href="{base}{m.group(1)}">#{m.group(1)}</a>', html.escape(s, quote=False))
+        return REF.sub(lambda m: f'<a href="{ref_url(m)}">{m.group(0)}</a>', html.escape(s, quote=False))
 
     def md_link(s):
-        return re.sub(r"#(\d+)", lambda m: f"[#{m.group(1)}]({base}{m.group(1)})", s)
+        return REF.sub(lambda m: f"[{m.group(0)}]({ref_url(m)})", s)
 
     sections = []
     def add(head, items):
