@@ -22,21 +22,10 @@ Usually each task (feature, bug, or refactor) should begin with an Issue.
 * Use the corresponding issue template (`bug.md`, `enhancement.md`, `refactor.md`).
 * Ensure every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
 
-#### Epics and sub-issues
-An **epic** is a plain parent issue. The work itself stays in ordinary issues, attached to the epic as **sub-issues** (on the epic, use **Add existing issue**). All epics live in `hothsys/.github` and are tracked on the HothSys Operations board. Epics are containers, not tasks: their bodies imply no work, and triage and the sweep give them no spec and no agent or status label.
+#### Standalone issues
+Issues are standalone. Do not file them under an epic or parent, and do not add sub-issue links.
 
-**Per-repo epics.** Each project repo (not the sandbox repos `demo-repository` and `starter-template`, which have none) has one `Epic: <repo>` with nine themed sub-epics named `<repo>: <theme>`:
-* Core, Performance, CI / Tests, Security, Docs, Maintenance, UX / UI, Build / Release, and Triage / Other (the catch-all for issues that fit no other theme).
-* Attach each open issue to the one sub-epic that fits best. Closed issues are not attached.
-* **80 is a ceiling, not a target.** A sub-epic holds at most 80 children. When one reaches 80, add a successor with a number in its name (`<repo>: Performance 2`), and not before.
-
-**Factory epic.** `Epic: Factory` covers the org tooling in `hothsys/.github`. Its digests are grouped under monthly sub-epics (`Factory: Digest <YYYY-MM>`). Digest issues carry no labels and no assignee.
-
-**Rules**
-* **Check the epic tree first.** Before filing, attach the new issue to the sub-epic that fits.
-* **Standalone work stays unlinked** only when it is genuinely cross-cutting; otherwise it goes under a sub-epic, in Triage / Other if nothing fits.
-* **One issue, one branch, one PR.** A PR closes its sub-issue only (`Closes #<sub-issue-number>`), never an epic.
-* **Closing an epic.** Close an epic only after verifying that all of its sub-issues are complete.
+* **One issue, one branch, one PR.** A PR closes its issue (`Closes #<issue-number>`).
 
 ### 2. 🌿 Branch Naming Convention
 Branches must be lowercase, use hyphens, and include the issue number (if applicable).
