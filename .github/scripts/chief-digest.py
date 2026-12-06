@@ -4,7 +4,7 @@
 Every number, title and bucket comes from the GitHub API. Closed items appear only under Merged.
 Buckets: Merged (24h), Waiting on the Boss, Stuck (waiting on an agent, idle), In progress, Dependabot.
 The section leads with what blocks: the script computes the blocking graph from explicit links only
-(sub-issues, blocked-by relations in issue bodies, open PRs that close an issue), never from prose.
+(blocked-by relations in issue bodies, open PRs that close an issue), never from prose.
 A one or two sentence summary is asked from a free OpenRouter model (PROSE_MODELS, ids ending in :free only, 25s per model, no tools);
 the model ranks within that graph and names the single unblocking action, and may only name issue or PR
 numbers the script computed. The summary is dropped if it names any other number.
@@ -62,9 +62,10 @@ def blocking_graph(repo, open_issues, open_prs):
 
     Returns (blocked, linked). blocked is a list of dicts {issue, blocker,
     kind, blocker_assignees}; linked is a list of (issue, other) pairs for
-    plain cross-references with no blocking claim. Kinds: sub-issue (a parent
-    is blocked by its open sub-issues), blocked-by (the issue body says so),
-    closes (an open PR closes the issue, so the issue waits on the PR). The
+    plain cross-references with no blocking claim. Kinds: blocked-by (the issue
+    body says so), closes (an open PR closes the issue, so the issue waits on
+    the PR). An epic is not listed as blocked by its own sub-issues: that is
+    structure, not a blocker, and it filled the digest with noise. The
     model ranks within this graph; it never invents dependencies from prose.
     """
     by_number = {i["number"]: i for i in open_issues}
@@ -87,22 +88,6 @@ def blocking_graph(repo, open_issues, open_prs):
 
     for i in open_issues:
         n = i["number"]
-        try:
-            subs = api(f"repos/{repo}/issues/{n}/sub_issues")
-        except (subprocess.CalledProcessError, ValueError, OSError) as e:
-            print(
-                f"digest: sub-issues for #{n} unavailable ({e}); skipping",
-                file=sys.stderr,
-            )
-            subs = []
-        for s in subs:
-            if s.get("state") == "open":
-                add_blocked(
-                    n,
-                    f"#{s['number']} {title(s['title'])}",
-                    "sub-issue",
-                    [a["login"] for a in s.get("assignees", [])],
-                )
         body = i.get("body") or ""
         text = (
             body + "\n" + "\n".join(c.get("body") or "" for c in i.get("_comments", []))
