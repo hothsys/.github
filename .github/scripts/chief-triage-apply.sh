@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Apply the labels and assignee a triage reply asks for, then write the reply
-# text without those lines. The model has a read-only token, so it asks for
+# Apply the risk label and assignee a triage reply asks for, then write the reply
+# text without those lines (empty unless the reply chose needs-human, so nothing is posted). The model has a read-only token, so it asks for
 # changes with two last lines: "LABELS: a,b" and "ASSIGN: login". Each value is
 # checked against a fixed list here; anything else is dropped with a warning.
 # Needs GH_TOKEN (write) and GITHUB_REPOSITORY.
@@ -15,15 +15,14 @@ key() { grep -E "^[[:space:]>*_\`]*$1:" "$raw" | tail -1 | sed -E "s/^[[:space:]
 labels="$(key LABELS)"
 assign="$(key ASSIGN)"
 grep -vE '^[[:space:]>*_`]*(LABELS|ASSIGN):' "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
-risk=0; agent=0
+risk=0; needs=0
 IFS=',' read -ra want <<< "$labels"
 for l in "${want[@]}"; do
   l="$(printf '%s' "$l" | tr -d '[:space:]')"
   [ -n "$l" ] || continue
   case "$l" in
     risk:low|risk:medium|risk:high) risk=$((risk+1)); [ "$risk" -le 1 ] || { echo "::warning::second risk label dropped"; continue; } ;;
-    agent:mindfazer|agent:vetch) agent=$((agent+1)); [ "$agent" -le 1 ] || { echo "::warning::second agent label dropped"; continue; } ;;
-    status:ready|needs-human) ;;
+    needs-human) needs=1 ;;
     *) echo "::warning::label not on the allowed list was dropped"; continue ;;
   esac
   gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$l" >/dev/null || echo "::warning::could not add $l"
@@ -36,6 +35,8 @@ if [ -n "$assign" ]; then
     *) echo "::warning::assignee not on the allowed list was dropped" ;;
   esac
 fi
+# Only a needs-human reply is posted: it carries the question for the Boss. Any other reply is not posted.
+[ "$needs" = 1 ] || : > "$out"
 # A reply that does not carry the trailer lines would otherwise change nothing and look fine.
 # LABELS is always required. ASSIGN may be absent only when needs-human is chosen or the issue already has an assignee.
 incomplete=0
