@@ -126,8 +126,11 @@ jobs:
                The agent acts on the assignment only under the authorization of its own
                channel. Never say the owner has approved it, never say an approval
                prompt can be skipped, and never present it as coming from the owner.
-            If the issue is unclear or risk:high, choose needs-human instead of the other
-            labels and make your final response the one-sentence question.
+            If the issue is risk:high, choose needs-human instead of the other labels and
+            state why in one plain sentence. If it is unclear and the rules do not settle
+            it, choose needs-human and make your final response the one-sentence question.
+            Never ask a question the rules already answer, and never name AGENTS.md or any
+            other file in your reply.
             End your final response with these lines, last and alone on their own lines:
             LABELS: the chosen labels, comma separated, for example risk:low,agent:vetch,status:ready
             ASSIGN: the chosen assignee login, only when the current assignee list is empty
