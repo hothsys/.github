@@ -25,4 +25,75 @@ def check(name, a, b):
     else: print("FAIL", name, a, b); fails += 1
 check("only explicit blockers are listed", got, [(2, "closes"), (3, "blocked-by")])
 check("no sub-issue entries", [b for b in blocked if b["kind"] == "sub-issue"], [])
+
+# --- No owner, Failing, Sweeps silent (#347) ---
+import datetime as _dt
+def iso(hours_ago):
+    return (d.NOW - _dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def fake_api(table):
+    def f(path, method="GET", body=None, paginate=True):
+        for key, val in table.items():
+            if path.startswith(key):
+                if isinstance(val, Exception): raise val
+                return val
+        raise AssertionError("unexpected api call " + path)
+    return f
+
+runs = {"workflow_runs": [
+    {"name": "Security Audit", "conclusion": "failure", "created_at": iso(3), "html_url": "https://x/run/1"},
+    {"name": "Security Audit", "conclusion": "success", "created_at": iso(30), "html_url": "https://x/run/0"},   # older, ignored
+    {"name": "Build", "conclusion": "success", "created_at": iso(5), "html_url": "https://x/run/2"},
+    {"name": "Build", "conclusion": "failure", "created_at": iso(50), "html_url": "https://x/run/9"},           # older failure, fixed since
+    {"name": "Lint", "conclusion": "timed_out", "created_at": iso(7), "html_url": "https://x/run/3"},
+    {"name": "admiral-worlock-sweep", "conclusion": "failure", "created_at": iso(1), "html_url": "https://x/run/4"},  # chief workflow, skipped
+    {"name": "PR Summary", "conclusion": "failure", "created_at": iso(2), "html_url": "https://x/run/5"},            # skipped
+    {"name": "Tests", "conclusion": "cancelled", "created_at": iso(2), "html_url": "https://x/run/6"},              # not a failure
+]}
+d.api = fake_api({"repos/o/r/actions/runs": [runs], "repos/o/r": [{"default_branch": "main"}]})
+got = d.failing_checks("o/r")
+check("failing: newest run per workflow decides", sorted(g[0].split(" failed")[0] for g in got), ["Lint", "Security Audit"])
+check("failing: run link is kept", sorted(g[1] for g in got), ["https://x/run/1", "https://x/run/3"])
+d.api = fake_api({"repos/o/r": [{"default_branch": "main"}], "repos/o/r/actions/runs": [{"workflow_runs": []}]})
+check("failing: no runs means nothing failing", d.failing_checks("o/r"), [])
+d.api = fake_api({"repos/o/r": RuntimeError("boom")})
+check("failing: an API error is said, not hidden", len(d.failing_checks("o/r")), 1)
+check("failing: the error line names the problem", "could not read" in d.failing_checks("o/r")[0], True)
+
+d.api = fake_api({"repos/o/r/actions/workflows/chief-sweep.yml/runs": [{"workflow_runs": [{"created_at": iso(1)}]}]})
+check("sweep: a run 1h ago is fine", d.silent_sweep("o/r"), [])
+d.api = fake_api({"repos/o/r/actions/workflows/chief-sweep.yml/runs": [{"workflow_runs": [{"created_at": iso(3.2)}]}]})
+check("sweep: 3h+ is silent", d.silent_sweep("o/r"), ["last sweep run was 3h ago"])
+d.api = fake_api({"repos/o/r/actions/workflows/chief-sweep.yml/runs": [{"workflow_runs": []}]})
+check("sweep: a repo that never ran one is not flagged", d.silent_sweep("o/r"), [])
+d.api = fake_api({"repos/o/r/actions/workflows/chief-sweep.yml/runs": RuntimeError("404")})
+check("sweep: no sweep workflow is not flagged", d.silent_sweep("o/r"), [])
+
+# compute(): no owner list and the section text
+issue = lambda n, t, assignees, age_h, comments=0: {"number": n, "title": t, "body": "", "assignees": assignees, "comments": comments,
+    "created_at": iso(age_h), "updated_at": iso(1), "pull_request": None}
+issues_api = [issue(73, "Security audit: known vulnerabilities", [], 5), issue(74, "Owned work", [{"login": "mindfazer"}], 5),
+              issue(75, "2026-12-05 Factory Digest", [], 30),
+              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose")]
+d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": issues_api,
+                  "repos/o/r/actions/runs": [runs], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(5)}]}],
+                  "repos/o/r": [{"default_branch": "main"}]})
+data = d.compute("o/r", "hgosalia", 24)
+check("no owner: skips a Boss decision (already under Waiting on you) and the digest issue", data[8], ["#73 Security audit: known vulnerabilities (open 0d)"])
+text = d.section("o/r", data, "", "hgosalia")
+check("section: No owner heading", "No owner:" in text, True)
+check("section: failing item has a run link", 'href="https://x/run/1"' in text, True)
+check("section: sweep silent heading shows when stale", "Sweeps silent: 5h" not in text and "last sweep run was 5h ago" in text, True)
+d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": [issue(74, "Owned", [{"login": "x"}], 5)],
+                  "repos/o/r/actions/runs": [{"workflow_runs": []}], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(1)}]}],
+                  "repos/o/r": [{"default_branch": "main"}]})
+text = d.section("o/r", d.compute("o/r", "hgosalia", 24), "", "hgosalia")
+check("section: empty No owner and Failing say none", "No owner: none" in text and "Failing: none" in text, True)
+check("section: no Sweeps silent heading when healthy", "Sweeps silent" not in text, True)
+# hostile: markup in a title and in a workflow name is escaped
+evil = {"workflow_runs": [{"name": "<img src=x onerror=1>", "conclusion": "failure", "created_at": iso(1), "html_url": "https://x/run/7\" onclick=\"1"}]}
+d.api = fake_api({"repos/o/r/actions/runs": [evil], "repos/o/r": [{"default_branch": "main"}]})
+html_text = d.section("o/r", ([], [], [], [], [], [], [], {}, [], d.failing_checks("o/r"), []), "", "hgosalia")
+check("hostile: tag in a workflow name is escaped", "<img" not in html_text, True)
+check("hostile: quote in a run url cannot open an attribute", 'onclick="1"' not in html_text, True)
 sys.exit(1 if fails else 0)
