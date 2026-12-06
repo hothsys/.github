@@ -37,10 +37,17 @@ if [ -n "$assign" ]; then
   esac
 fi
 # A reply that does not carry the trailer lines would otherwise change nothing and look fine.
-# LABELS is always required. ASSIGN may be absent only when needs-human is chosen.
+# LABELS is always required. ASSIGN may be absent only when needs-human is chosen or the issue already has an assignee.
 incomplete=0
 [ -n "$labels" ] || incomplete=1
-if [ -z "$assign" ]; then case ",$(printf '%s' "$labels" | tr -d '[:space:]')," in *,needs-human,*) ;; *) incomplete=1 ;; esac; fi
+# ASSIGN is also optional when the issue already has an assignee: the triage prompt leaves it out then.
+if [ -z "$assign" ]; then
+  case ",$(printf '%s' "$labels" | tr -d '[:space:]')," in
+    *,needs-human,*) ;;
+    *) owned="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length' 2>/dev/null || echo 0)"
+       [ "${owned:-0}" -gt 0 ] || incomplete=1 ;;
+  esac
+fi
 if [ "$incomplete" = 1 ]; then
   echo "::error::triage reply for #$num is missing its LABELS or ASSIGN line; labeling needs-human"
   gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || echo "::warning::could not add needs-human"
