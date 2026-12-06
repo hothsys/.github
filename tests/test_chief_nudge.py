@@ -1,0 +1,28 @@
+"""Tests for who the nudge targets once agent: and status: labels are gone. No network."""
+import importlib.util, pathlib, sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("chief_nudge", root / ".github/scripts/chief-nudge.py")
+n = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(n)
+cfg = {"instinct": "mindfazer", "muse": "VetchTheSpy"}
+fails = 0
+def check(name, a, b):
+    global fails
+    if a == b: print("ok  ", name)
+    else: print("FAIL", name, a, b); fails += 1
+def issue(assignees, has_branch, labels=()):
+    return {"is_pr": False, "has_branch": has_branch, "assignees": [{"login": a} for a in assignees], "labels": [{"name": l} for l in labels]}
+
+check("assigned to mindfazer with a branch: nudge mindfazer", n.targets_for(issue(["mindfazer"], True), cfg), ["mindfazer"])
+check("assigned to Vetch with a branch: nudge Vetch", n.targets_for(issue(["VetchTheSpy"], True), cfg), ["VetchTheSpy"])
+check("assigned but no branch yet: not in flight", n.targets_for(issue(["mindfazer"], False), cfg), [])
+check("assigned to the Boss only: nobody to nudge", n.targets_for(issue(["hgosalia"], True), cfg), [])
+check("Boss plus an agent: the agent", n.targets_for(issue(["hgosalia", "VetchTheSpy"], True), cfg), ["VetchTheSpy"])
+check("no assignee: nobody", n.targets_for(issue([], True), cfg), [])
+check("needs-human still blocks a nudge", n.targets_for(issue(["mindfazer"], True, ["needs-human"]), cfg), [])
+check("an old agent label alone no longer targets", n.targets_for(issue([], True, ["agent:mindfazer", "status:in-progress"]), cfg), [])
+pr = {"is_pr": True, "draft": False, "labels": [], "requested_reviewers": [{"login": "VetchTheSpy"}], "user": {"login": "mindfazer"}}
+check("PR: requested reviewer is nudged", n.targets_for(pr, cfg), ["VetchTheSpy"])
+check("branch pattern", sorted(int(m.group(1)) for b in ["fix/issue-73-x", "feat/#12-y", "main", "chore/5-z"] if (m := n.BRANCH.match(b))), [5, 12, 73])
+sys.exit(1 if fails else 0)

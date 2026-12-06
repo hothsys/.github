@@ -2,8 +2,8 @@
 """Admiral Worlock nudge: reminds an agent about stuck work. NO AI, and the cooldown is checked in code.
 
 An item is "stuck" when it is in flight and has had no activity from anyone except Admiral Worlock itself
-for a number of hours. In flight means: an open issue labeled status:in-progress, or an open PR.
-Who gets nudged: the agent named by the issue's agent: label; for a PR, the agent(s) whose review is requested,
+for a number of hours. In flight means: an open issue assigned to an agent that has a pushed branch type/issue-N-..., or an open PR.
+Who gets nudged: the agent the issue is assigned to; for a PR, the agent(s) whose review is requested,
 or else the PR's author if that is an agent. Muse gets extra time (it only checks mentions about once an hour
 and each of its actions waits for the owner to approve).
 A nudge is a plain reminder. It is NOT an order, and it never pre-approves anything.
@@ -12,9 +12,10 @@ At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps o
 Environment: GH_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
 MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5). Flag: --dry-run
 """
-import datetime as dt, json, os, subprocess, sys
+import datetime as dt, json, os, re, subprocess, sys
 
 MARK = "<!-- admiral-worlock-nudge -->"
+BRANCH = re.compile(r"^[a-z]+/(?:#|issue-)?(\d+)-")
 
 def parse_ts(s):
     return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
@@ -44,9 +45,9 @@ def targets_for(item, cfg):
         reviewers = [r["login"] for r in item.get("requested_reviewers", []) if r["login"] in agents]
         if reviewers: return reviewers
         return [item["user"]["login"]] if item["user"]["login"] in agents else []
-    if "status:in-progress" not in labels: return []
-    for lab, key in (("agent:mindfazer", cfg["instinct"]), ("agent:vetch", cfg["muse"])):
-        if lab in labels: return [key]
+    if not item.get("has_branch"): return []
+    for a in item.get("assignees", []):
+        if a["login"] in agents: return [a["login"]]
     return []
 
 def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
@@ -89,8 +90,9 @@ def main():
         print("INSTINCT_LOGIN and MUSE_LOGIN must both be set. Nothing to do."); return
     now = dt.datetime.now(dt.timezone.utc)
     items = []
-    for i in api_list("repos/%s/issues?state=open&labels=status:in-progress&per_page=100" % repo):
-        if "pull_request" not in i: items.append(dict(i, is_pr=False))
+    branches = {int(m.group(1)) for b in api_list("repos/%s/branches?per_page=100" % repo) if (m := BRANCH.match(b["name"]))}
+    for i in api_list("repos/%s/issues?state=open&per_page=100" % repo):
+        if "pull_request" not in i and i.get("assignees"): items.append(dict(i, is_pr=False, has_branch=i["number"] in branches))
     for p in api_list("repos/%s/pulls?state=open&per_page=100" % repo):
         if p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo: items.append(dict(p, is_pr=True))
     sent = 0
