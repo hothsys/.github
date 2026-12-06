@@ -7,8 +7,10 @@ on:
       - .github/scripts/chief-patterns.sh
       - .github/scripts/chief-check.py
       - .github/scripts/chief-scrub.sh
+      - .github/scripts/chief-triage-apply.sh
       - .github/workflows/test-chief-scripts.yml
       - tests/test_chief_post.sh
+      - tests/test_chief_triage_apply.sh
   workflow_dispatch:
 jobs:
   test:
@@ -18,3 +20,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash tests/test_chief_post.sh
+      - run: bash tests/test_chief_triage_apply.sh
