@@ -11,6 +11,8 @@ on:
       - .github/workflows/test-chief-scripts.yml
       - tests/test_chief_post.sh
       - tests/test_chief_triage_apply.sh
+      - .github/scripts/chief-digest.py
+      - tests/test_chief_digest.py
   workflow_dispatch:
 jobs:
   test:
@@ -21,3 +23,4 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash tests/test_chief_post.sh
       - run: bash tests/test_chief_triage_apply.sh
+      - run: python3 tests/test_chief_digest.py
