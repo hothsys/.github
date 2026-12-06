@@ -1,5 +1,6 @@
 """Exercise the actual inline scan step without network access or GitHub writes."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -78,6 +79,93 @@ class ScanOutcomes(unittest.TestCase):
         close = text.split("      - name: Close audit issue when clean\n", 1)[1]
         self.assertIn("if: steps.scan.outputs.status == 'findings'", report.split("env:", 1)[0])
         self.assertIn("if: steps.scan.outputs.status == 'clean'", close.split("env:", 1)[0])
+
+
+def report_script():
+    text = WORKFLOW.read_text()
+    block = text.split("      - name: Report findings as an issue\n", 1)[1]
+    block = block.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+    return "\n".join(line[10:] for line in block.splitlines())
+
+
+class ReportStep(unittest.TestCase):
+    """Run the real report step with a fake gh that logs its arguments."""
+
+    def run_report(self, existing=None, create_fails=False, assignee=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "osv-report.md").write_text("| OSV URL | Package |\n| x | glob |\n")
+            listing = "[]" if existing is None else json.dumps([existing])
+            (root / "list.json").write_text(listing)
+            gh = root / "gh"
+            gh.write_text(
+                "#!/bin/bash\n"
+                'echo "$*" >> "$LOG"\n'
+                'if [ "$1 $2" = "issue list" ]; then cat "$LISTFILE"; fi\n'
+                'if [ "$1 $2" = "issue create" ] && [ -n "$CREATE_FAILS" ] && [[ "$*" == *--assignee* ]]; then exit 1; fi\n'
+                "exit 0\n"
+            )
+            gh.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{root}:{os.environ['PATH']}",
+                "LOG": str(root / "log"),
+                "LISTFILE": str(root / "list.json"),
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_RUN_ID": "1",
+                "AUDIT_ASSIGNEE": assignee or "mindfazer",
+            }
+            if create_fails:
+                env["CREATE_FAILS"] = "1"
+            script = report_script().replace("/tmp/", f"{root}/")
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env, capture_output=True, text=True, check=False)
+            log = (root / "log").read_text().splitlines() if (root / "log").exists() else []
+            body = (root / "issue-body.md").read_text() if (root / "issue-body.md").exists() else ""
+            return result, log, body
+
+    TITLE = "Security audit: known vulnerabilities in dependencies"
+
+    def test_new_issue_is_created_with_an_assignee(self):
+        result, log, _ = self.run_report()
+        self.assertEqual(result.returncode, 1)
+        creates = [line for line in log if line.startswith("issue create")]
+        self.assertEqual(len(creates), 1)
+        self.assertIn("--assignee mindfazer", creates[0])
+
+    def test_assignee_can_be_overridden(self):
+        _, log, _ = self.run_report(assignee="VetchTheSpy")
+        self.assertIn("--assignee VetchTheSpy", [line for line in log if line.startswith("issue create")][0])
+
+    def test_create_falls_back_to_no_assignee(self):
+        result, log, _ = self.run_report(create_fails=True)
+        creates = [line for line in log if line.startswith("issue create")]
+        self.assertEqual(len(creates), 2)
+        self.assertNotIn("--assignee", creates[1])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not assign", result.stdout)
+
+    def test_existing_unassigned_issue_gets_the_assignee(self):
+        result, log, _ = self.run_report(existing={"number": 73, "title": self.TITLE, "assignees": []})
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(any(line.startswith("issue edit 73 --body-file") for line in log))
+        self.assertIn("issue edit 73 --add-assignee mindfazer", log)
+        self.assertFalse(any(line.startswith("issue create") for line in log))
+
+    def test_existing_assigned_issue_keeps_its_assignee(self):
+        _, log, _ = self.run_report(existing={"number": 73, "title": self.TITLE, "assignees": [{"login": "VetchTheSpy"}]})
+        self.assertFalse(any("--add-assignee" in line for line in log))
+
+    def test_other_issue_with_a_similar_title_is_not_reused(self):
+        _, log, _ = self.run_report(existing={"number": 9, "title": "Security audit: something else", "assignees": []})
+        self.assertTrue(any(line.startswith("issue create") for line in log))
+        self.assertFalse(any(line.startswith("issue edit 9") for line in log))
+
+    def test_body_has_a_real_next_step(self):
+        _, _, body = self.run_report()
+        self.assertIn("<!-- osv-scanner-audit -->", body)
+        self.assertIn("Next step: bump each package", body)
+        self.assertNotIn("matching Dependabot PR when one exists", body)
 
 
 if __name__ == "__main__":
