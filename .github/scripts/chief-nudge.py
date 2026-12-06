@@ -3,6 +3,8 @@
 
 An item is "stuck" when it is in flight and has had no activity from anyone except Admiral Worlock itself
 for a number of hours. In flight means: an open issue assigned to an agent that has a pushed branch type/issue-N-..., or an open PR.
+An assigned issue with no branch yet is nudged too, but only after NO_BRANCH_IDLE_HOURS of silence, never when the assignee
+commented last (the ball is with someone else), and at most NO_BRANCH_MAX per run.
 Who gets nudged: the agent the issue is assigned to; for a PR, the agent(s) whose review is requested,
 or else the PR's author if that is an agent. Muse gets extra time (it only checks mentions about once an hour
 and each of its actions waits for the owner to approve).
@@ -10,7 +12,7 @@ A nudge is a plain reminder. It is NOT an order, and it never pre-approves anyth
 At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps of our own earlier nudges.
 
 Environment: GH_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
-MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5). Flag: --dry-run
+MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (24), NO_BRANCH_MAX (2). Flag: --dry-run
 """
 import datetime as dt, json, os, re, subprocess, sys
 
@@ -45,7 +47,6 @@ def targets_for(item, cfg):
         reviewers = [r["login"] for r in item.get("requested_reviewers", []) if r["login"] in agents]
         if reviewers: return reviewers
         return [item["user"]["login"]] if item["user"]["login"] in agents else []
-    if not item.get("has_branch"): return []
     for a in item.get("assignees", []):
         if a["login"] in agents: return [a["login"]]
     return []
@@ -58,6 +59,9 @@ def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
     idle = hours_between(now, last_act)
     for login in targets:
         need = cfg["idle"] + (cfg["muse_extra"] if login == cfg["muse"] else 0)
+        if not item.get("is_pr") and not item.get("has_branch"):
+            if item.get("last_commenter") == login: continue
+            need = max(need, cfg.get("no_branch_idle", 24.0))
         if idle >= need: return login, idle
     return None
 
@@ -85,7 +89,8 @@ def main():
     repo = os.environ["REPO"]
     cfg = {"bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"), "instinct": os.environ.get("INSTINCT_LOGIN", ""), "muse": os.environ.get("MUSE_LOGIN", ""),
            "idle": float(os.environ.get("IDLE_HOURS", "3")), "muse_extra": float(os.environ.get("MUSE_EXTRA_HOURS", "2")),
-           "cooldown": float(os.environ.get("COOLDOWN_HOURS", "24")), "max": int(os.environ.get("MAX_NUDGES", "5"))}
+           "cooldown": float(os.environ.get("COOLDOWN_HOURS", "24")), "max": int(os.environ.get("MAX_NUDGES", "5")),
+           "no_branch_idle": float(os.environ.get("NO_BRANCH_IDLE_HOURS", "24")), "no_branch_max": int(os.environ.get("NO_BRANCH_MAX", "2"))}
     if not cfg["instinct"] or not cfg["muse"]:
         print("INSTINCT_LOGIN and MUSE_LOGIN must both be set. Nothing to do."); return
     now = dt.datetime.now(dt.timezone.utc)
@@ -95,7 +100,7 @@ def main():
         if "pull_request" not in i and i.get("assignees"): items.append(dict(i, is_pr=False, has_branch=i["number"] in branches))
     for p in api_list("repos/%s/pulls?state=open&per_page=100" % repo):
         if p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo: items.append(dict(p, is_pr=True))
-    sent = 0
+    sent = no_branch_sent = 0
     for item in items:
         if sent >= cfg["max"]: break
         n = item["number"]
@@ -105,6 +110,11 @@ def main():
             if item["is_pr"]:
                 reviews = api_list("repos/%s/pulls/%d/reviews?per_page=100" % (repo, n))
                 commits = [c["commit"]["committer"]["date"] for c in api_list("repos/%s/pulls/%d/commits?per_page=100" % (repo, n))]
+            branchless = not item["is_pr"] and not item["has_branch"]
+            if branchless and no_branch_sent >= cfg["no_branch_max"]: continue
+            if branchless:
+                human = [c for c in comments if (c.get("user") or {}).get("login") != cfg["bot"]]
+                item["last_commenter"] = (human[-1].get("user") or {}).get("login") if human else None
             act = last_activity(item["created_at"], comments, reviews, commits, cfg["bot"])
             res = decide_nudge(item, now, act, last_nudge(comments, cfg["bot"]), cfg)
             if not res: continue
@@ -114,6 +124,7 @@ def main():
             if not dry:
                 gh(["api", "-X", "POST", "repos/%s/issues/%d/comments" % (repo, n), "-f", "body=" + body])
             sent += 1
+            if branchless: no_branch_sent += 1
         except Exception as e:
             print("#%d: error: %s" % (n, e))
     print("done, %d nudge(s)%s" % (sent, " (dry run)" if dry else ""))
