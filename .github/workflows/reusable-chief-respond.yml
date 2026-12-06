@@ -44,18 +44,34 @@ jobs:
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
        contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      # Run the gate script from THIS repo at the commit the caller pinned (v2 tag),
+      # scoped to this one PR, like reusable-chief-gate.yml does for all open PRs.
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
       - env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          STAGE: ${{ vars.CHIEF_STAGE || '1' }}
+          APPROVERS: ${{ vars.TRUSTED_ACTORS || '[]' }}
+          BOT_LOGIN: admiral-worlock[bot]
+          INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
+          MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: |
-          gh workflow run chief-gate.yml --repo "$GITHUB_REPOSITORY"
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking every open PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
+          python3 .chief-src/.github/scripts/chief-gate.py
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking this PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
 
   respond:
     if: >-

@@ -3,8 +3,8 @@ name: admiral-worlock-gate (reusable)
 # from a thin .github/workflows/chief-gate.yml caller that carries the triggers
 # (pull_request_target, pull_request_review, workflow_run for "CI", a 15-minute
 # schedule, workflow_dispatch) and the concurrency group gate-<pr number or 'all'>.
-# The caller file must be named chief-gate.yml: the respond workflow's recheck job
-# dispatches it by that name.
+# The respond workflow's recheck job runs the same gate script directly, scoped to
+# the one PR the recheck comment was left on.
 # The gate script is .github/scripts/chief-gate.py in THIS repo, checked out at the
 # exact commit the caller pinned, so workflow and script versions never drift.
 on:
