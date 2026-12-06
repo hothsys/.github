@@ -67,13 +67,18 @@ jobs:
         if: steps.scan.outputs.status == 'findings'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Issues made with GITHUB_TOKEN do not start the new-issue triage, so the issue is
+          # assigned here, at creation. Set the repo variable CHIEF_AUDIT_ASSIGNEE to change who.
+          AUDIT_ASSIGNEE: ${{ vars.CHIEF_AUDIT_ASSIGNEE || 'mindfazer' }}
         shell: bash
         run: |
           set -euo pipefail
           title="Security audit: known vulnerabilities in dependencies"
-          existing=$(gh issue list --state open --limit 50 --json number,title \
+          found=$(gh issue list --state open --limit 50 --json number,title,assignees \
             --search "in:title \"Security audit\"" \
-            | jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -1)
+            | jq -c --arg t "$title" '[.[] | select(.title == $t)] | first // empty')
+          existing=$(printf '%s' "$found" | jq -r '.number // empty')
+          owned=$(printf '%s' "$found" | jq -r '(.assignees | length) // 0')
           {
             echo "<!-- osv-scanner-audit -->"
             echo "Daily osv-scanner run on $(date -u '+%Y-%m-%d %H:%M UTC') found known vulnerabilities."
@@ -82,12 +87,17 @@ jobs:
             cat /tmp/osv-report.md
             echo
             echo "---"
-            echo "Fix: merge the matching Dependabot PR when one exists, otherwise bump the pinned version above. This issue updates itself on each daily run and closes when the repo scans clean."
+            echo "Next step: bump each package above to its fixed version in the lockfile (or with an npm override when it is a transitive dependency), run the tests, and open one pull request. If the fix breaks a build tool or has no release yet, say so in a comment and leave this issue open. This issue updates itself on each run and closes when the repo scans clean."
           } > /tmp/issue-body.md
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --body-file /tmp/issue-body.md
+            if [ "$owned" = 0 ]; then
+              gh issue edit "$existing" --add-assignee "$AUDIT_ASSIGNEE" || echo "::warning::could not assign $AUDIT_ASSIGNEE"
+            fi
           else
-            gh issue create --title "$title" --body-file /tmp/issue-body.md
+            gh issue create --title "$title" --body-file /tmp/issue-body.md --assignee "$AUDIT_ASSIGNEE" \
+              || { echo "::warning::could not assign $AUDIT_ASSIGNEE at creation; creating without an assignee"
+                   gh issue create --title "$title" --body-file /tmp/issue-body.md; }
           fi
           echo "::error::Known vulnerabilities found - see the Security audit issue."
           exit 1
