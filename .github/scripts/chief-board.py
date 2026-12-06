@@ -6,7 +6,7 @@ Adds a card for every open issue and PR in every non-archived org repo, then set
   Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue whose last
               Action Items block names him with an open item. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
-  In Progress open issue that is assigned and has a pushed branch named type/#N-..., or has status:in-progress
+  In Progress open issue that is assigned and has a pushed branch named type/issue-N-..., or has status:in-progress
   Ready       open issue with status:ready or an assignee
   Backlog     any other open issue
 Writes only when a card differs. It never edits labels, issues or PRs.
@@ -16,7 +16,7 @@ PROJECT_NUMBER (2), SKIP_REPOS (demo-repository,starter-template). Flag: --dry-r
 import json, os, re, subprocess, sys
 
 DRY = "--dry-run" in sys.argv
-BRANCH = re.compile(r"^[a-z]+/#?(\d+)-")
+BRANCH = re.compile(r"^[a-z]+/(?:#|issue-)?(\d+)-")
 
 def gql(query, **v):
     cmd = ["gh", "api", "graphql", "-f", "query=" + query]
