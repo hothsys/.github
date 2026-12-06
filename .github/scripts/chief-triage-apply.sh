@@ -9,9 +9,12 @@ set -uo pipefail
 num="$1"; raw="$2"; out="$3"
 case "$num" in ''|*[!0-9]*) echo "::error::numeric issue number needed" >&2; exit 2 ;; esac
 [ -f "$raw" ] || { echo "::error::no reply file" >&2; exit 2; }
-labels="$(grep -E '^LABELS:' "$raw" | tail -1 | sed 's/^LABELS:[[:space:]]*//; s/[[:space:]]*$//')"
-assign="$(grep -E '^ASSIGN:' "$raw" | tail -1 | sed 's/^ASSIGN:[[:space:]]*//; s/[[:space:]]*$//')"
-grep -vE '^(LABELS|ASSIGN):' "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
+# The keys may come wrapped in markdown (**LABELS:** a,b or **LABELS: a,b**): strip the
+# wrapper characters before and after the key and at the end of the value.
+key() { grep -E "^[[:space:]>*_\`]*$1:" "$raw" | tail -1 | sed -E "s/^[[:space:]>*_\`]*$1:[*_\` ]*//; s/[[:space:]*_\`]*\$//"; }
+labels="$(key LABELS)"
+assign="$(key ASSIGN)"
+grep -vE '^[[:space:]>*_`]*(LABELS|ASSIGN):' "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
 risk=0; agent=0
 IFS=',' read -ra want <<< "$labels"
 for l in "${want[@]}"; do
@@ -32,5 +35,15 @@ if [ -n "$assign" ]; then
       if [ "$have" = 0 ]; then gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee "$assign" >/dev/null || echo "::warning::could not assign"; fi ;;
     *) echo "::warning::assignee not on the allowed list was dropped" ;;
   esac
+fi
+# A reply that does not carry the trailer lines would otherwise change nothing and look fine.
+# LABELS is always required. ASSIGN may be absent only when needs-human is chosen.
+incomplete=0
+[ -n "$labels" ] || incomplete=1
+if [ -z "$assign" ]; then case ",$(printf '%s' "$labels" | tr -d '[:space:]')," in *,needs-human,*) ;; *) incomplete=1 ;; esac; fi
+if [ "$incomplete" = 1 ]; then
+  echo "::error::triage reply for #$num is missing its LABELS or ASSIGN line; labeling needs-human"
+  gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || echo "::warning::could not add needs-human"
+  exit 1
 fi
 exit 0
