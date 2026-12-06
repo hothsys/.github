@@ -6,8 +6,8 @@ Adds a card for every open issue and PR in every non-archived org repo, then set
   Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue whose last
               Action Items block names him with an open item. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
-  In Progress open issue that is assigned and has a pushed branch named type/issue-N-..., or has status:in-progress
-  Ready       open issue with status:ready or an assignee
+  In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
+  Ready       open issue with an assignee
   Backlog     any other open issue
 Writes only when a card differs. It never edits labels, issues or PRs.
 Environment: GH_TOKEN (App token, Organization Projects: read and write), ORG (hothsys),
@@ -50,11 +50,10 @@ def lane_for_issue(issue, branches):
         return "Blocked"
     if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
         return "In Review"
-    labels = {l["name"] for l in issue["labels"]["nodes"]}
     assigned = issue["assignees"]["totalCount"] > 0
-    if "status:in-progress" in labels or (assigned and issue["number"] in branches):
+    if assigned and issue["number"] in branches:
         return "In Progress"
-    if "status:ready" in labels or assigned:
+    if assigned:
         return "Ready"
     return "Backlog"
 
