@@ -16,11 +16,15 @@ import json, os, re, subprocess, sys
 
 SKIP_LABELS = ("no-chief", "digest")
 REF = re.compile(r"((?:[\w.-]+/)?[\w.-]*)#(\d+)")
+CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+QUOTED = re.compile(r'"[^"\n]*"|[\u201c][^\u201d\n]*[\u201d]')
 
 def part_of_refs(body, pr_repo):
-    """The (repo, number) pairs a text names after 'Part of'. A bare #N means pr_repo; a bare name means hothsys/name."""
+    """The (repo, number) pairs a text names after 'Part of'. A bare #N means pr_repo; a bare name means hothsys/name.
+    Code spans, fenced blocks and quoted spans are ignored, so a quoted example cannot create a link."""
+    text = QUOTED.sub(" ", CODE.sub(" ", body or ""))
     out = set()
-    for m in re.finditer(r"part of\s+([^\n]*)", body or "", re.I):
+    for m in re.finditer(r"part of\s+([^\n]*)", text, re.I):
         segment = re.split(r"\.(?:\s|$)", m.group(1))[0]
         for prefix, num in REF.findall(segment):
             repo = pr_repo if not prefix else (prefix if "/" in prefix else "hothsys/" + prefix)
