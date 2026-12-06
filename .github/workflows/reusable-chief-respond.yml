@@ -73,12 +73,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      guard_ok: ${{ steps.guard.outputs.ok }}
     steps:
+      # The model job holds a read-only token. The job below posts.
       - id: chief
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
 
       - name: Loop guard (at most 8 replies per thread in 2 hours)
         id: guard
@@ -89,15 +95,6 @@ jobs:
           since=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" | jq -s --arg since "$since" '[.[][] | select(.user.login == "admiral-worlock[bot]" and .created_at > $since)] | length')
           if [ "$n" -ge 8 ]; then echo "ok=false" >> "$GITHUB_OUTPUT"; else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
-
-      - name: Hand over to a human if the cap is hit
-        if: steps.guard.outputs.ok == 'false'
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-        run: |
-          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-human
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Pausing here after 8 replies in 2 hours.\n\n## Action Items\n- [ ] A human picks this up.')"
 
       - uses: actions/checkout@v6
         if: steps.guard.outputs.ok == 'true'
@@ -158,7 +155,7 @@ jobs:
             echo "Trying model: $m"
             if OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err \
               && bash .chief-src/.github/scripts/chief-final-text.sh /tmp/opencode-run.log > /tmp/chief-reply.md; then
-              bash .chief-src/.github/scripts/chief-post.sh "$NUMBER" /tmp/chief-reply.md
+              mkdir -p /tmp/chief-out && cp /tmp/chief-reply.md /tmp/chief-out/reply.md
               ok=1
               break
             fi
@@ -171,9 +168,56 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
-      - name: Scrub failure and env dumps the run may have left
-        if: always() && steps.chief.outputs.token != ''
+      - uses: actions/upload-artifact@v4
+        if: success() && steps.guard.outputs.ok == 'true'
+        with:
+          name: chief-respond-reply
+          path: /tmp/chief-out/reply.md
+          retention-days: 1
+
+  respond-post:
+    needs: respond
+    if: always() && needs.respond.result != 'skipped' && needs.respond.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Hand over to a human if the cap is hit
+        if: needs.respond.outputs.guard_ok == 'false'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-        run: bash .chief-src/.github/scripts/chief-scrub.sh "$NUMBER" "${{ steps.run.outcome == 'success' && '0' || '1' }}"
+        run: |
+          gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-human
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Pausing here after 8 replies in 2 hours.\n\n## Action Items\n- [ ] A human picks this up.')"
+
+      # A fresh runner and a fresh checkout of the pinned scripts: nothing the model touched.
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+      - uses: actions/download-artifact@v4
+        if: needs.respond.result == 'success' && needs.respond.outputs.guard_ok == 'true'
+        with:
+          name: chief-respond-reply
+          path: /tmp/chief-in
+      - name: Post the checked reply
+        if: needs.respond.result == 'success' && needs.respond.outputs.guard_ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+        run: bash .chief-src/.github/scripts/chief-post.sh "$NUMBER" /tmp/chief-in/reply.md
+      - name: Scrub failure and env dumps the run may have left
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: bash .chief-src/.github/scripts/chief-scrub.sh "$NUMBER" "${{ needs.respond.result == 'success' && '0' || '1' }}"
