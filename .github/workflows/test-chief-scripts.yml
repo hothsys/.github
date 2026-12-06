@@ -22,6 +22,8 @@ on:
       - tests/test_chief_board.py
       - .github/scripts/chief-nudge.py
       - tests/test_chief_nudge.py
+      - .github/workflows/reusable-chief-digest.yml
+      - tests/test_chief_close_old_digests.sh
   workflow_dispatch:
 jobs:
   test:
@@ -37,3 +39,4 @@ jobs:
       - run: python3 tests/test_chief_close_trackers.py
       - run: python3 tests/test_chief_board.py
       - run: python3 tests/test_chief_nudge.py
+      - run: bash tests/test_chief_close_old_digests.sh

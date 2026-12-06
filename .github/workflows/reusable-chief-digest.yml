@@ -78,6 +78,17 @@ jobs:
           fi
           echo "DIGEST_ISSUE_NUMBER=$num" >> "$GITHUB_ENV"
           echo "Today's Factory Digest issue: #$num"
+          # Close older digests: any other open issue with the digest label and a dated digest title.
+          # Today's issue is never touched, and a closed digest still takes comment updates.
+          # close-old-digests:begin
+          gh api "repos/hothsys/.github/issues?state=open&labels=digest&per_page=100" --paginate \
+            --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv' |
+          while IFS=$'\t' read -r old title; do
+            [ "$old" = "$num" ] && continue
+            echo "$title" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} Factory Digest$' || continue
+            gh issue close "$old" --repo hothsys/.github --reason completed || echo "could not close #$old"
+          done
+          # close-old-digests:end
 
       # The numbers, titles and buckets come from chief-digest.py (no AI), run from THIS
       # repo at the commit the caller pinned (checked out after the caller repo, which cleans the workspace). The script asks a free model for the summary sentence itself, with a short timeout per model.
