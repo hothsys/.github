@@ -170,8 +170,10 @@ jobs:
               echo "Issue #$num, trying model: $m"
               # Per-model wall-clock budget: a healthy nemotron run measured ~110s for a
               # whole digest, one issue takes far less.
-              OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 150 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err
-              rc=$?
+              # bash -e would end the step on a non-zero timeout (124); capture the code instead so the
+              # next model runs and the failed attempt is recorded.
+              rc=0
+              OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 150 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
               if [ "$rc" -eq 124 ]; then
                 echo "Time budget (150s) exhausted on $m; trying the next model."
                 continue
