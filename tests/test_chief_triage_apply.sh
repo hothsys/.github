@@ -49,8 +49,11 @@ check "no trailer: exit is non-zero" "$rc" 1
 check "no trailer: needs-human is added" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
 check "no trailer keeps the body" "$(cat "$tmp/body")" 'Just a reply'
 run $'Hi\nLABELS: risk:low,status:ready'; rc=$?
-check "missing ASSIGN: exit is non-zero" "$rc" 1
+check "missing ASSIGN on an unassigned issue: exit is non-zero" "$rc" 1
 check "missing ASSIGN: needs-human is added" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
+GH_ASSIGNEES=1 run $'Hi\nLABELS: risk:low,status:ready'; rc=$?
+check "missing ASSIGN on an already assigned issue is fine: exit 0" "$rc" 0
+check "missing ASSIGN on an already assigned issue: no needs-human" "$(grep -c -- 'needs-human' "$GH_LOG")" 0
 run $'Hi\nASSIGN: mindfazer'; rc=$?
 check "missing LABELS: needs-human is added" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
 run $'Hi\nLABELS:\nASSIGN:'; rc=$?
