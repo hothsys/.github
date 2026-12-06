@@ -98,6 +98,13 @@ jobs:
           curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
       - name: Put opencode on PATH (cache restores skip the install step)
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+      # Failed backlog attempts are remembered for 6 hours in a small cache file
+      # (issue number and epoch seconds), so a stuck issue is not retried every sweep.
+      - uses: actions/cache/restore@v6
+        with:
+          path: /tmp/backlog-attempts
+          key: backlog-attempts-${{ github.run_id }}
+          restore-keys: backlog-attempts-
       - name: Run opencode
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
@@ -109,7 +116,16 @@ jobs:
           # title and body in the prompt, so the model never holds several issues at
           # once and cannot post one issue's spec on another (#128).
           gh issue list --state open --limit 100 --json number,title,labels,assignees,createdAt \
-            --jq '[.[] | select(.title | endswith("Factory Digest") | not) | select(([.labels[].name] | index("digest")) == null) | select((.assignees | length) == 0) | select(([.labels[].name] | map(select(. == "needs-human" or startswith("agent:"))) | length) == 0)] | sort_by(.createdAt) | .[0:3] | .[].number' > /tmp/backlog.txt
+            --jq '[.[] | select(.title | endswith("Factory Digest") | not) | select(([.labels[].name] | index("digest")) == null) | select((.assignees | length) == 0) | select(([.labels[].name] | map(select(. == "needs-human" or startswith("agent:"))) | length) == 0)] | sort_by(.createdAt) | .[0:10] | .[].number' > /tmp/backlog-all.txt
+          # Skip issues whose last failed attempt is under 6 hours old; keep at most 3.
+          touch /tmp/backlog-attempts
+          now=$(date +%s)
+          : > /tmp/backlog.txt
+          while read -r n; do
+            last=$(awk -v n="$n" '$1 == n {t = $2} END {print t + 0}' /tmp/backlog-attempts)
+            if [ $((now - last)) -ge 21600 ]; then echo "$n" >> /tmp/backlog.txt; fi
+          done < /tmp/backlog-all.txt
+          head -3 /tmp/backlog.txt > /tmp/backlog-run.txt && mv /tmp/backlog-run.txt /tmp/backlog.txt
           if [ ! -s /tmp/backlog.txt ]; then echo "Backlog is already triaged."; exit 0; fi
           models="$MODEL"
           if [ -n "$FALLBACKS" ]; then models="$models,$FALLBACKS"; fi
@@ -177,9 +193,16 @@ jobs:
               echo "Non-transient failure on $m for #$num; not failing over."
               break
             done
-            [ "$ok" = 1 ] || { echo "::error::Triage of #$num failed on every model."; failed=1; }
+            [ "$ok" = 1 ] || { echo "::error::Triage of #$num failed on every model."; failed=1; echo "$num $(date +%s)" >> /tmp/backlog-attempts; }
           done < /tmp/backlog.txt
           exit "$failed"
+      # Saved even when the step above failed, which is when attempts are recorded.
+      - uses: actions/cache/save@v6
+        if: always()
+        continue-on-error: true
+        with:
+          path: /tmp/backlog-attempts
+          key: backlog-attempts-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
