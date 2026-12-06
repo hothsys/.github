@@ -27,6 +27,7 @@ check("quoted phrase creates no link", c.part_of_refs('skips #93 because no PR e
 check("inline code creates no link", c.part_of_refs("write `Part of #93` in the body", "hothsys/.github"), set())
 check("fenced block creates no link", c.part_of_refs("example:\n```\nPart of #93\n```", "hothsys/.github"), set())
 check("real ref survives next to a quoted one", c.part_of_refs('Part of #288. Not "Part of #93".', "hothsys/.github"), {("hothsys/.github", 288)})
+check("counterpart of is not Part of", c.part_of_refs("the web counterpart of the reusable build workflow from #24.", "hothsys/.github"), set())
 check("all merged closes", dec(issue(), [pr(1), pr(2)]), True)
 check("a closed-unmerged PR is fine with one merged", dec(issue(), [pr(1), pr(2, merged=False)]), True)
 check("an open PR keeps it open", dec(issue(), [pr(1), pr(2, state="open", merged=False)]), False)
