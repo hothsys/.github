@@ -278,13 +278,10 @@ def report_body(d, stage):
              "**" + d["why"][:1].upper() + d["why"][1:] + ".**", "",
              "- Risk: %s (%d files, %d lines)%s" % (d["risk"], d["files"], d["lines"], (": " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
              "- Approved: %s" % approval,
-             ] + (["- Dependency bump: %s" % d["bump"]] if d.get("dep_bot") else []) + [
-             "- Changes requested: %s" % (", ".join(d["changes_by"]) if d["changes_by"] else "none"),
              "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
-             "- Open threads: %d" % d["unresolved"],
              "", next_step_text(d, stage), "",
              "## Action Items", todo, "",
-             "<sub>Commit %s. Made by a script, not an AI.</sub>" % d["head"][:7]]
+             "<sub>Commit %s</sub>" % d["head"][:7]]
     return "\n".join(lines)
 
 
