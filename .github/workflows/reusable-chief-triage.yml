@@ -207,8 +207,12 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
         run: |
           N=${{ github.event.issue.number }}
-          bash .chief-src/.github/scripts/chief-triage-apply.sh "$N" /tmp/chief-in/reply.md /tmp/chief-body.md
-          bash .chief-src/.github/scripts/chief-post.sh "$N" /tmp/chief-body.md
+          # A reply with no LABELS or ASSIGN line fails the step (and gets needs-human), but the
+          # checked reply still posts so the issue is not left silent.
+          status=0
+          bash .chief-src/.github/scripts/chief-triage-apply.sh "$N" /tmp/chief-in/reply.md /tmp/chief-body.md || status=1
+          bash .chief-src/.github/scripts/chief-post.sh "$N" /tmp/chief-body.md || status=1
+          exit "$status"
       - name: Remove any leaked dump from the issue
         if: always()
         env:
