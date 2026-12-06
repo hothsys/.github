@@ -11,6 +11,9 @@ on:
       - .github/workflows/test-chief-scripts.yml
       - tests/test_chief_post.sh
       - tests/test_chief_triage_apply.sh
+      - tests/test_chief_model_loop.sh
+      - .github/workflows/reusable-chief-sweep.yml
+      - .github/workflows/reusable-chief-triage.yml
       - .github/scripts/chief-digest.py
       - tests/test_chief_digest.py
       - .github/scripts/chief-close-trackers.py
@@ -25,5 +28,6 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash tests/test_chief_post.sh
       - run: bash tests/test_chief_triage_apply.sh
+      - run: bash tests/test_chief_model_loop.sh
       - run: python3 tests/test_chief_digest.py
       - run: python3 tests/test_chief_close_trackers.py
