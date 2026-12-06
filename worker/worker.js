@@ -37,6 +37,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Hourly sweep slots, 5 minutes apart, assigned by position in the sorted repo list.
 // Any repo the App can see gets a slot automatically; up to 12 repos fit in the hour.
 const SLOTS = [7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 2];
+// Board sync fires every 15 minutes, on the :02/:17/:32/:47 wake-ups. GitHub's own
+// schedule on chief-board.yml is throttled to hours, so the cadence lives here.
+const BOARD_MINUTES = new Set([2, 17, 32, 47]);
 
 export default {
   async scheduled(event, env, ctx) {
@@ -47,6 +50,12 @@ export default {
         .repositories.filter(r => !r.private && !r.archived).map(r => r.name).sort();
       if (repos.length > SLOTS.length) console.log(`warning: ${repos.length} repos, only ${SLOTS.length} hourly slots`);
       const minute = new Date(event.scheduledTime).getUTCMinutes();
+      if (!digest && BOARD_MINUTES.has(minute)) {
+        // One org-wide run covers every repo, so it lives only in hothsys/.github.
+        const rb = await gh(token, "/repos/hothsys/.github/actions/workflows/chief-board.yml/dispatches",
+          { method: "POST", body: JSON.stringify({ ref: "main" }) });
+        console.log(rb.status === 404 ? ".github: skipped, no chief-board.yml" : `.github: chief-board.yml ${rb.status}`);
+      }
       const targets = digest ? repos : repos.filter((r, i) => SLOTS[i] === minute);
       for (const repo of targets) {
         // The daily digest has its own workflow, chief-digest.yml. A repo that has not
