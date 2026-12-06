@@ -2,7 +2,8 @@
 """Admiral Worlock digest: one repo's section of the daily Factory Digest. NO AI computes anything here.
 
 Every number, title and bucket comes from the GitHub API. Closed items appear only under Merged.
-Buckets: Merged (24h), Waiting on the Boss, Stuck (waiting on an agent, idle), In progress, Dependabot.
+Buckets: Merged (24h), Waiting on the Boss, Stuck (waiting on an agent, idle), No owner (open issues with no assignee),
+Failing (newest run of each workflow on the default branch failed), Sweeps silent (no sweep run for 3h), In progress, Dependabot.
 The section leads with what blocks: the script computes the blocking graph from explicit links only
 (blocked-by relations in issue bodies, open PRs that close an issue), never from prose.
 A one or two sentence summary is asked from a free OpenRouter model (PROSE_MODELS, ids ending in :free only, 25s per model, no tools);
@@ -22,8 +23,8 @@ NOW = dt.datetime.now(dt.timezone.utc)
 def ts(s):
     return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
 
-def api(path, method="GET", body=None):
-    cmd = ["gh", "api", "-X", method, path, "--paginate"] if method == "GET" else ["gh", "api", "-X", method, path, "--input", "-"]
+def api(path, method="GET", body=None, paginate=True):
+    cmd = ["gh", "api", "-X", method, path] + (["--paginate"] if paginate else []) if method == "GET" else ["gh", "api", "-X", method, path, "--input", "-"]
     out = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True, text=True, check=True).stdout
     if method != "GET":
         return json.loads(out) if out.strip() else None
@@ -120,6 +121,40 @@ def blocking_graph(repo, open_issues, open_prs):
     return blocked, linked
 
 
+FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
+SKIP_RUNS = ("PR Summary", "Dependabot Updates")
+SWEEP_SILENT_H = 3
+
+def failing_checks(repo):
+    """Newest completed run of each workflow on the default branch, listed when it failed.
+    Chief workflows (admiral-worlock-*) are skipped: sweeps are covered by silent_sweep()."""
+    try:
+        default = api(f"repos/{repo}", paginate=False)[0]["default_branch"]
+        page = api(f"repos/{repo}/actions/runs?branch={default}&status=completed&per_page=100", paginate=False)[0]
+    except Exception:
+        return [f"could not read the run status for {repo.split('/')[-1]}"]
+    seen, out = set(), []
+    for r in sorted(page.get("workflow_runs", []), key=lambda r: r["created_at"], reverse=True):
+        name = r["name"]
+        if name in seen or name.startswith("admiral-worlock") or name in SKIP_RUNS:
+            continue
+        seen.add(name)
+        if r["conclusion"] in FAIL_CONCLUSIONS:
+            out.append((f"{name} failed on {default} {r['created_at'][:10]}", r["html_url"]))
+    return out
+
+def silent_sweep(repo):
+    """One line when the repo's newest sweep run is older than SWEEP_SILENT_H hours, else an empty list."""
+    try:
+        page = api(f"repos/{repo}/actions/workflows/chief-sweep.yml/runs?per_page=1", paginate=False)[0]
+    except Exception:
+        return []
+    runs = page.get("workflow_runs", [])
+    if not runs:
+        return []
+    hours = (NOW - ts(runs[0]["created_at"])).total_seconds() / 3600
+    return [f"last sweep run was {int(hours)}h ago"] if hours >= SWEEP_SILENT_H else []
+
 def compute(repo, boss, idle_h):
     since = NOW - dt.timedelta(hours=24)
     merged, waiting, stuck, active, dep_merged, dep_wait = [], [], [], [], [], []
@@ -142,7 +177,7 @@ def compute(repo, boss, idle_h):
             stuck.append(label + f" (no activity for {int((NOW - ts(p['updated_at'])).total_seconds() // 3600)}h)")
         else:
             active.append(label)
-    open_issues = []
+    open_issues, no_owner = [], []
     for i in api(f"repos/{repo}/issues?state=open&per_page=100"):
         if i.get("pull_request") or i["title"].endswith("Factory Digest"):
             continue
@@ -151,12 +186,15 @@ def compute(repo, boss, idle_h):
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
         open_issues.append(dict(i, _comments=comments))
         last_body = comments[-1]["body"] if comments else i.get("body")
-        if last_action_item_is_boss(last_body, boss):
+        boss_turn = last_action_item_is_boss(last_body, boss)
+        if not i.get("assignees") and not boss_turn:  # a Boss decision is already under Waiting on you
+            no_owner.append(label + f" (open {int((NOW - ts(i['created_at'])).total_seconds() // 86400)}d)")
+        if boss_turn:
             waiting.append(label + " (his decision)")
         elif (NOW - ts(i["updated_at"])).total_seconds() / 3600 >= idle_h and i.get("assignees"):
             stuck.append(label + f" (no activity for {int((NOW - ts(i['updated_at'])).total_seconds() // 3600)}h)")
     blocked, linked = blocking_graph(repo, open_issues, open_prs)
-    return merged, waiting, stuck, active, dep_merged, dep_wait, blocked, linked
+    return merged, waiting, stuck, active, dep_merged, dep_wait, blocked, linked, no_owner, failing_checks(repo), silent_sweep(repo)
 
 def section(repo, data, prose, boss):
     """Numbered sections with lettered items.
@@ -166,11 +204,13 @@ def section(repo, data, prose, boss):
     (type a) because GitHub markdown has no lettered lists; markdown does not render inside HTML,
     so the links there are anchors, and titles are escaped.
     """
-    merged, waiting, stuck, active, dep_merged, dep_wait, blocked, _linked = data
+    merged, waiting, stuck, active, dep_merged, dep_wait, blocked, _linked, no_owner, failing, silent = data
     name = repo.split("/")[-1]
     base = f"https://github.com/{repo}/issues/"
 
     def html_item(s):
+        if isinstance(s, tuple):  # (text, url): a linked item
+            return f'{html.escape(s[0], quote=False)} (<a href="{html.escape(s[1])}">run</a>)'
         return re.sub(r"#(\d+)", lambda m: f'<a href="{base}{m.group(1)}">#{m.group(1)}</a>', html.escape(s, quote=False))
 
     def md_link(s):
@@ -189,6 +229,10 @@ def section(repo, data, prose, boss):
     add("Merged (24h)", [f"#{p['number']} {title(p['title'])}" for p in merged])
     add("Waiting on you", waiting)
     add("Stuck (waiting on an agent)", stuck)
+    add("No owner", no_owner)
+    add("Failing", failing)
+    if silent:
+        add("Sweeps silent", silent)
     if active:
         add("In progress", active)
     n = len(sections) + 1
