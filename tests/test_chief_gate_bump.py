@@ -95,4 +95,14 @@ check("grouped minor touching a sensitive path: risk high, human", (d["risk"], d
 d = decide("chore(deps): update uv requirement from >=0.13.10 to >=0.13.12", pip)
 check("single bump still read from the title", (d["bump"], d["bump_src"], d["action"]), ("patch", "title", "merge"))
 
+# Image files and .gitignore count as low risk (hothsys/.github#371), but only when nothing else is touched.
+def risk(files, lines=27): return g.risk_of(files, lines, [], [])[0]
+check("README + logo files + .gitignore: low", risk(["README.md", "logo.png", "logo.svg", ".gitignore"]), "low")
+check("nested image and .gitignore: low", risk(["static/img/a.jpg", "sub/.gitignore"]), "low")
+check("image next to code: medium", risk(["logo.png", "app/main.py"]), "medium")
+check("double extension is not an image: medium", risk(["logo.png.py"]), "medium")
+check("image under .github stays high", risk([".github/x.png"]), "high")
+check("image over the line limit stays medium", risk(["logo.svg"], 101), "medium")
+check("env-named image stays high", risk(["config/.env.png"]), "high")
+
 sys.exit(1 if fails else 0)
