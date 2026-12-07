@@ -17,7 +17,7 @@ name: ci-rerun (reusable)
 #       uses: hothsys/.github/.github/workflows/reusable-ci-rerun.yml@v2
 #
 # It uses the workflow's own GITHUB_TOKEN, so no PAT scope is needed. The script is
-# .github/scripts/chief-ci-rerun.py in THIS repo, at the commit the caller pinned.
+# .github/scripts/ci-rerun.py in THIS repo, at the commit the caller pinned.
 on:
   workflow_call:
 
@@ -44,4 +44,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-        run: python3 .chief-src/.github/scripts/chief-ci-rerun.py | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 .chief-src/.github/scripts/ci-rerun.py | tee -a "$GITHUB_STEP_SUMMARY"
