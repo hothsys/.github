@@ -25,7 +25,6 @@ jobs:
   rerun:
     name: ci-rerun
     if: >-
-      vars.FACTORY_PAUSED != 'true' &&
       github.event.workflow_run.run_attempt == 1 &&
       (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
