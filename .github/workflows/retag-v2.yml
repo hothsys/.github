@@ -1,0 +1,38 @@
+name: Retag v2
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  retag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One run at a time, in order. A run that gets replaced in the queue is
+    # caught up by the next one, which resumes from the main-sha in the tag.
+    concurrency:
+      group: retag-v2
+      cancel-in-progress: false
+    steps:
+      # Cherry-picked commits are new objects. GitHub refuses a push of new commits
+      # that change workflow files unless the token has the workflows permission,
+      # which GITHUB_TOKEN never has. The app token is used when the app has it,
+      # otherwise the step is skipped and GITHUB_TOKEN is used.
+      - id: app
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: Cherry-pick the new merges onto v2
+        run: bash .github/scripts/retag-v2.sh "$GITHUB_SHA"
