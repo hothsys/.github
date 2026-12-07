@@ -2,7 +2,7 @@
 import importlib.util, pathlib, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_ci_rerun", root / ".github/scripts/chief-ci-rerun.py")
+spec = importlib.util.spec_from_file_location("ci_rerun", root / ".github/scripts/ci-rerun.py")
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 fails = 0
