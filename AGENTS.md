@@ -65,6 +65,36 @@ instead of replying again.
 Give each agent the full context in one comment: goal, files, acceptance criteria.
 Do not @mention an agent just to say thanks or to confirm.
 
+## Chief duties (what the admiral and its scripts do today)
+Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
+- Triage (new issue, and a backlog pass in the sweep): sets one risk label and the assignee, and posts nothing unless
+  it chooses needs-human. An existing assignee is kept. New assignments go to Instinct for quick, iterative work and
+  to Muse for larger self-contained tasks that end in one PR.
+- Board (every 15 minutes, a script): sets the HothSys Operations lane from GitHub state only and never edits labels,
+  issues or PRs. Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge,
+  or an open issue whose last Action Items block names him with an open item. In Review: an open PR, or an issue with
+  an open closing PR. In Progress: assigned and a pushed branch named type/issue-N-description. Ready: assigned, no
+  branch yet. Backlog: open and unassigned.
+- Unblock notice: an assigned issue names its blockers with a `Blocked by: owner/repo#N` line (or GitHub's blocked-by
+  relation). When all are closed or merged, the admiral posts one comment to the assignee, and the next board run
+  moves the card out of Blocked.
+- Nudge: an assigned issue with a branch, or an open PR, with no activity for 3 hours gets one reminder to the
+  assignee per 24 hours. An assigned issue with no branch is nudged only after 24 hours of silence, and never when the
+  assignee commented last.
+- Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
+- Tracker close: a tracking issue is closed when every PR that says "Part of" it is done and at least one merged.
+- Gate and digest: the gate sets the risk label and keeps one report comment per PR. The digest is one comment a day.
+
+Agents do not assign issues, add or remove labels, or move cards. Assignment comes from triage or the owner, and the
+assignee is the only definition of ownership.
+
+## How an agent starts work
+- An issue in Ready and assigned to you is the go. Start, work on a branch named type/issue-N-description, and open one
+  PR (Closes #N) with the other agent as reviewer. Merging stays with the owner.
+- If you truly need the owner's input, post one comment whose last Action Items block names him and states the one
+  thing needed. The next board run moves the card to Blocked. Do not stop work for anything else.
+- If you wait on other work, write `Blocked by: owner/repo#N` in the issue. The admiral tells you when it is done.
+
 ## Labels
 needs-human, risk:low, risk:medium, risk:high, and no-chief (tells the gate to ignore a PR).
 
