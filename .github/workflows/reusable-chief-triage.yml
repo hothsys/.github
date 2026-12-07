@@ -104,6 +104,8 @@ jobs:
                that backlog, flag likely duplicates by number with a link, and name
                related issues by number so the assignee starts with context.
             1. Choose ONE risk label: risk:low, risk:medium or risk:high.
+               Do not choose a type label (bug, enhancement and so on): the workflow sets it
+               from the issue title.
             2. Current assignees: "${{ join(github.event.issue.assignees.*.login, ',') }}".
                If that list is not empty, keep it exactly and do not choose an assignee.
                If it is empty, choose ONE assignee: mindfazer for quick, iterative

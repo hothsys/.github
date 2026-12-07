@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the risk label and assignee a triage reply asks for, then write the reply
+# Apply the risk label and assignee a triage reply asks for, plus one type label from the issue title, then write the reply
 # text without those lines (empty unless the reply chose needs-human, so nothing is posted). The model has a read-only token, so it asks for
 # changes with two last lines: "LABELS: a,b" and "ASSIGN: login". Each value is
 # checked against a fixed list here; anything else is dropped with a warning.
@@ -27,6 +27,25 @@ for l in "${want[@]}"; do
   esac
   gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$l" >/dev/null || echo "::warning::could not add $l"
 done
+# One type label from the issue title prefix, set here and not by the model. Fixed list; an issue that
+# already has a type label keeps it, and an epic or an unknown prefix gets none.
+title="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json title --jq .title 2>/dev/null | head -1 | tr 'A-Z' 'a-z')"
+title="${title#"${title%%[![:space:]]*}"}"
+case "$title" in
+  "[bug]"*|fix:*|fix\(*) type=bug ;;
+  "[enhancement]"*|feat:*|feat\(*) type=enhancement ;;
+  "[refactor]"*|refactor:*|refactor\(*) type=refactor ;;
+  docs:*|docs\(*) type=documentation ;;
+  "[chore]"*|chore:*|chore\(*|ci:*|ci\(*) type=chore ;;
+  *) type="" ;;
+esac
+if [ -n "$type" ]; then
+  have="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null || echo "")"
+  case ",$have," in
+    *,bug,*|*,enhancement,*|*,refactor,*|*,documentation,*|*,chore,*) ;;
+    *) gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$type" >/dev/null || echo "::warning::could not add $type" ;;
+  esac
+fi
 if [ -n "$assign" ]; then
   case "$assign" in
     mindfazer|VetchTheSpy)

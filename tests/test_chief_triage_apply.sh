@@ -8,7 +8,13 @@ mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
-if [ "$2" = view ]; then echo "${GH_ASSIGNEES:-0}"; fi
+if [ "$2" = view ]; then
+  case "$*" in
+    *"--json title"*) printf '%s\n' "${GH_TITLE:-}" ;;
+    *"--json labels"*) echo "${GH_LABELS:-}" ;;
+    *) echo "${GH_ASSIGNEES:-0}" ;;
+  esac
+fi
 STUB
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GH_LOG="$tmp/log"
@@ -73,3 +79,25 @@ check "last trailer wins and shell text never runs" "$(grep -c 'delete\|rm -rf' 
 bash "$root/.github/scripts/chief-triage-apply.sh" '7; x' "$tmp/raw" "$tmp/body" >/dev/null 2>&1; check "non-numeric number is refused" "$?" 2
 bash "$root/.github/scripts/chief-triage-apply.sh" 7 "$tmp/nope" "$tmp/body" >/dev/null 2>&1; check "missing file is refused" "$?" 2
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+
+# Type label from the title prefix: one label, fixed list, set by the script.
+typed() { GH_TITLE="$1" GH_LABELS="${2:-}" run $'Hi\nLABELS: risk:low\nASSIGN: mindfazer'; grep -c -- "--add-label $3" "$GH_LOG"; }
+check "[Bug]: gives bug" "$(typed '[Bug]: crash' '' bug)" 1
+check "fix: gives bug" "$(typed 'fix: crash' '' bug)" 1
+check "fix(scope): gives bug" "$(typed 'fix(api): crash' '' bug)" 1
+check "[Enhancement]: gives enhancement" "$(typed '[Enhancement]: more' '' enhancement)" 1
+check "feat: gives enhancement" "$(typed 'feat: more' '' enhancement)" 1
+check "[Refactor]: gives refactor" "$(typed '[Refactor]: tidy' '' refactor)" 1
+check "docs: gives documentation" "$(typed 'docs: readme' '' documentation)" 1
+check "[Chore]: gives chore" "$(typed '[Chore]: bump' '' chore)" 1
+check "chore: gives chore" "$(typed 'chore: bump' '' chore)" 1
+check "ci: gives chore" "$(typed 'ci: cache' '' chore)" 1
+check "case is ignored" "$(typed '[BUG]: crash' '' bug)" 1
+check "leading space is ignored" "$(typed '  [Bug]: crash' '' bug)" 1
+check "Epic: gets no type label" "$(typed 'Epic: docucloak' '' '\(bug\|enhancement\|refactor\|documentation\|chore\)')" 0
+check "no prefix gets no type label" "$(typed 'Add a thing' '' '\(bug\|enhancement\|refactor\|documentation\|chore\)')" 0
+check "an existing type label is kept: no second one" "$(typed '[Bug]: crash' 'enhancement,risk:low' '\(bug\|enhancement\)')" 0
+check "only a type label of the title is added" "$(typed '[Bug]: crash' '' enhancement)" 0
+check "hostile title: shell text does nothing" "$(GH_TITLE='[Bug]: x; gh issue delete 7 $(touch /tmp/pwned)' run $'Hi\nLABELS: risk:low\nASSIGN: mindfazer'; grep -c 'delete' "$GH_LOG")" 0
+check "hostile title: no file created" "$([ -e /tmp/pwned ] && echo yes || echo no)" no
+check "type label does not count as a risk label" "$(typed '[Bug]: crash' '' 'risk')" 1
