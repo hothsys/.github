@@ -29,7 +29,7 @@ HIGH_GLOBS = [".github/**", "**/auth/**", "**/migrations/**", "infra/**", "**/in
               "**/Dockerfile", "**/docker-compose*", "**/.env*", "**/*secret*"]
 LOW_GLOBS = ["docs/**", "**/docs/**", "**/*.md", "tests/**", "**/tests/**", "test/**", "**/test/**",
              "**/*_test.*", "**/test_*.*", "**/*.test.*", "**/*.spec.*",
-             "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.svg",
+             "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico",
              "**/.gitignore"]
 DOCS_GLOBS = ["docs/**", "**/docs/**", "**/*.md"]  # docs-only PRs may merge with no CI checks
 LOW_MAX_LINES, LOW_MAX_FILES, TOO_BIG = 100, 10, 1500
