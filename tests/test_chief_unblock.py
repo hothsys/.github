@@ -56,6 +56,7 @@ check("closed PR (not merged) says closed", u.evaluate(R, issue(body), [], [], a
       [("hothsys/docucloak#51", "closed")])
 check("closed issue blocker: due", u.evaluate(R, issue(body), [], [], api({"hothsys/docucloak#51": "closed"}), BOT)[1],
       [("hothsys/docucloak#51", "closed")])
+check("an API error body (404) is unknown, not closed", u.blocker_status("a/b#1", lambda p: {"message": "Not Found"}), "unknown")
 check("open blocker: not due", u.evaluate(R, issue(body), [], [], api({"hothsys/docucloak#51": "open"}), BOT), None)
 check("unreadable blocker: not due", u.evaluate(R, issue(body), [], [], api({}), BOT), None)
 two = "Blocked by: #51, #52"

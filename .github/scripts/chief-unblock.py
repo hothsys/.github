@@ -63,7 +63,7 @@ def blocker_status(ref, get):
     """('open'|'merged'|'closed'|'unknown') for owner/repo#N. get(path) returns parsed JSON or None."""
     repo, num = ref.split("#")
     issue = get("repos/%s/issues/%s" % (repo, num))
-    if not issue: return "unknown"
+    if not isinstance(issue, dict) or "state" not in issue: return "unknown"  # a 404 body has no state
     if issue.get("state") == "open": return "open"
     if "pull_request" in issue:
         pr = get("repos/%s/pulls/%s" % (repo, num))
