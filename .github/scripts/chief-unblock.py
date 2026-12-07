@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Admiral Worlock unblock notice: tells an issue's assignee when everything it was waiting on is done. NO AI.
+
+An open, assigned issue names its blockers in one of two explicit ways, nothing is guessed from prose:
+  - GitHub's "blocked by" relationship on the issue, or
+  - a line `Blocked by: owner/repo#N, #M` in the issue body or in an assignee's latest comment that has one.
+    A bare #N means the same repo. The newest such line wins.
+When every blocker is closed (an issue closed, a PR merged or closed), the admiral posts one comment that mentions the
+assignees. The notice carries a marker with the blocker list, so it is posted once per set of blockers, decided in code
+from our own earlier comments. Its Action Items name the assignee, not the Boss, so the next board run (chief-board.py,
+which reads the last comment) moves the card out of Blocked.
+
+Environment: GH_TOKEN, REPO, optional BOT_LOGIN, MAX_NOTICES (5). Flag: --dry-run
+"""
+import json, os, re, subprocess, sys
+
+MARK = "<!-- admiral-worlock-unblock blockers=%s -->"
+LINE = re.compile(r"^[ \t>*-]*blocked by\s*:\s*(.+)$", re.I | re.M)
+REF = re.compile(r"(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)")
+
+def parse_refs(text, repo):
+    """Blockers named by the newest `Blocked by:` line in text, as sorted 'owner/repo#N' strings. [] when none or malformed."""
+    lines = LINE.findall(text or "")
+    if not lines:
+        return []
+    refs = {"%s#%s" % (m.group(1) or repo, m.group(2)) for m in REF.finditer(lines[-1])}
+    return sorted(refs)
+
+def declared_refs(issue, comments, repo):
+    """The newest `Blocked by:` line among the issue body and the assignees' comments."""
+    assignees = {a["login"] for a in issue.get("assignees", [])}
+    found = parse_refs(issue.get("body"), repo)
+    for c in comments:
+        if (c.get("user") or {}).get("login") in assignees:
+            refs = parse_refs(c.get("body"), repo)
+            if refs:
+                found = refs
+    return found
+
+def blocker_key(refs):
+    return ",".join(sorted(set(refs)))
+
+def already_noticed(comments, key, bot):
+    needle = MARK % key
+    return any((c.get("user") or {}).get("login") == bot and needle in (c.get("body") or "") for c in comments)
+
+def wants_notice(issue):
+    """Open issue, not a PR, has an assignee, not a digest."""
+    if "pull_request" in issue or issue.get("state") != "open": return False
+    if not issue.get("assignees"): return False
+    return "digest" not in {l["name"] for l in issue.get("labels", [])}
+
+def notice_text(repo, number, assignees, done):
+    """done: list of (ref, 'merged'|'closed')."""
+    who = ", ".join("@" + a for a in assignees)
+    names = " and ".join(r for r, _ in done)
+    what = done[0][1] if len(done) == 1 else "are done"
+    return "\n".join([MARK % blocker_key([r for r, _ in done]),
+                      "%s %s, %s#%d is unblocked, %s." % (names, what, repo, number, who), "",
+                      "## Action Items", "- [ ] %s: continue %s#%d." % (who, repo, number)])
+
+def blocker_status(ref, get):
+    """('open'|'merged'|'closed'|'unknown') for owner/repo#N. get(path) returns parsed JSON or None."""
+    repo, num = ref.split("#")
+    issue = get("repos/%s/issues/%s" % (repo, num))
+    if not isinstance(issue, dict) or "state" not in issue: return "unknown"  # a 404 body has no state
+    if issue.get("state") == "open": return "open"
+    if "pull_request" in issue:
+        pr = get("repos/%s/pulls/%s" % (repo, num))
+        return "merged" if pr and pr.get("merged") else "closed"
+    return "closed"
+
+def evaluate(repo, issue, comments, relation_refs, get, bot):
+    """Return (key, done) when a notice is due, else None."""
+    refs = sorted(set(declared_refs(issue, comments, repo)) | set(relation_refs))
+    if not refs: return None
+    done = []
+    for r in refs:
+        s = blocker_status(r, get)
+        if s in ("open", "unknown"): return None
+        done.append((r, s))
+    key = blocker_key(refs)
+    if already_noticed(comments, key, bot): return None
+    return key, done
+
+# ---------- GitHub I/O ----------
+def gh(args, check=True):
+    r = subprocess.run(["gh"] + args, capture_output=True, text=True)
+    if check and r.returncode != 0: raise RuntimeError("gh %s failed: %s" % (" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+    return r.stdout
+
+def get_json(path):
+    r = gh(["api", path], check=False)
+    try: return json.loads(r)
+    except ValueError: return None
+
+def api_list(path):
+    out, dec, i = [], json.JSONDecoder(), 0
+    text = gh(["api", path, "--paginate"]).strip()
+    while i < len(text):
+        obj, j = dec.raw_decode(text, i); i = j
+        while i < len(text) and text[i].isspace(): i += 1
+        out += obj if isinstance(obj, list) else [obj]
+    return out
+
+def relation_refs(repo, number):
+    """Blockers from GitHub's "blocked by" relationship; [] when the endpoint says nothing or fails."""
+    data = get_json("repos/%s/issues/%d/dependencies/blocked_by" % (repo, number))
+    if not isinstance(data, list): return []
+    return ["%s#%d" % (d["repository"]["full_name"] if d.get("repository") else repo, d["number"]) for d in data]
+
+def main():
+    dry = "--dry-run" in sys.argv
+    repo = os.environ["REPO"]
+    bot = os.environ.get("BOT_LOGIN", "admiral-worlock[bot]")
+    cap = int(os.environ.get("MAX_NOTICES", "5"))
+    sent = 0
+    for issue in api_list("repos/%s/issues?state=open&per_page=100" % repo):
+        if sent >= cap: break
+        n = issue["number"]
+        try:
+            if not wants_notice(issue): continue
+            comments = api_list("repos/%s/issues/%d/comments?per_page=100" % (repo, n))
+            due = evaluate(repo, issue, comments, relation_refs(repo, n), get_json, bot)
+            if not due: continue
+            key, done = due
+            body = notice_text(repo, n, [a["login"] for a in issue["assignees"]], done)
+            print("#%d: unblock notice (%s)" % (n, key))
+            if not dry:
+                gh(["api", "-X", "POST", "repos/%s/issues/%d/comments" % (repo, n), "-f", "body=" + body])
+            sent += 1
+        except Exception as e:
+            print("#%d: error: %s" % (n, e))
+    print("done, %d notice(s)%s" % (sent, " (dry run)" if dry else ""))
+
+if __name__ == "__main__":
+    main()
