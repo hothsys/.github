@@ -1,0 +1,47 @@
+name: ci-rerun (reusable)
+# Re-runs a CI run once when a runner infrastructure error cancelled or failed it
+# (for example "The job was not acquired by Runner of type hosted even after multiple attempts").
+# Each repo calls it from a thin .github/workflows/ci-rerun.yml caller:
+#
+#   name: ci-rerun
+#   on:
+#     workflow_run:
+#       workflows: ["Tests", "Lint"]   # the repo's own CI workflows
+#       types: [completed]
+#   permissions:
+#     actions: write
+#     contents: read
+#     pull-requests: read
+#   jobs:
+#     rerun:
+#       uses: hothsys/.github/.github/workflows/reusable-ci-rerun.yml@v2
+#
+# It uses the workflow's own GITHUB_TOKEN, so no PAT scope is needed. The script is
+# .github/scripts/chief-ci-rerun.py in THIS repo, at the commit the caller pinned.
+on:
+  workflow_call:
+
+jobs:
+  rerun:
+    name: ci-rerun
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+      - name: Re-run once if the cause is runner infrastructure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 .chief-src/.github/scripts/chief-ci-rerun.py | tee -a "$GITHUB_STEP_SUMMARY"
