@@ -32,4 +32,8 @@ check("later block saying None clears it", b.lane_for_issue(issue(assignees=1, b
 check("later block with the Boss item checked clears it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["x\n\nAction Items\n- [x] Boss (@hgosalia): decide"]), set()), "Ready")
 check("Boss item in a comment, then an empty block, still Blocked", b.lane_for_issue(issue(assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction items\n"]), set()), "Blocked")
 check("newest non-empty block names someone else: Ready", b.lane_for_issue(issue(assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction Items\n- mindfazer: build"]), set()), "Ready")
+check("needs-human issue is Blocked even when unassigned", b.lane_for_issue(issue(labels=["needs-human"]), set()), "Blocked")
+check("needs-human issue with a branch is still Blocked", b.lane_for_issue(issue(assignees=1, labels=["needs-human"]), {7}), "Blocked")
+check("needs-human on a closed issue is Done", b.lane_for_issue(issue(state="CLOSED", labels=["needs-human"]), set()), "Done")
+check("needs-human on the digest issue is ignored", b.lane_for_issue(issue(labels=["needs-human", "digest"]), set()), "Backlog")
 sys.exit(1 if fails else 0)

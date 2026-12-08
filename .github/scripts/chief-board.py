@@ -3,7 +3,7 @@
 
 Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
-  Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue whose latest
+  Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue labelled needs-human, or an open issue whose latest
               non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped). Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
@@ -62,7 +62,8 @@ def lane_for_issue(issue, branches):
     if issue["state"] != "OPEN":
         return "Done"
     bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
-    if "digest" not in {l["name"] for l in issue["labels"]["nodes"]} and boss_has_action_item(bodies):
+    names = {l["name"] for l in issue["labels"]["nodes"]}
+    if "digest" not in names and ("needs-human" in names or boss_has_action_item(bodies)):
         return "Blocked"
     if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
         return "In Review"

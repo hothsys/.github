@@ -71,7 +71,7 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   it chooses needs-human. An existing assignee is kept. New assignments go to @mindfazer for quick, iterative work and
   to @VetchTheSpy for larger self-contained tasks that end in one PR.
 - Board (every 15 minutes, a script): sets the HothSys Operations lane from GitHub state only and never edits labels,
-  issues or PRs. Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge,
+  issues or PRs. Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge, an open issue labelled needs-human,
   or an open issue whose latest non-empty Action Items block names him with an open item (a later empty block or one of the admiral's own nudges does not clear it). In Review: an open PR, or an issue with
   an open closing PR. In Progress: assigned and a pushed branch named type/issue-N-description. Ready: assigned, no
   branch yet. Backlog: open and unassigned.
