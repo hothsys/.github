@@ -72,15 +72,15 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   to @VetchTheSpy for larger self-contained tasks that end in one PR.
 - Board (every 15 minutes, a script): sets the HothSys Operations lane from GitHub state only and never edits labels,
   issues or PRs. Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge,
-  or an open issue whose last Action Items block names him with an open item. In Review: an open PR, or an issue with
+  or an open issue whose latest non-empty Action Items block names him with an open item (a later empty block or one of the admiral's own nudges does not clear it). In Review: an open PR, or an issue with
   an open closing PR. In Progress: assigned and a pushed branch named type/issue-N-description. Ready: assigned, no
   branch yet. Backlog: open and unassigned.
 - Unblock notice: an assigned issue names its blockers with a `Blocked by: owner/repo#N` line (or GitHub's blocked-by
   relation). When all are closed or merged, the admiral posts one comment to the assignee, and the next board run
   moves the card out of Blocked.
 - Nudge: an assigned issue with a branch, or an open PR, with no activity for 3 hours gets one reminder to the
-  assignee per 24 hours. An assigned issue with no branch is nudged only after 24 hours of silence, and never when the
-  assignee commented last.
+  assignee per 24 hours. An assigned issue with no branch is nudged after 24 hours with no activity (the assignee's own comments count as
+  activity, so a status reply buys one 24 hour cooldown), unless the issue is waiting on the owner.
 - Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
 - Tracker close: a tracking issue is closed when every PR that says "Part of" it is done and at least one merged.
 - Gate and digest: the gate sets the risk label and keeps one report comment per PR. The digest is one comment a day.
