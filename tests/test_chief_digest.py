@@ -96,4 +96,12 @@ d.api = fake_api({"repos/o/r/actions/runs": [evil], "repos/o/r": [{"default_bran
 html_text = d.section("o/r", ([], [], [], [], [], [], [], {}, [], d.failing_checks("o/r"), []), "", "hgosalia")
 check("hostile: tag in a workflow name is escaped", "<img" not in html_text, True)
 check("hostile: quote in a run url cannot open an attribute", 'onclick="1"' not in html_text, True)
+# --- Boss item survives later empty blocks (same rule as chief-board.py) ---
+BOSS = "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"
+check("boss: item stays open after an empty Action Items heading", d.last_action_item_is_boss([BOSS, "agreed\n\nAction items\n"], "hgosalia"), True)
+check("boss: item stays open after a comment with no block", d.last_action_item_is_boss([BOSS, "thanks"], "hgosalia"), True)
+check("boss: item stays open after an admiral nudge", d.last_action_item_is_boss([BOSS, "<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update."], "hgosalia"), True)
+check("boss: a later block saying None clears it", d.last_action_item_is_boss([BOSS, "done\n\nAction Items\n- None."], "hgosalia"), False)
+check("boss: a later checked item clears it", d.last_action_item_is_boss([BOSS, "x\n\nAction Items\n- [x] Boss (@hgosalia): decide"], "hgosalia"), False)
+check("boss: no block anywhere", d.last_action_item_is_boss(["x", "y"], "hgosalia"), False)
 sys.exit(1 if fails else 0)
