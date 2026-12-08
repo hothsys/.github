@@ -45,7 +45,7 @@ jobs:
             ping*) reply="pong ($(date -u +%H:%M) UTC)." ;;
             *) reply="Unblocked." ;;
           esac
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body XX
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n## Action Items\nNone' "$reply")"
 
   recheck:
     if: >-
