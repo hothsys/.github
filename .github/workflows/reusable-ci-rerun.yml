@@ -1,0 +1,31 @@
+name: ci-rerun (reusable)
+# Re-runs the failed jobs of a CI run once when the run was cancelled, which is how a
+# runner capacity problem ends ("The job was not acquired by Runner of type hosted").
+# Each repo calls it from a thin .github/workflows/ci-rerun.yml caller:
+#
+#   name: ci-rerun
+#   on:
+#     workflow_run:
+#       workflows: ["Tests", "Lint"]   # the repo's own CI workflows
+#       types: [completed]
+#   permissions:
+#     actions: write
+#   jobs:
+#     rerun:
+#       uses: hothsys/.github/.github/workflows/reusable-ci-rerun.yml@v2
+on:
+  workflow_call:
+
+jobs:
+  rerun:
+    name: ci-rerun
+    if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh run rerun "$RUN_ID" --failed --repo "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
