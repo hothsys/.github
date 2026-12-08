@@ -199,7 +199,8 @@ def compute(repo, boss, idle_h):
         label = f"#{n} {title(i['title'])}"
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
         open_issues.append(dict(i, _comments=comments))
-        boss_turn = last_action_item_is_boss([i.get("body")] + [c.get("body") for c in comments], boss)
+        needs_human = any(l.get("name") == "needs-human" for l in i.get("labels", []))  # the board shows these Blocked
+        boss_turn = needs_human or last_action_item_is_boss([i.get("body")] + [c.get("body") for c in comments], boss)
         if not i.get("assignees") and not boss_turn:  # a Boss decision is already under Waiting on you
             no_owner.append(label + f" (open {int((NOW - ts(i['created_at'])).total_seconds() // 86400)}d)")
         if boss_turn:

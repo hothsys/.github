@@ -74,12 +74,14 @@ issue = lambda n, t, assignees, age_h, comments=0: {"number": n, "title": t, "bo
     "created_at": iso(age_h), "updated_at": iso(1), "pull_request": None}
 issues_api = [issue(73, "Security audit: known vulnerabilities", [], 5), issue(74, "Owned work", [{"login": "mindfazer"}], 5),
               issue(75, "2026-12-05 Factory Digest", [], 30),
-              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose")]
+              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose"),
+              dict(issue(77, "Needs a human", [], 5), labels=[{"name": "needs-human"}])]
 d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": issues_api,
                   "repos/o/r/actions/runs": [runs], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(5)}]}],
                   "repos/o/r": [{"default_branch": "main"}]})
 data = d.compute("o/r", "hgosalia", 24)
 check("no owner: skips a Boss decision (already under Waiting on you) and the digest issue", data[8], ["#73 Security audit: known vulnerabilities (open 0d)"])
+check("needs-human issue is under Waiting on you, not No owner", [w for w in data[1] if w.startswith("#77")], ["#77 Needs a human (his decision)"])
 text = d.section("o/r", data, "", "hgosalia")
 check("section: No owner heading", "No owner:" in text, True)
 check("section: failing item has a run link", 'href="https://x/run/1"' in text, True)
