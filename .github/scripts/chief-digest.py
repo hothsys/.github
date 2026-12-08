@@ -42,16 +42,30 @@ def api(path, method="GET", body=None, paginate=True):
 def title(s):
     return " ".join(s.split())[:90]
 
-def last_action_item_is_boss(body, boss):
-    """True when the last Action Items block names the Boss (or his login) as the owner of an open item."""
+NUDGE_MARK = "admiral-worlock-nudge"
+
+def action_block(body):
+    """Text of the last Action Items block in body, or None when there is no heading. An empty heading gives ''."""
     if not body:
-        return False
+        return None
     idx = body.lower().rfind("action item")
     if idx < 0:
-        return False
-    tail = body[idx:]
-    return any(("the boss" in ln.lower() or "@" + boss.lower() in ln.lower()) and "[x]" not in ln.lower()
-               for ln in tail.splitlines()[1:])
+        return None
+    return "\n".join(body[idx:].splitlines()[1:]).strip()
+
+def last_action_item_is_boss(bodies, boss):
+    """True when the latest non-empty Action Items block names the Boss (or his login) as the owner of an open item.
+    bodies run oldest to newest. Empty blocks, comments with no block and admiral nudges are skipped, so they do not
+    clear an open Boss item. Same rule as chief-board.py."""
+    for body in reversed(bodies):
+        if not body or NUDGE_MARK in body:
+            continue
+        block = action_block(body)
+        if not block:
+            continue
+        return any(("the boss" in ln.lower() or "@" + boss.lower() in ln.lower()) and "[x]" not in ln.lower()
+                   for ln in block.splitlines())
+    return False
 
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
 CLOSES_RE = re.compile(r"(?i)\b(?:closes?|fixes?|resolves?)\s+#(\d+)")
@@ -185,8 +199,8 @@ def compute(repo, boss, idle_h):
         label = f"#{n} {title(i['title'])}"
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
         open_issues.append(dict(i, _comments=comments))
-        last_body = comments[-1]["body"] if comments else i.get("body")
-        boss_turn = last_action_item_is_boss(last_body, boss)
+        needs_human = any(l.get("name") == "needs-human" for l in i.get("labels", []))  # the board shows these Blocked
+        boss_turn = needs_human or last_action_item_is_boss([i.get("body")] + [c.get("body") for c in comments], boss)
         if not i.get("assignees") and not boss_turn:  # a Boss decision is already under Waiting on you
             no_owner.append(label + f" (open {int((NOW - ts(i['created_at'])).total_seconds() // 86400)}d)")
         if boss_turn:
@@ -243,7 +257,7 @@ def section(repo, data, prose, boss):
         add("In progress", active)
     n = len(sections) + 1
     sections.append(f"{n}. Dependabot: merged {', '.join(md_link('#%d' % p['number']) for p in dep_merged) or 'none'}; waiting {', '.join(md_link(w) for w in dep_wait) or 'none'}")
-    lines = [f"@{boss} <!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", ""] + sections
+    lines = [f"<!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", ""] + sections
     if prose:
         lines += ["", md_link(prose)]
     return "\n".join(lines)

@@ -74,14 +74,19 @@ issue = lambda n, t, assignees, age_h, comments=0: {"number": n, "title": t, "bo
     "created_at": iso(age_h), "updated_at": iso(1), "pull_request": None}
 issues_api = [issue(73, "Security audit: known vulnerabilities", [], 5), issue(74, "Owned work", [{"login": "mindfazer"}], 5),
               issue(75, "2026-12-05 Factory Digest", [], 30),
-              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose")]
+              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose"),
+              dict(issue(77, "Needs a human", [], 5), labels=[{"name": "needs-human"}])]
 d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": issues_api,
                   "repos/o/r/actions/runs": [runs], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(5)}]}],
                   "repos/o/r": [{"default_branch": "main"}]})
 data = d.compute("o/r", "hgosalia", 24)
 check("no owner: skips a Boss decision (already under Waiting on you) and the digest issue", data[8], ["#73 Security audit: known vulnerabilities (open 0d)"])
+check("needs-human issue is under Waiting on you, not No owner", [w for w in data[1] if w.startswith("#77")], ["#77 Needs a human (his decision)"])
 text = d.section("o/r", data, "", "hgosalia")
 check("section: No owner heading", "No owner:" in text, True)
+check("section: no @mention of the Boss (the digest issue is assigned to him)", "@hgosalia" not in text, True)
+check("section: keeps its marker so the comment is updated in place", text.startswith("<!-- factory-digest:r -->"), True)
+check("section: Waiting on you stays visible", "Waiting on you" in text and "Needs a human" in text, True)
 check("section: failing item has a run link", 'href="https://x/run/1"' in text, True)
 check("section: sweep silent heading shows when stale", "Sweeps silent: 5h" not in text and "last sweep run was 5h ago" in text, True)
 d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": [issue(74, "Owned", [{"login": "x"}], 5)],
@@ -96,4 +101,12 @@ d.api = fake_api({"repos/o/r/actions/runs": [evil], "repos/o/r": [{"default_bran
 html_text = d.section("o/r", ([], [], [], [], [], [], [], {}, [], d.failing_checks("o/r"), []), "", "hgosalia")
 check("hostile: tag in a workflow name is escaped", "<img" not in html_text, True)
 check("hostile: quote in a run url cannot open an attribute", 'onclick="1"' not in html_text, True)
+# --- Boss item survives later empty blocks (same rule as chief-board.py) ---
+BOSS = "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"
+check("boss: item stays open after an empty Action Items heading", d.last_action_item_is_boss([BOSS, "agreed\n\nAction items\n"], "hgosalia"), True)
+check("boss: item stays open after a comment with no block", d.last_action_item_is_boss([BOSS, "thanks"], "hgosalia"), True)
+check("boss: item stays open after an admiral nudge", d.last_action_item_is_boss([BOSS, "<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update."], "hgosalia"), True)
+check("boss: a later block saying None clears it", d.last_action_item_is_boss([BOSS, "done\n\nAction Items\n- None."], "hgosalia"), False)
+check("boss: a later checked item clears it", d.last_action_item_is_boss([BOSS, "x\n\nAction Items\n- [x] Boss (@hgosalia): decide"], "hgosalia"), False)
+check("boss: no block anywhere", d.last_action_item_is_boss(["x", "y"], "hgosalia"), False)
 sys.exit(1 if fails else 0)

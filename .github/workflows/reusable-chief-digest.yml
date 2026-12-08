@@ -39,6 +39,7 @@ jobs:
         if: steps.quiet.outputs.active == 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
+          BOSS_LOGIN: hgosalia
         run: |
           # One issue per day, org-wide: "YYYY-MM-DD Factory Digest" on the ET date.
           TODAY=$(TZ=America/New_York date +%F)
@@ -64,8 +65,8 @@ jobs:
             # The digest label (created in the repo, not by this workflow) is what the chief's other
             # workflows skip; the title match is the fallback. If the label were ever missing, still
             # create the issue so the digest is not lost.
-            url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --label digest) ||
-              url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY")
+            url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --label digest --assignee "$BOSS_LOGIN") ||
+              url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --assignee "$BOSS_LOGIN")
             num=${url##*/}
             # Race recheck: if a same-title issue with a lower number now exists,
             # close ours as the duplicate and use the lower. Both racers converge.
