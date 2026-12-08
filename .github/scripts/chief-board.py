@@ -4,7 +4,8 @@
 Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
   Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue labelled needs-human, or an open issue whose latest
-              non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped). Optional: used only when the board has a Blocked status.
+              non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped), or an assigned open issue that says
+              "blocked by #N" or "depends on #N" while #N (same repo) is still an open issue or PR. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
   Ready       open issue with an assignee
@@ -58,12 +59,28 @@ def boss_has_action_item(bodies):
                    for ln in block.splitlines())
     return False
 
-def lane_for_issue(issue, branches):
+BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
+
+def open_blockers(issue, open_nums):
+    """Numbers named by 'blocked by #N' or 'depends on #N' (same repo) that are still open as an issue or PR."""
+    found = set()
+    for body in [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]:
+        if not body or NUDGE_MARK in body:
+            continue
+        for m in BLOCKED_BY_RE.finditer(body):
+            n = int(m.group(1) or m.group(2))
+            if n != issue["number"] and n in open_nums:
+                found.add(n)
+    return found
+
+def lane_for_issue(issue, branches, open_nums=frozenset()):
     if issue["state"] != "OPEN":
         return "Done"
     bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
     names = {l["name"] for l in issue["labels"]["nodes"]}
     if "digest" not in names and ("needs-human" in names or boss_has_action_item(bodies)):
+        return "Blocked"
+    if issue["assignees"]["totalCount"] > 0 and open_blockers(issue, open_nums):
         return "Blocked"
     if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
         return "In Review"
@@ -132,8 +149,9 @@ def main():
             continue
         d = gql(REPO, org=org, name=r["name"])["repository"]
         branches = {int(m.group(1)) for b in d["refs"]["nodes"] if (m := BRANCH.match(b["name"]))}
+        open_nums = {i["number"] for i in d["issues"]["nodes"]} | {pr["number"] for pr in d["pullRequests"]["nodes"]}
         for i in d["issues"]["nodes"]:
-            want[i["id"]] = (f'{r["name"]}#{i["number"]}', lane_for_issue(i, branches))
+            want[i["id"]] = (f'{r["name"]}#{i["number"]}', lane_for_issue(i, branches, open_nums))
         for pr in d["pullRequests"]["nodes"]:
             want[pr["id"]] = (f'{r["name"]}#{pr["number"]} (PR)', lane_for_pr(pr))
     # cards whose item has closed or merged since: Done
