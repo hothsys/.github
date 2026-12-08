@@ -36,6 +36,13 @@ check("needs-human issue is Blocked even when unassigned", b.lane_for_issue(issu
 check("needs-human issue with a branch is still Blocked", b.lane_for_issue(issue(assignees=1, labels=["needs-human"]), {7}), "Blocked")
 check("needs-human on a closed issue is Done", b.lane_for_issue(issue(state="CLOSED", labels=["needs-human"]), set()), "Done")
 check("needs-human on the digest issue is ignored", b.lane_for_issue(issue(labels=["needs-human", "digest"]), set()), "Backlog")
+PRIO = "Why\n\n## Action Items\n- The Boss (@hgosalia): priority call."
+check("bare priority call does not block", b.lane_for_issue(issue(assignees=1, body=PRIO), set()), "Ready")
+check("set priority line does not block", b.lane_for_issue(issue(assignees=1, body="x\n\n## Action Items\n- [ ] @hgosalia: set priority"), set()), "Ready")
+check("Boss (@hgosalia): priority call does not block", b.lane_for_issue(issue(assignees=1, body="x\n\n## Action Items\n- Boss (@hgosalia): priority call"), set()), "Ready")
+check("priority plus a real question still blocks", b.lane_for_issue(issue(assignees=1, body="x\n\n## Action Items\n- Boss (@hgosalia): priority call, and OK with the endpoint?"), set()), "Blocked")
+check("priority line plus a real decision line still blocks", b.lane_for_issue(issue(assignees=1, body=PRIO + "\n- The Boss (@hgosalia): pick A or B"), set()), "Blocked")
+check("later priority-only block clears an earlier real item", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=[PRIO]), set()), "Ready")
 check("assigned, blocked by an open PR: Blocked", b.lane_for_issue(issue(assignees=1, comments=["Blocked by #90 until it merges."]), set(), {90}), "Blocked")
 check("blocked by an open issue in the body: Blocked", b.lane_for_issue(issue(assignees=1, body="Depends on #12"), {7}, {12}), "Blocked")
 check("blocker no longer open: Ready", b.lane_for_issue(issue(assignees=1, comments=["blocked by #90"]), set(), set()), "Ready")
