@@ -88,14 +88,18 @@ check "fix(scope): gives bug" "$(typed 'fix(api): crash' '' bug)" 1
 check "[Enhancement]: gives enhancement" "$(typed '[Enhancement]: more' '' enhancement)" 1
 check "feat: gives enhancement" "$(typed 'feat: more' '' enhancement)" 1
 check "[Refactor]: gives refactor" "$(typed '[Refactor]: tidy' '' refactor)" 1
+check "[Perf]: gives performance" "$(typed '[Perf]: faster grid' '' performance)" 1
+check "perf: gives performance" "$(typed 'perf: faster grid' '' performance)" 1
+check "perf(scope): gives performance" "$(typed 'perf(ui): faster grid' '' performance)" 1
+check "an existing performance label is kept: no second one" "$(typed '[Perf]: faster' 'performance' '\(bug\|performance\)')" 0
 check "docs: gives documentation" "$(typed 'docs: readme' '' documentation)" 1
 check "[Chore]: gives chore" "$(typed '[Chore]: bump' '' chore)" 1
 check "chore: gives chore" "$(typed 'chore: bump' '' chore)" 1
 check "ci: gives chore" "$(typed 'ci: cache' '' chore)" 1
 check "case is ignored" "$(typed '[BUG]: crash' '' bug)" 1
 check "leading space is ignored" "$(typed '  [Bug]: crash' '' bug)" 1
-check "Epic: gets no type label" "$(typed 'Epic: docucloak' '' '\(bug\|enhancement\|refactor\|documentation\|chore\)')" 0
-check "no prefix gets no type label" "$(typed 'Add a thing' '' '\(bug\|enhancement\|refactor\|documentation\|chore\)')" 0
+check "Epic: gets no type label" "$(typed 'Epic: docucloak' '' '\(bug\|enhancement\|refactor\|performance\|documentation\|chore\)')" 0
+check "no prefix gets no type label" "$(typed 'Add a thing' '' '\(bug\|enhancement\|refactor\|performance\|documentation\|chore\)')" 0
 check "an existing type label is kept: no second one" "$(typed '[Bug]: crash' 'enhancement,risk:low' '\(bug\|enhancement\)')" 0
 check "only a type label of the title is added" "$(typed '[Bug]: crash' '' enhancement)" 0
 check "hostile title: shell text does nothing" "$(GH_TITLE='[Bug]: x; gh issue delete 7 $(touch /tmp/pwned)' run $'Hi\nLABELS: risk:low\nASSIGN: mindfazer'; grep -c 'delete' "$GH_LOG")" 0

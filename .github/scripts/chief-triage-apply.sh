@@ -35,6 +35,7 @@ case "$title" in
   "[bug]"*|fix:*|fix\(*) type=bug ;;
   "[enhancement]"*|feat:*|feat\(*) type=enhancement ;;
   "[refactor]"*|refactor:*|refactor\(*) type=refactor ;;
+  "[perf]"*|perf:*|perf\(*) type=performance ;;
   docs:*|docs\(*) type=documentation ;;
   "[chore]"*|chore:*|chore\(*|ci:*|ci\(*) type=chore ;;
   *) type="" ;;
@@ -42,7 +43,7 @@ esac
 if [ -n "$type" ]; then
   have="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null || echo "")"
   case ",$have," in
-    *,bug,*|*,enhancement,*|*,refactor,*|*,documentation,*|*,chore,*) ;;
+    *,bug,*|*,enhancement,*|*,refactor,*|*,performance,*|*,documentation,*|*,chore,*) ;;
     *) gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$type" >/dev/null || echo "::warning::could not add $type" ;;
   esac
 fi
