@@ -257,7 +257,7 @@ def section(repo, data, prose, boss):
         add("In progress", active)
     n = len(sections) + 1
     sections.append(f"{n}. Dependabot: merged {', '.join(md_link('#%d' % p['number']) for p in dep_merged) or 'none'}; waiting {', '.join(md_link(w) for w in dep_wait) or 'none'}")
-    lines = [f"@{boss} <!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", ""] + sections
+    lines = [f"<!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", ""] + sections
     if prose:
         lines += ["", md_link(prose)]
     return "\n".join(lines)
