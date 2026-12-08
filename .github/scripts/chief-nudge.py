@@ -13,7 +13,7 @@ A nudge is a plain reminder. It is NOT an order, and it never pre-approves anyth
 At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps of our own earlier nudges.
 
 Environment: GH_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
-MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (24), NO_BRANCH_MAX (2). Flag: --dry-run
+MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (24), NO_BRANCH_MAX (5). Flag: --dry-run
 """
 import datetime as dt, json, os, re, subprocess, sys
 
@@ -102,7 +102,7 @@ def main():
     cfg = {"bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"), "instinct": os.environ.get("INSTINCT_LOGIN", ""), "muse": os.environ.get("MUSE_LOGIN", ""),
            "idle": float(os.environ.get("IDLE_HOURS", "3")), "muse_extra": float(os.environ.get("MUSE_EXTRA_HOURS", "2")),
            "cooldown": float(os.environ.get("COOLDOWN_HOURS", "24")), "max": int(os.environ.get("MAX_NUDGES", "5")),
-           "no_branch_idle": float(os.environ.get("NO_BRANCH_IDLE_HOURS", "24")), "no_branch_max": int(os.environ.get("NO_BRANCH_MAX", "2"))}
+           "no_branch_idle": float(os.environ.get("NO_BRANCH_IDLE_HOURS", "24")), "no_branch_max": int(os.environ.get("NO_BRANCH_MAX", "5"))}
     if not cfg["instinct"] or not cfg["muse"]:
         print("INSTINCT_LOGIN and MUSE_LOGIN must both be set. Nothing to do."); return
     now = dt.datetime.now(dt.timezone.utc)
