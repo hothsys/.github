@@ -10,8 +10,8 @@ def check(name, a, e):
     global fails
     if a == e: print("ok  ", name)
     else: print("FAIL", name, a, e); fails += 1
-def issue(n=7, state="OPEN", assignees=0, labels=(), prs=(), body="x"):
-    return {"number": n, "state": state, "body": body, "comments": {"nodes": []},
+def issue(n=7, state="OPEN", assignees=0, labels=(), prs=(), body="x", comments=()):
+    return {"number": n, "state": state, "body": body, "comments": {"nodes": [{"body": c} for c in comments]},
             "labels": {"nodes": [{"name": l} for l in labels]}, "assignees": {"totalCount": assignees},
             "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]}}
 
@@ -24,4 +24,16 @@ check("open linked PR is In Review", b.lane_for_issue(issue(assignees=1, prs=["O
 check("old status:ready label alone no longer moves a card", b.lane_for_issue(issue(labels=["status:ready"]), set()), "Backlog")
 check("old status:in-progress label alone no longer moves a card", b.lane_for_issue(issue(labels=["status:in-progress"]), set()), "Backlog")
 check("Boss action item is Blocked", b.lane_for_issue(issue(assignees=1, body="Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"), set()), "Blocked")
+BOSS = "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"
+check("empty Action Items heading later does not clear the Boss item", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["agreed, nothing new\n\nAction items\n"]), set()), "Blocked")
+check("comment with no Action Items at all does not clear it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["thanks"]), set()), "Blocked")
+check("our own nudge does not clear it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update."]), set()), "Blocked")
+check("later block saying None clears it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["done\n\n**Action Items**\n- None.\n"]), set()), "Ready")
+check("later block with the Boss item checked clears it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["x\n\nAction Items\n- [x] Boss (@hgosalia): decide"]), set()), "Ready")
+check("Boss item in a comment, then an empty block, still Blocked", b.lane_for_issue(issue(assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction items\n"]), set()), "Blocked")
+check("newest non-empty block names someone else: Ready", b.lane_for_issue(issue(assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction Items\n- mindfazer: build"]), set()), "Ready")
+check("needs-human issue is Blocked even when unassigned", b.lane_for_issue(issue(labels=["needs-human"]), set()), "Blocked")
+check("needs-human issue with a branch is still Blocked", b.lane_for_issue(issue(assignees=1, labels=["needs-human"]), {7}), "Blocked")
+check("needs-human on a closed issue is Done", b.lane_for_issue(issue(state="CLOSED", labels=["needs-human"]), set()), "Done")
+check("needs-human on the digest issue is ignored", b.lane_for_issue(issue(labels=["needs-human", "digest"]), set()), "Backlog")
 sys.exit(1 if fails else 0)

@@ -3,8 +3,8 @@
 
 Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
-  Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue whose last
-              Action Items block names him with an open item. Optional: used only when the board has a Blocked status.
+  Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue labelled needs-human, or an open issue whose latest
+              non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped). Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
   Ready       open issue with an assignee
@@ -32,21 +32,38 @@ def gql(query, **v):
 
 BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
 
-def boss_has_action_item(body):
-    """True when the last Action Items block names the Boss as the owner of an open item (same rule as the digest)."""
+NUDGE_MARK = "admiral-worlock-nudge"
+
+def action_block(body):
+    """Text of the last Action Items block in body, or None when there is no heading. A heading with nothing under it gives ''."""
     if not body:
-        return False
+        return None
     idx = body.lower().rfind("action item")
     if idx < 0:
-        return False
-    return any(("the boss" in ln.lower() or "@" + BOSS.lower() in ln.lower()) and "[x]" not in ln.lower()
-               for ln in body[idx:].splitlines()[1:])
+        return None
+    return "\n".join(body[idx:].splitlines()[1:]).strip()
+
+def boss_has_action_item(bodies):
+    """True when the latest non-empty Action Items block names the Boss as the owner of an open item.
+    bodies run oldest to newest. A comment with no block, an empty block, or one of our own nudges says nothing
+    about the Boss, so it does not clear an open item. A block that has content but no Boss item (for example
+    'None') does clear it."""
+    for body in reversed(bodies):
+        if not body or NUDGE_MARK in body:
+            continue
+        block = action_block(body)
+        if not block:
+            continue
+        return any(("the boss" in ln.lower() or "@" + BOSS.lower() in ln.lower()) and "[x]" not in ln.lower()
+                   for ln in block.splitlines())
+    return False
 
 def lane_for_issue(issue, branches):
     if issue["state"] != "OPEN":
         return "Done"
-    last = (issue["comments"]["nodes"] or [{}])[-1].get("body") or issue.get("body")
-    if "digest" not in {l["name"] for l in issue["labels"]["nodes"]} and boss_has_action_item(last):
+    bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
+    names = {l["name"] for l in issue["labels"]["nodes"]}
+    if "digest" not in names and ("needs-human" in names or boss_has_action_item(bodies)):
         return "Blocked"
     if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
         return "In Review"
@@ -86,7 +103,7 @@ REPOS = """query($org:String!,$after:String){organization(login:$org){repositori
  pageInfo{hasNextPage endCursor} nodes{name}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issues(states:OPEN,first:100){nodes{id number state body comments(last:1){nodes{body}} assignees{totalCount} labels(first:30){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state body comments(last:20){nodes{body}} assignees{totalCount} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
  pullRequests(states:OPEN,first:100){nodes{id number state isDraft latestReviews(first:10){nodes{state}}}}}}"""
 ADD = """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
