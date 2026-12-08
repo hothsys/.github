@@ -18,8 +18,8 @@ First steps in the new repo:
 * Add the lint and security-audit callers (sections 5 and 6) when the repo has code.
 
 ### 1. 🎫 Issue Creation
-Usually each task (feature, bug, or refactor) should begin with an Issue.
-* Use the corresponding issue template (`bug.md`, `enhancement.md`, `refactor.md`).
+Usually each task (feature, bug, refactor, or performance work) should begin with an Issue.
+* Use the corresponding issue template (`bug.md`, `enhancement.md`, `refactor.md`, `perf.md`).
 * Ensure every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
 
 #### Standalone issues
@@ -34,6 +34,7 @@ Branches must be lowercase, use hyphens, and include the issue number (if applic
   * `feat/issue-12-add-billing`
   * `fix/issue-45-resolve-session-timeout`
   * `refactor/issue-19-clean-auth-service`
+  * `perf/issue-100-faster-grid`
 
 ### 🏗️ 3. Commit Messages & PR Titles
 Follow the **Conventional Commits** specification. Use the imperative, lowercase mood.
@@ -42,6 +43,7 @@ Follow the **Conventional Commits** specification. Use the imperative, lowercase
   * `feat`: A new user-facing feature.
   * `fix`: A bug fix or patch.
   * `refactor`: Structural code changes without changing external behavior.
+  * `perf`: Performance optimizations (faster or lighter, same behavior). Issues use the `performance` label.
   * `docs`: Documentation edits only (e.g., README updates).
   * `chore`: Build steps, package updates, or project configuration changes.
 
