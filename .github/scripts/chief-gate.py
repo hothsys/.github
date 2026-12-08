@@ -37,6 +37,25 @@ MAX_REVIEWS = 8
 
 
 # ---------- small helpers ----------
+def action_item_owners(body):
+    """Logins named first on an open checkbox under an Action Items heading, lowercased, in order."""
+    owners, inside = [], False
+    for line in (body or "").splitlines():
+        t = line.strip()
+        if re.match(r"^(#{1,6}\s*|\*\*)action items\b", t, re.I): inside = True; continue
+        if inside and re.match(r"^#{1,6}\s", t): inside = False
+        if inside:
+            m = re.match(r"^[-*]\s*\[ \]\s.*?@([A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)", t)
+            if m and m.group(1).lower() not in owners: owners.append(m.group(1).lower())
+    return owners
+
+def owner_mismatch(body, assignees, routine):
+    """Owners of open Action Items who are not an assignee and not a routine name (maintainers, the bot, reviewers).
+    Nothing to compare when nobody is assigned."""
+    have = {a.lower() for a in assignees}
+    skip = have | {r.lower() for r in routine}
+    return [] if not have else [o for o in action_item_owners(body) if o not in skip]
+
 def _rx(pat):
     out, i = "", 0
     while i < len(pat):
@@ -266,7 +285,11 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             "dep_bot": dep_bot, "bump": bump, "bump_src": bump_src, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels,
-            "requested": sorted((u.get("login") or "") for u in pr.get("requested_reviewers", []) if u.get("login"))}
+            "requested": sorted((u.get("login") or "") for u in pr.get("requested_reviewers", []) if u.get("login")),
+            "assignees": sorted((a.get("login") or "") for a in pr.get("assignees", []) if a.get("login")),
+            "owner_mismatch": owner_mismatch(
+                pr.get("body"), [a.get("login") or "" for a in pr.get("assignees", [])],
+                set(cfg["approvers"]) | {cfg["bot"]} | {u.get("login") or "" for u in pr.get("requested_reviewers", [])} | {l for l in latest})}
 
 def next_step_text(d, stage):
     if d.get("merge_refused"):
@@ -326,6 +349,7 @@ def report_body(d, stage):
              "- Risk: %s (%d files, %d lines)%s" % (d["risk"], d["files"], d["lines"], (": " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
              "- Approved: %s" % approval,
              "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
+             *(["- Warning: an open Action Item names %s, who is not the assignee (%s)." % (", ".join(d["owner_mismatch"]), ", ".join(d["assignees"]))] if d.get("owner_mismatch") else []),
              "", next_step_text(d, stage), "",
              "## Action Items", todo, "",
              "<sub>Commit %s</sub>" % d["head"][:7]]
