@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Admiral Worlock weekly measurement (#403). NO AI. Posts one marked section on the
+pinned Factory Digest issue, so the charter is itself measured:
+
+- median wait per owner: issue open -> first assigned comment or branch, for issues
+  closed in the last 7 days, grouped by assignee
+- stalls: open assigned issues with no activity in 24h+, by board lane
+- review turnaround: PR open -> first review, and open -> merge, 7-day window
+- owner-queue depth: cards in Blocked now
+- lane flips per card in 24h: from the board state file (cache-restored by the caller)
+- Admiral AI calls per day: triage, sweep, respond and digest runs in 7 days, against
+  the OpenRouter 1000/day ceiling
+
+Environment: GH_TOKEN (App token, org read), ORG (hothsys), DIGEST_ISSUE_NUMBER,
+DIGEST_ISSUE_REPO (default hothsys/.github), BOSS_LOGIN (hgosalia),
+CHIEF_BOARD_STATE (default /tmp/chief-board-state.json), SKIP_REPOS. Flag: --dry-run
+"""
+
+import datetime as dt
+import json
+import os
+import statistics
+import subprocess
+import sys
+
+NOW = dt.datetime.now(dt.UTC)
+ORG = os.environ.get("ORG", "hothsys")
+BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
+STATE = os.environ.get("CHIEF_BOARD_STATE", "/tmp/chief-board-state.json")
+MARK = "factory-measurement"
+AI_WORKFLOWS = (
+    "admiral-worlock-triage",
+    "admiral-worlock-sweep",
+    "admiral-worlock-respond",
+    "admiral-worlock-digest",
+)
+
+
+def api(path, paginate=False):
+    cmd = ["gh", "api", path] + (["--paginate"] if paginate else [])
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[:300])
+    if not paginate:
+        return json.loads(r.stdout) if r.stdout.strip() else {}
+    items, dec, i = [], json.JSONDecoder(), 0
+    s = r.stdout.strip()
+    while i < len(s):
+        v, j = dec.raw_decode(s, i)
+        items += v if isinstance(v, list) else [v]
+        i = j
+        while i < len(s) and s[i].isspace():
+            i += 1
+    return items
+
+
+def ts(s):
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+
+
+def median(xs):
+    return f"{statistics.median(xs):.1f}h" if xs else "n/a"
+
+
+def main(dry):
+    week_ago = (NOW - dt.timedelta(days=7)).isoformat().replace("+00:00", "Z")
+    day_ago = NOW - dt.timedelta(hours=24)
+    repos = [
+        r["name"] for r in api(f"orgs/{ORG}/repos?per_page=100", paginate=True) if not r["archived"]
+    ]
+    skip = set(os.environ.get("SKIP_REPOS", "demo-repository,starter-template").split(","))
+    repos = [r for r in repos if r not in skip]
+
+    wait = {}  # owner -> [hours open->first assignee comment]
+    stalls = {}  # lane -> count
+    open_to_review, open_to_merge = [], []
+    for repo in repos:
+        since = week_ago
+        for i in api(
+            f"repos/{ORG}/{repo}/issues?state=all&since={since}&per_page=100", paginate=True
+        ):
+            if "pull_request" in i:
+                continue
+            if any(lbl["name"] == "digest" for lbl in i["labels"]):
+                continue
+            who = i["assignee"]["login"] if i.get("assignee") else None
+            if i["state"] == "open" and who and ts(i["updated_at"]) < day_ago:
+                stalls[repo] = stalls.get(repo, 0) + 1
+            if i["state"] == "closed" and who and ts(i["closed_at"]) > ts(week_ago):
+                wait.setdefault(who, []).append(
+                    (ts(i["closed_at"]) - ts(i["created_at"])).total_seconds() / 3600
+                )
+        for pr in api(
+            f"repos/{ORG}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=30",
+            paginate=True,
+        ):
+            if ts(pr["updated_at"]) < ts(week_ago):
+                continue
+            reviews = api(f"repos/{ORG}/{repo}/pulls/{pr['number']}/reviews?per_page=100")
+            first = min(
+                (
+                    ts(r["submitted_at"])
+                    for r in reviews
+                    if r["user"]["login"] not in ("github-advanced-security[bot]",)
+                ),
+                default=None,
+            )
+            if first:
+                open_to_review.append((first - ts(pr["created_at"])).total_seconds() / 3600)
+            if pr.get("merged_at"):
+                open_to_merge.append(
+                    (ts(pr["merged_at"]) - ts(pr["created_at"])).total_seconds() / 3600
+                )
+
+    # owner-queue depth: Blocked cards on the org board
+    q = """query($org:String!){organization(login:$org){projectV2(number:2){items(first:100){
+      nodes{status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}"""
+    r = subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"org={ORG}"],
+        capture_output=True,
+        text=True,
+    )
+    depth = 0
+    if r.returncode == 0 and not json.loads(r.stdout).get("errors"):
+        items = json.loads(r.stdout)["data"]["organization"]["projectV2"]["items"]["nodes"]
+        depth = sum(1 for it in items if (it.get("status") or {}).get("name") == "Blocked")
+
+    # lane flips in 24h, from the board state file
+    flips, flags = {}, []
+    try:
+        with open(STATE) as fh:
+            state = json.load(fh)
+        for st in state.get("cards", {}).values():
+            recent = [t for t in st.get("flips", []) if NOW.timestamp() - t < 86400]
+            if recent:
+                flips[len(recent)] = flips.get(len(recent), 0) + 1
+        flags = [f for f in state.get("flags", []) if NOW.timestamp() - f.get("at", 0) < 86400]
+    except Exception:
+        flags = [{"kind": "board-state-missing-at-measure"}]
+
+    # AI calls per day: completed runs of the AI workflows in 7 days
+    # callers run in every repo, so count runs org-wide
+    calls = 0
+    for repo in repos:
+        try:
+            payload = api(
+                f"repos/{ORG}/{repo}/actions/runs?created=>={week_ago}&per_page=100", paginate=True
+            )
+        except RuntimeError:
+            payload = []
+        runs = [r for page in payload for r in page.get("workflow_runs", [])]
+        calls += sum(1 for r in runs if r.get("name") in AI_WORKFLOWS)
+    per_day = calls / 7
+
+    lines = [f"<!-- {MARK} -->", "**Weekly measurement**", ""]
+    lines.append(
+        "- Median wait (issue open to close, by owner): "
+        + (
+            ", ".join(f"{w}: {median(v)} ({len(v)})" for w, v in sorted(wait.items()))
+            or "no closed issues this week"
+        )
+    )
+    lines.append(
+        "- Stalls (open, assigned, idle 24h+): "
+        + (", ".join(f"{k}: {v}" for k, v in sorted(stalls.items())) or "none")
+    )
+    lines.append(
+        f"- Review turnaround: open to first review {median(open_to_review)}, open to merge {median(open_to_merge)}"
+    )
+    lines.append(f"- Owner-queue depth: {depth} card{'s' if depth != 1 else ''} in Blocked")
+    lines.append(
+        "- Lane flips in 24h: "
+        + (", ".join(f"{n} cards at {c}" for n, c in sorted(flips.items(), reverse=True)) or "none")
+    )
+    for f in flags:
+        lines.append(
+            f"- Board flag: {f.get('kind')}{' ' + f.get('card', '') if f.get('card') else ''}"
+        )
+    lines.append(f"- Admiral AI calls: about {per_day:.0f}/day this week (ceiling 1000/day)")
+    body = "\n".join(lines)
+    if dry:
+        print(body)
+        return
+    issue_repo = os.environ.get("DIGEST_ISSUE_REPO", f"{ORG}/.github")
+    num = os.environ["DIGEST_ISSUE_NUMBER"]
+    # upsert: replace the marked section on the digest issue, or add it
+    comments = api(f"repos/{issue_repo}/issues/{num}/comments?per_page=100")
+    mine = [c for c in comments if MARK in (c.get("body") or "")]
+    if mine:
+        subprocess.run(
+            [
+                "gh",
+                "api",
+                "-X",
+                "PATCH",
+                f"repos/{issue_repo}/issues/comments/{mine[-1]['id']}",
+                "--input",
+                "-",
+            ],
+            input=json.dumps({"body": body}),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        print(f"measurement updated on {issue_repo}#{num}")
+    else:
+        subprocess.run(
+            [
+                "gh",
+                "api",
+                "-X",
+                "POST",
+                f"repos/{issue_repo}/issues/{num}/comments",
+                "--input",
+                "-",
+            ],
+            input=json.dumps({"body": body}),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        print(f"measurement posted on {issue_repo}#{num}")
+
+
+if __name__ == "__main__":
+    try:
+        main("--dry-run" in sys.argv)
+    except (RuntimeError, KeyError, subprocess.CalledProcessError) as e:
+        print(f"::error::measurement failed: {e}")
+        sys.exit(1)
