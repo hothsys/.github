@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Apply the risk label and assignee a triage reply asks for, plus one type label from the issue title, then write the reply
-# text without those lines (empty unless the reply chose needs-human, so nothing is posted). The model has a read-only token, so it asks for
-# changes with two last lines: "LABELS: a,b" and "ASSIGN: login". Each value is
+# Apply the assignee a triage reply asks for, plus one type label from the issue title, then write the reply
+# text without the trailer lines (empty unless the reply asked a question, so nothing is posted). The model has a read-only token, so it asks for
+# changes with trailer lines: "ASSIGN: login" and "PRIORITY: x". A legacy "LABELS: a,b"
+# line is still read, but needs-human is the only label it can apply: risk is the
+# gate's call on the PR, never triage's guess on the issue. Each value is
 # checked against a fixed list here; anything else is dropped with a warning.
 # Needs GH_TOKEN (write) and GITHUB_REPOSITORY.
 # Usage: chief-triage-apply.sh <issue-number> <raw-reply-file> <body-out-file>
@@ -9,25 +11,26 @@ set -uo pipefail
 num="$1"; raw="$2"; out="$3"
 case "$num" in ''|*[!0-9]*) echo "::error::numeric issue number needed" >&2; exit 2 ;; esac
 [ -f "$raw" ] || { echo "::error::no reply file" >&2; exit 2; }
-# The keys may come wrapped in markdown (**LABELS:** a,b or **LABELS: a,b**): strip the
+# The keys may come wrapped in markdown (**ASSIGN:** login or **ASSIGN: login**): strip the
 # wrapper characters before and after the key and at the end of the value.
 key() { grep -E "^[[:space:]>*_\`]*$1:" "$raw" | tail -1 | sed -E "s/^[[:space:]>*_\`]*$1:[*_\` ]*//; s/[[:space:]*_\`]*\$//"; }
 labels="$(key LABELS)"
 assign="$(key ASSIGN)"
 priority="$(key PRIORITY)"
 grep -vE '^[[:space:]>*_`]*(LABELS|ASSIGN|PRIORITY):' "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
-risk=0; needs=0
+owned="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length' 2>/dev/null || echo 0)"
+needs=0
 IFS=',' read -ra want <<< "$labels"
 for l in "${want[@]}"; do
   l="$(printf '%s' "$l" | tr -d '[:space:]')"
   [ -n "$l" ] || continue
   case "$l" in
-    risk:low|risk:medium|risk:high) risk=$((risk+1)); [ "$risk" -le 1 ] || { echo "::warning::second risk label dropped"; continue; } ;;
     needs-human) needs=1 ;;
+    risk:low|risk:medium|risk:high) echo "::warning::risk labels are the gate's call on the PR, not triage's; $l dropped" ;;
     *) echo "::warning::label not on the allowed list was dropped"; continue ;;
   esac
-  gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$l" >/dev/null || echo "::warning::could not add $l"
 done
+[ "$needs" = 0 ] || gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || echo "::warning::could not add needs-human"
 # One type label from the issue title prefix, set here and not by the model. Fixed list; an issue that
 # already has a type label keeps it, and an epic or an unknown prefix gets none.
 title="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json title --jq .title 2>/dev/null | head -1 | tr 'A-Z' 'a-z')"
@@ -48,11 +51,17 @@ if [ -n "$type" ]; then
     *) gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$type" >/dev/null || echo "::warning::could not add $type" ;;
   esac
 fi
+assigned=0
 if [ -n "$assign" ]; then
   case "$assign" in
     mindfazer|VetchTheSpy)
-      have="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length' 2>/dev/null || echo 1)"
-      if [ "$have" = 0 ]; then gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee "$assign" >/dev/null || echo "::warning::could not assign"; fi ;;
+      if [ "$owned" = 0 ]; then
+        if gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee "$assign" >/dev/null; then
+          assigned=1
+        else
+          echo "::warning::could not assign"
+        fi
+      fi ;;
     *) echo "::warning::assignee not on the allowed list was dropped" ;;
   esac
 fi
@@ -65,23 +74,20 @@ case "$priority" in
     python3 "$(dirname "$0")/chief-priority.py" --repo "$GITHUB_REPOSITORY" --issue "$num" --priority "$priority"       || echo "::warning::priority write failed for #$num; skipped, not blocking triage" ;;
   *) echo "::warning::priority not on the allowed list (high, normal, low) was dropped" ;;
 esac
-# Only a needs-human reply is posted: it carries the question for the Boss. Any other reply is not posted.
-[ "$needs" = 1 ] || : > "$out"
-# A reply that does not carry the trailer lines would otherwise change nothing and look fine.
-# LABELS is always required. ASSIGN may be absent only when needs-human is chosen or the issue already has an assignee.
-incomplete=0
-[ -n "$labels" ] || incomplete=1
-# ASSIGN is also optional when the issue already has an assignee: the triage prompt leaves it out then.
-if [ -z "$assign" ]; then
-  case ",$(printf '%s' "$labels" | tr -d '[:space:]')," in
-    *,needs-human,*) ;;
-    *) owned="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length' 2>/dev/null || echo 0)"
-       [ "${owned:-0}" -gt 0 ] || incomplete=1 ;;
-  esac
-fi
-if [ "$incomplete" = 1 ]; then
-  echo "::error::triage reply for #$num is missing its LABELS or ASSIGN line; labeling needs-human"
+# The one needs-human case: the model cannot tell what the issue needs, so it
+# leaves ASSIGN out and asks one plain question, which is the reply text. Only
+# a question is posted; any other reply is not posted.
+if [ "$needs" = 0 ] && [ "$assigned" = 0 ] && [ "$owned" = 0 ] && [ -z "$assign" ] && [ -s "$out" ]; then
+  needs=1
   gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || echo "::warning::could not add needs-human"
+fi
+[ "$needs" = 1 ] || : > "$out"
+# An issue is never left unowned. A reply with no ASSIGN line and no question
+# (malformed) gets the default assignee and fails the step visibly, instead of
+# needs-human. An outage fallback assigns the same default in the workflow.
+if [ "$needs" = 0 ] && [ "$assigned" = 0 ] && [ "$owned" = 0 ]; then
+  echo "::error::triage reply for #$num has no ASSIGN line and no question; assigning the default (mindfazer)"
+  gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee mindfazer >/dev/null || echo "::warning::could not assign mindfazer"
   exit 1
 fi
 exit 0
