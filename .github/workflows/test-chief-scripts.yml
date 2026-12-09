@@ -31,6 +31,10 @@ on:
       - tests/test_chief_close_old_digests.sh
       - .github/scripts/move-tag.sh
       - tests/test_move_tag.sh
+      - .github/scripts/chief-conflicts.py
+      - tests/test_chief_conflicts.py
+      - .github/scripts/chief-is-epic.sh
+      - tests/test_chief_is_epic.sh
   workflow_dispatch:
 jobs:
   test:
@@ -51,3 +55,5 @@ jobs:
       - run: python3 tests/test_chief_unblock.py
       - run: bash tests/test_chief_close_old_digests.sh
       - run: bash tests/test_move_tag.sh
+      - run: python3 tests/test_chief_conflicts.py
+      - run: bash tests/test_chief_is_epic.sh
