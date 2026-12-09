@@ -40,6 +40,9 @@ const SLOTS = [7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 2];
 // Board sync fires every 15 minutes, on the :02/:17/:32/:47 wake-ups. GitHub's own
 // schedule on chief-board.yml is throttled to hours, so the cadence lives here.
 const BOARD_MINUTES = new Set([2, 17, 32, 47]);
+// The gate's 15-minute pass fires here, on the :07/:22/:37/:52 wake-ups, because GitHub's
+// cron is unreliable (issue #369). This replaces the schedule: lines in the callers.
+const GATE_MINUTES = new Set([7, 22, 37, 52]);
 
 export default {
   async scheduled(event, env, ctx) {
@@ -55,6 +58,14 @@ export default {
         const rb = await gh(token, "/repos/hothsys/.github/actions/workflows/chief-board.yml/dispatches",
           { method: "POST", body: JSON.stringify({ ref: "main" }) });
         console.log(rb.status === 404 ? ".github: skipped, no chief-board.yml" : `.github: chief-board.yml ${rb.status}`);
+      }
+      if (!digest && GATE_MINUTES.has(minute)) {
+        // Every repo with a chief-gate.yml caller gets its 15-minute pass.
+        for (const repo of repos) {
+          const rg = await gh(token, `/repos/hothsys/${repo}/actions/workflows/chief-gate.yml/dispatches`,
+            { method: "POST", body: JSON.stringify({ ref: "main" }) });
+          console.log(rg.status === 404 ? `${repo}: skipped, no chief-gate.yml` : `${repo}: chief-gate.yml ${rg.status}`);
+        }
       }
       const targets = digest ? repos : repos.filter((r, i) => SLOTS[i] === minute);
       for (const repo of targets) {
