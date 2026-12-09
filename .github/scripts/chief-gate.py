@@ -281,7 +281,13 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         else:
             action = "wait_human"
     if risk == "high" and state == "success": action = "wait_human" if action != "escalate" else action
+    # hothsys/.github#404: a substantial PR (a behavior change, so not only docs, tests,
+    # markdown or images) without a How to test section gets a note in the report.
+    # Guidance, never a gate: the note does not change state or action.
+    substantial = bool(files) and not all(matches(f, LOW_GLOBS) for f in files)
+    no_how_to_test = substantial and "how to test" not in (pr.get("body") or "").lower()
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
+            "no_how_to_test": no_how_to_test,
             "dep_bot": dep_bot, "bump": bump, "bump_src": bump_src, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels,
@@ -350,6 +356,7 @@ def report_body(d, stage):
              "- Approved: %s" % approval,
              "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
              *(["- Warning: an open Action Item names %s, who is not the assignee (%s)." % (", ".join(d["owner_mismatch"]), ", ".join(d["assignees"]))] if d.get("owner_mismatch") else []),
+             *(["- Note: this PR changes behavior but has no How to test section; add the numbered steps when you can (guidance, not a gate)."] if d.get("no_how_to_test") else []),
              "", next_step_text(d, stage), "",
              "## Action Items", todo, "",
              "<sub>Commit %s</sub>" % d["head"][:7]]
