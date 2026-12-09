@@ -56,6 +56,14 @@ To close an issue automatically upon merging a pull request, you **must** includ
   Closes #15
   ```
 
+### ✅ Acceptance criteria & test steps
+A substantial change carries its verification with it, so a reviewer (or a future contributor) can see how it was meant to be exercised. Substantial means a behavior change; a typo, comment, or one-line tweak is minor and stays light.
+
+* **Issues:** a substantial change lists **Acceptance Criteria** (numbered, verifiable conditions); a bug also lists **Steps to reproduce**. The issue templates carry both sections.
+* **Pull requests:** a substantial change fills **How to test** in the PR template: exact numbered steps with the expected results.
+* **Screenshots** only when the change is visual (UI, layout, styling); written steps are enough otherwise.
+* These sections are guidance, not gates: nothing blocks a contribution that leaves one empty. Admiral may nudge when a substantial PR skips **How to test**, but it never blocks on it.
+
 ### 🧹 5. Linting & Formatting
 
 All repos run the org's shared lint workflow on every PR. It auto-detects the stack and runs:
