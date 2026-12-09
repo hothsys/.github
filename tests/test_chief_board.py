@@ -1,54 +1,311 @@
 """Tests for the issue lanes once status: labels are gone. No network."""
-import importlib.util, pathlib, sys
+
+import importlib.util
+import pathlib
+import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_board", root / ".github/scripts/chief-board.py")
+spec = importlib.util.spec_from_file_location(
+    "chief_board", root / ".github/scripts/chief-board.py"
+)
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 fails = 0
+
+
 def check(name, a, e):
     global fails
-    if a == e: print("ok  ", name)
-    else: print("FAIL", name, a, e); fails += 1
+    if a == e:
+        print("ok  ", name)
+    else:
+        print("FAIL", name, a, e)
+        fails += 1
+
+
 def issue(n=7, state="OPEN", assignees=0, labels=(), prs=(), body="x", comments=()):
-    return {"number": n, "state": state, "body": body, "comments": {"nodes": [{"body": c} for c in comments]},
-            "labels": {"nodes": [{"name": l} for l in labels]}, "assignees": {"totalCount": assignees},
-            "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]}}
+    return {
+        "number": n,
+        "state": state,
+        "body": body,
+        "comments": {"nodes": [{"body": c} for c in comments]},
+        "labels": {"nodes": [{"name": lbl} for lbl in labels]},
+        "assignees": {"totalCount": assignees},
+        "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]},
+    }
+
 
 check("closed is Done", b.lane_for_issue(issue(state="CLOSED"), set()), "Done")
 check("unassigned is Backlog", b.lane_for_issue(issue(), set()), "Backlog")
 check("assigned is Ready", b.lane_for_issue(issue(assignees=1), set()), "Ready")
-check("assigned with a pushed branch is In Progress", b.lane_for_issue(issue(assignees=1), {7}), "In Progress")
+check(
+    "assigned with a pushed branch is In Progress",
+    b.lane_for_issue(issue(assignees=1), {7}),
+    "In Progress",
+)
 check("a branch with no assignee stays Backlog", b.lane_for_issue(issue(), {7}), "Backlog")
-check("open linked PR is In Review", b.lane_for_issue(issue(assignees=1, prs=["OPEN"]), {7}), "In Review")
-check("old status:ready label alone no longer moves a card", b.lane_for_issue(issue(labels=["status:ready"]), set()), "Backlog")
-check("old status:in-progress label alone no longer moves a card", b.lane_for_issue(issue(labels=["status:in-progress"]), set()), "Backlog")
-check("Boss action item is Blocked", b.lane_for_issue(issue(assignees=1, body="Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"), set()), "Blocked")
+check(
+    "open linked PR is In Review",
+    b.lane_for_issue(issue(assignees=1, prs=["OPEN"]), {7}),
+    "In Review",
+)
+check(
+    "old status:ready label alone no longer moves a card",
+    b.lane_for_issue(issue(labels=["status:ready"]), set()),
+    "Backlog",
+)
+check(
+    "old status:in-progress label alone no longer moves a card",
+    b.lane_for_issue(issue(labels=["status:in-progress"]), set()),
+    "Backlog",
+)
+check(
+    "Boss action item is Blocked",
+    b.lane_for_issue(
+        issue(assignees=1, body="Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"), set()
+    ),
+    "Blocked",
+)
 BOSS = "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"
-check("empty Action Items heading later does not clear the Boss item", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["agreed, nothing new\n\nAction items\n"]), set()), "Blocked")
-check("comment with no Action Items at all does not clear it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["thanks"]), set()), "Blocked")
-check("our own nudge does not clear it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update."]), set()), "Blocked")
-check("later block saying None clears it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["done\n\n**Action Items**\n- None.\n"]), set()), "Ready")
-check("later block with the Boss item checked clears it", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["x\n\nAction Items\n- [x] Boss (@hgosalia): decide"]), set()), "Ready")
-check("Boss item in a comment, then an empty block, still Blocked", b.lane_for_issue(issue(assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction items\n"]), set()), "Blocked")
-check("newest non-empty block names someone else: Ready", b.lane_for_issue(issue(assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction Items\n- mindfazer: build"]), set()), "Ready")
-check("needs-human issue is Blocked even when unassigned", b.lane_for_issue(issue(labels=["needs-human"]), set()), "Blocked")
-check("needs-human issue with a branch is still Blocked", b.lane_for_issue(issue(assignees=1, labels=["needs-human"]), {7}), "Blocked")
-check("needs-human on a closed issue is Done", b.lane_for_issue(issue(state="CLOSED", labels=["needs-human"]), set()), "Done")
-check("needs-human on the digest issue is ignored", b.lane_for_issue(issue(labels=["needs-human", "digest"]), set()), "Backlog")
+check(
+    "empty Action Items heading later does not clear the Boss item",
+    b.lane_for_issue(
+        issue(assignees=1, body=BOSS, comments=["agreed, nothing new\n\nAction items\n"]), set()
+    ),
+    "Blocked",
+)
+check(
+    "comment with no Action Items at all does not clear it",
+    b.lane_for_issue(issue(assignees=1, body=BOSS, comments=["thanks"]), set()),
+    "Blocked",
+)
+check(
+    "our own nudge does not clear it",
+    b.lane_for_issue(
+        issue(
+            assignees=1,
+            body=BOSS,
+            comments=[
+                "<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update."
+            ],
+        ),
+        set(),
+    ),
+    "Blocked",
+)
+check(
+    "later block saying None clears it",
+    b.lane_for_issue(
+        issue(assignees=1, body=BOSS, comments=["done\n\n**Action Items**\n- None.\n"]), set()
+    ),
+    "Ready",
+)
+check(
+    "later block with the Boss item checked clears it",
+    b.lane_for_issue(
+        issue(
+            assignees=1, body=BOSS, comments=["x\n\nAction Items\n- [x] Boss (@hgosalia): decide"]
+        ),
+        set(),
+    ),
+    "Ready",
+)
+check(
+    "Boss item in a comment, then an empty block, still Blocked",
+    b.lane_for_issue(
+        issue(
+            assignees=1, comments=["a\n\nAction Items\n- The Boss: confirm", "b\n\nAction items\n"]
+        ),
+        set(),
+    ),
+    "Blocked",
+)
+check(
+    "newest non-empty block names someone else: Ready",
+    b.lane_for_issue(
+        issue(
+            assignees=1,
+            comments=[
+                "a\n\nAction Items\n- The Boss: confirm",
+                "b\n\nAction Items\n- mindfazer: build",
+            ],
+        ),
+        set(),
+    ),
+    "Ready",
+)
+check(
+    "needs-human issue is Blocked even when unassigned",
+    b.lane_for_issue(issue(labels=["needs-human"]), set()),
+    "Blocked",
+)
+check(
+    "needs-human issue with a branch is still Blocked",
+    b.lane_for_issue(issue(assignees=1, labels=["needs-human"]), {7}),
+    "Blocked",
+)
+check(
+    "needs-human on a closed issue is Done",
+    b.lane_for_issue(issue(state="CLOSED", labels=["needs-human"]), set()),
+    "Done",
+)
+check(
+    "needs-human on the digest issue is ignored",
+    b.lane_for_issue(issue(labels=["needs-human", "digest"]), set()),
+    "Backlog",
+)
 PRIO = "Why\n\n## Action Items\n- The Boss (@hgosalia): priority call."
-check("bare priority call does not block", b.lane_for_issue(issue(assignees=1, body=PRIO), set()), "Ready")
-check("set priority line does not block", b.lane_for_issue(issue(assignees=1, body="x\n\n## Action Items\n- [ ] @hgosalia: set priority"), set()), "Ready")
-check("Boss (@hgosalia): priority call does not block", b.lane_for_issue(issue(assignees=1, body="x\n\n## Action Items\n- Boss (@hgosalia): priority call"), set()), "Ready")
-check("priority plus a real question still blocks", b.lane_for_issue(issue(assignees=1, body="x\n\n## Action Items\n- Boss (@hgosalia): priority call, and OK with the endpoint?"), set()), "Blocked")
-check("priority line plus a real decision line still blocks", b.lane_for_issue(issue(assignees=1, body=PRIO + "\n- The Boss (@hgosalia): pick A or B"), set()), "Blocked")
-check("later priority-only block clears an earlier real item", b.lane_for_issue(issue(assignees=1, body=BOSS, comments=[PRIO]), set()), "Ready")
-check("assigned, blocked by an open PR: Blocked", b.lane_for_issue(issue(assignees=1, comments=["Blocked by #90 until it merges."]), set(), {90}), "Blocked")
-check("blocked by an open issue in the body: Blocked", b.lane_for_issue(issue(assignees=1, body="Depends on #12"), {7}, {12}), "Blocked")
-check("blocker no longer open: Ready", b.lane_for_issue(issue(assignees=1, comments=["blocked by #90"]), set(), set()), "Ready")
-check("blocker merged, branch pushed: In Progress", b.lane_for_issue(issue(assignees=1, comments=["blocked by #90"]), {7}, set()), "In Progress")
-check("unassigned issue naming a blocker stays Backlog", b.lane_for_issue(issue(comments=["blocked by #90"]), set(), {90}), "Backlog")
-check("self reference is ignored", b.lane_for_issue(issue(assignees=1, comments=["blocked by #7"]), set(), {7}), "Ready")
-check("our own nudge text is ignored", b.lane_for_issue(issue(assignees=1, comments=["<!-- admiral-worlock-nudge -->\nblocked by #90"]), set(), {90}), "Ready")
-check("no phrase, open numbers around: Ready", b.lane_for_issue(issue(assignees=1, comments=["see #90"]), set(), {90}), "Ready")
+check(
+    "bare priority call does not block",
+    b.lane_for_issue(issue(assignees=1, body=PRIO), set()),
+    "Ready",
+)
+check(
+    "set priority line does not block",
+    b.lane_for_issue(
+        issue(assignees=1, body="x\n\n## Action Items\n- [ ] @hgosalia: set priority"), set()
+    ),
+    "Ready",
+)
+check(
+    "Boss (@hgosalia): priority call does not block",
+    b.lane_for_issue(
+        issue(assignees=1, body="x\n\n## Action Items\n- Boss (@hgosalia): priority call"), set()
+    ),
+    "Ready",
+)
+check(
+    "priority plus a real question still blocks",
+    b.lane_for_issue(
+        issue(
+            assignees=1,
+            body="x\n\n## Action Items\n- Boss (@hgosalia): priority call, and OK with the endpoint?",
+        ),
+        set(),
+    ),
+    "Blocked",
+)
+check(
+    "priority line plus a real decision line still blocks",
+    b.lane_for_issue(
+        issue(assignees=1, body=PRIO + "\n- The Boss (@hgosalia): pick A or B"), set()
+    ),
+    "Blocked",
+)
+check(
+    "later priority-only block clears an earlier real item",
+    b.lane_for_issue(issue(assignees=1, body=BOSS, comments=[PRIO]), set()),
+    "Ready",
+)
+check(
+    "assigned, blocked by an open PR: Blocked",
+    b.lane_for_issue(issue(assignees=1, comments=["Blocked by #90 until it merges."]), set(), {90}),
+    "Blocked",
+)
+check(
+    "blocked by an open issue in the body: Blocked",
+    b.lane_for_issue(issue(assignees=1, body="Depends on #12"), {7}, {12}),
+    "Blocked",
+)
+check(
+    "blocker no longer open: Ready",
+    b.lane_for_issue(issue(assignees=1, comments=["blocked by #90"]), set(), set()),
+    "Ready",
+)
+check(
+    "blocker merged, branch pushed: In Progress",
+    b.lane_for_issue(issue(assignees=1, comments=["blocked by #90"]), {7}, set()),
+    "In Progress",
+)
+check(
+    "unassigned issue naming a blocker stays Backlog",
+    b.lane_for_issue(issue(comments=["blocked by #90"]), set(), {90}),
+    "Backlog",
+)
+check(
+    "self reference is ignored",
+    b.lane_for_issue(issue(assignees=1, comments=["blocked by #7"]), set(), {7}),
+    "Ready",
+)
+check(
+    "our own nudge text is ignored",
+    b.lane_for_issue(
+        issue(assignees=1, comments=["<!-- admiral-worlock-nudge -->\nblocked by #90"]), set(), {90}
+    ),
+    "Ready",
+)
+check(
+    "no phrase, open numbers around: Ready",
+    b.lane_for_issue(issue(assignees=1, comments=["see #90"]), set(), {90}),
+    "Ready",
+)
+
+
+# anti-flip (#403): should_move verdicts
+NOW = 1_700_000_000
+
+
+def st(lane="Ready", prev="Backlog", moved_at=NOW - 100, evidence="h1", flips=()):
+    return {
+        "lane": lane,
+        "prev": prev,
+        "moved_at": moved_at,
+        "evidence": evidence,
+        "flips": list(flips),
+    }
+
+
+check("fresh card moves", b.should_move(None, "Backlog", "Ready", "h1", NOW), "move")
+check(
+    "same evidence, returning to a recent lane: held",
+    b.should_move(st(), "Backlog", "Ready", "h1", NOW),
+    "no-new-evidence",
+)
+check(
+    "changed evidence, new direction: moves",
+    b.should_move(st(), "Backlog", "In Progress", "h2", NOW),
+    "move",
+)
+check(
+    "changed evidence back to prev lane: still moves past the cooldown",
+    b.should_move(st(moved_at=NOW - 4000), "Backlog", "Backlog", "h2", NOW),
+    "move",
+)
+check(
+    "move back to prev lane inside the cooldown: held",
+    b.should_move(
+        st(lane="Ready", prev="Backlog", moved_at=NOW - 600), "Backlog", "Backlog", "h2", NOW
+    ),
+    "cooldown",
+)
+check(
+    "move to a third lane inside the cooldown is fine",
+    b.should_move(
+        st(lane="Ready", prev="Backlog", moved_at=NOW - 600), "Backlog", "In Review", "h2", NOW
+    ),
+    "move",
+)
+check(
+    "3 moves in 24h: held",
+    b.should_move(st(flips=[NOW - 100, NOW - 200, NOW - 300]), "Backlog", "In Review", "h2", NOW),
+    "flip-cap",
+)
+check(
+    "old flips fall out of the window",
+    b.should_move(
+        st(flips=[NOW - 90000, NOW - 95000, NOW - 100000]), "Backlog", "In Review", "h2", NOW
+    ),
+    "move",
+)
+check(
+    "flip cap never suppresses a Blocked move",
+    b.should_move(st(flips=[NOW - 100, NOW - 200, NOW - 300]), "Ready", "Blocked", "h2", NOW),
+    "move",
+)
+check(
+    "cooldown never suppresses a Blocked move",
+    b.should_move(
+        st(lane="Ready", prev="Blocked", moved_at=NOW - 60), "Ready", "Blocked", "h1", NOW
+    ),
+    "move",
+)
 sys.exit(1 if fails else 0)

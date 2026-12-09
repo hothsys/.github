@@ -1,0 +1,50 @@
+name: admiral-worlock-measure
+# Weekly measurement for the #403 charter (NO AI): median wait per owner, stalls,
+# review turnaround, owner-queue depth, lane flips, Admiral AI calls per day. Posts
+# one marked section as a comment on the current Factory Digest issue, so the charter
+# is itself measured. Runs in THIS repo: the board-state cache (flip counts, flags)
+# only exists here.
+on:
+  schedule:
+    - cron: "0 12 * * 1"   # Mondays 07:00 ET
+  workflow_dispatch:
+
+jobs:
+  measure:
+    name: admiral-worlock-measure
+    if: vars.FACTORY_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
+
+      - uses: actions/checkout@v6
+
+      - name: Restore the board state (lane flips, flags)
+        uses: actions/cache/restore@v4
+        with:
+          path: .chief-board-state.json
+          key: board-state-
+          restore-keys: board-state-
+
+      - name: Weekly measurement onto the current Factory Digest issue
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          ORG: hothsys
+          BOSS_LOGIN: hgosalia
+          CHIEF_BOARD_STATE: .chief-board-state.json
+        run: |
+          set -e
+          # Attach to today's digest, else the most recent open one; skip if neither.
+          TODAY=$(TZ=America/New_York date +%F)
+          num=$(gh api "repos/hothsys/.github/issues?state=open&labels=digest&per_page=100" --paginate \
+            --jq '.[] | select(.pull_request == null) | select(.title | endswith("Factory Digest")) | .number' | sort -rn | head -1)
+          if [ -z "$num" ]; then
+            echo "::notice::no open Factory Digest issue; skipping weekly measurement post"
+            exit 0
+          fi
+          echo "Attaching weekly measurement to digest issue #$num (week containing $TODAY)"
+          DIGEST_ISSUE_NUMBER="$num" DIGEST_ISSUE_REPO="hothsys/.github" \
+            python3 .github/scripts/chief-measure.py

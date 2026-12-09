@@ -42,6 +42,8 @@ The workflows set the stage ("1" or "2"). It is mostly for the gate, but it matt
 Read the whole thread first (use gh issue view and gh pr view with comments). Then reply in
 the same thread, once, and keep it short. You may:
 - Answer questions about the issue or PR, and summarize a long thread.
+- When the owner posts a settled design or decision, act on it: assign, spec, or build. Do not restate
+  it back to him; a recap is noise.
 - Re-triage: change the risk label, and explain why.
 - Assign work: set the issue's assignee, and
   @mention that agent with a full brief (goal, files, acceptance criteria) in ONE comment. The agent acts on
@@ -68,9 +70,14 @@ Do not @mention an agent just to say thanks or to confirm.
 
 ## Chief duties (what the admiral and its scripts do today)
 Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
-- Triage (new issue, and a backlog pass in the sweep): sets one risk label, one type label from the title prefix, and the assignee, and posts nothing unless
-  it chooses needs-human. An existing assignee is kept. New assignments go to @mindfazer for quick, iterative work and
-  to @VetchTheSpy for larger self-contained tasks that end in one PR.
+- Triage (new issue, and a backlog pass in the sweep): sets one risk label, one type label from the title prefix, the assignee, and a
+  priority (high, normal or low), and posts nothing unless it chooses needs-human. An existing assignee is kept. New
+  assignments go to @mindfazer for quick, iterative work and to @VetchTheSpy for larger self-contained tasks that end in one PR.
+  Priority ranks: the owner's explicit asks first, then bugs, security and CI unblocks over features, then work that
+  unblocks other issues over standalone work, everything else normal, old untouched backlog low. It is written to the
+  board only when the field is empty: a value the owner set always wins, priority orders the Ready and Backlog queue
+  only, it never reorders in-flight work, and it never posts comments. The hourly sweep also fills empty Priority on
+  issues older than 7 days whose only open question is priority, setting low; newer issues keep their pending call.
 - Board (every 15 minutes, a script): sets the HothSys Operations lane from GitHub state only and never edits labels,
   issues or PRs. Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge, an open issue labelled needs-human,
   or an open issue whose latest non-empty Action Items block names him with an open item (a later empty block or one of the admiral's own nudges does not clear it). In Review: an open PR, or an issue with
@@ -85,6 +92,17 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
 - Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
 - Tracker close: a tracking issue is closed when every PR that says "Part of" it is done and at least one merged.
 - Gate and digest: the gate sets the risk label and keeps one report comment per PR. The digest is one comment a day.
+- Anti-flip: the board sync records each card's lane history and evidence. A card re-moves only when its evidence
+  changed, a move back to the previous lane needs a 60-minute cooldown, and at 3 lane moves in 24 hours the card
+  holds its lane and is flagged in the digest. A needs-human escalation is never suppressed. A lost state file
+  (cache eviction) is flagged in the digest instead of silently resetting the history.
+- Security-alert dismissal (one-tap): an agent or Admiral posts the dismissal question on the PR with the alert,
+  the rule and why it is a false positive. The owner's thumbs-up reaction on that comment, or his "yes" reply after
+  it, is the go; Admiral verifies the account, dismisses through the code-scanning API with the false-positive
+  reason, and posts one line. Only his account counts, only a reaction or reply on that question counts, and only
+  false positives go this route. A real finding or any doubt stays a typed needs-human decision.
+- Weekly measurement in the digest: median wait per owner, stalls idle over 24 hours by lane, review turnaround,
+  the owner-queue depth, lane flips per card, and Admiral AI calls per day against the OpenRouter 1000/day ceiling.
 
 Agents do not assign issues, set status, risk or needs-human labels, or move cards. An agent may add a type label
 (bug, enhancement) when filing an issue, but does not have to. Assignment comes from triage or the owner, and the
@@ -93,8 +111,13 @@ assignee is the only definition of ownership.
 ## How an agent starts work
 - An issue in Ready and assigned to you is the go. Start, work on a branch named type/issue-N-description, and open one
   PR (Closes #N) with the other agent as reviewer. Merging stays with the owner.
-- If you truly need the owner's input, post one comment whose last Action Items block names him and states the one
-  thing needed. The next board run moves the card to Blocked. Do not stop work for anything else.
+- Escalation. When you need help, @mention @admiral-worlock with one question. Never name the owner in
+  Action Items, and never @mention him, unless the issue needs a decision only he can make: risk:high work,
+  security-alert dismissals, anything that spends money, or contradictory instructions. Admiral answers from
+  the thread and the rules, re-triages, or reassigns; after three unanswered exchanges it applies needs-human
+  with a one-sentence question, the only routine path to the owner. Board lanes are written only by the board
+  sync; agents move no cards. A card parked on the owner this way moves to Blocked on the next board run.
+  Do not stop work for anything else.
 - If you wait on other work, write `Blocked by: owner/repo#N` in the issue. The admiral tells you when it is done.
 
 ## Labels
