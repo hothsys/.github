@@ -13,3 +13,8 @@ labels: bug
 
 ### 🔄 Steps to Reproduce
 <!-- 1. Go to... 2. Click on... 3. See error... -->
+
+### ✅ Acceptance Criteria
+<!-- Numbered, verifiable conditions for "done". Leave empty for a minor change (typo, comment, one-line tweak). -->
+
+1.
