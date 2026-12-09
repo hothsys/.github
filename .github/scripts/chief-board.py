@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Admiral Worlock board sync. NO AI. Keeps the HothSys Operations board lanes equal to GitHub state.
 
+Anti-flip (#403): a state file (CHIEF_BOARD_STATE, kept in the Actions cache) records per
+card its lane, the lane before, when it last moved, an evidence hash and the day's moves.
+A card re-moves only when its evidence changed; a move back to the previous lane also needs
+a 60-minute cooldown; at 3 moves in 24 hours the card holds its lane and is flagged for the
+digest. Moves into Blocked are never suppressed: a needs-human escalation always lands.
+A missing state file (cache eviction) prints the reset flag so the digest shows it.
+
 Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
   Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue labelled needs-human, or an open issue whose latest
@@ -14,10 +21,18 @@ Writes only when a card differs. It never edits labels, issues or PRs.
 Environment: GH_TOKEN (App token, Organization Projects: read and write), ORG (hothsys),
 PROJECT_NUMBER (2), SKIP_REPOS (demo-repository,starter-template). Flag: --dry-run
 """
-import json, os, re, subprocess, sys
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
 
 DRY = "--dry-run" in sys.argv
 BRANCH = re.compile(r"^[a-z]+/(?:#|issue-)?(\d+)-")
+
 
 def gql(query, **v):
     cmd = ["gh", "api", "graphql", "-f", "query=" + query]
@@ -31,9 +46,50 @@ def gql(query, **v):
         raise RuntimeError(json.dumps(out["errors"])[:400])
     return out["data"]
 
+
 BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
+STATE = os.environ.get("CHIEF_BOARD_STATE", "/tmp/chief-board-state.json")
+COOLDOWN = 3600  # a move back to the previous lane waits this long
+FLIP_CAP = 3  # lane moves per 24h before the card holds its lane
+FLIP_WINDOW = 86400
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f), False
+    except Exception:
+        return {"cards": {}, "flags": []}, True
+
+
+def save_state(state):
+    try:
+        with open(STATE, "w") as f:
+            json.dump(state, f)
+    except OSError as e:
+        print(f"::warning::could not save board state: {e}")
+
+
+def should_move(st, cur, target, h, now):
+    """(verdict) for a card whose board lane differs from the computed one.
+    Blocked moves always land: the cap and cooldown never suppress a needs-human
+    escalation, only lane churn."""
+    if st is None:
+        return "move"
+    if target == "Blocked":
+        return "move"
+    flips = [t for t in st.get("flips", []) if now - t < FLIP_WINDOW]
+    if len(flips) >= FLIP_CAP:
+        return "flip-cap"
+    if target == st.get("prev") and now - st.get("moved_at", 0) < COOLDOWN:
+        return "cooldown"
+    if st.get("evidence") == h and target in (st.get("lane"), st.get("prev")):
+        return "no-new-evidence"
+    return "move"
+
 
 NUDGE_MARK = "admiral-worlock-nudge"
+
 
 def action_block(body):
     """Text of the last Action Items block in body, or None when there is no heading. A heading with nothing under it gives ''."""
@@ -44,8 +100,12 @@ def action_block(body):
         return None
     return "\n".join(body[idx:].splitlines()[1:]).strip()
 
-PRIORITY_ONLY_RE = re.compile(r"(?i)^[\s\-*\[\]x]*(?:the\s+)?boss?\b[^:]*:\s*(?:set\s+(?:the\s+)?priority|(?:the\s+)?priority(?:\s+call)?)\W*$"
-                              r"|^[\s\-*\[\]x]*@hgosalia\s*:\s*(?:set\s+(?:the\s+)?priority|(?:the\s+)?priority(?:\s+call)?)\W*$")
+
+PRIORITY_ONLY_RE = re.compile(
+    r"(?i)^[\s\-*\[\]x]*(?:the\s+)?boss?\b[^:]*:\s*(?:set\s+(?:the\s+)?priority|(?:the\s+)?priority(?:\s+call)?)\W*$"
+    r"|^[\s\-*\[\]x]*@hgosalia\s*:\s*(?:set\s+(?:the\s+)?priority|(?:the\s+)?priority(?:\s+call)?)\W*$"
+)
+
 
 def boss_line_is_open_item(line):
     """A line is an open Boss item when it names him, is not checked, and asks for more than a bare priority call.
@@ -55,6 +115,7 @@ def boss_line_is_open_item(line):
     if not ("the boss" in low or "@" + BOSS.lower() in low) or "[x]" in low:
         return False
     return not PRIORITY_ONLY_RE.match(line.strip())
+
 
 def boss_has_action_item(bodies):
     """True when the latest non-empty Action Items block names the Boss as the owner of an open item.
@@ -70,7 +131,9 @@ def boss_has_action_item(bodies):
         return any(boss_line_is_open_item(ln) for ln in block.splitlines())
     return False
 
+
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
+
 
 def open_blockers(issue, open_nums):
     """Numbers named by 'blocked by #N' or 'depends on #N' (same repo) that are still open as an issue or PR."""
@@ -84,11 +147,12 @@ def open_blockers(issue, open_nums):
                 found.add(n)
     return found
 
+
 def lane_for_issue(issue, branches, open_nums=frozenset()):
     if issue["state"] != "OPEN":
         return "Done"
     bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
-    names = {l["name"] for l in issue["labels"]["nodes"]}
+    names = {lbl["name"] for lbl in issue["labels"]["nodes"]}
     if "digest" not in names and ("needs-human" in names or boss_has_action_item(bodies)):
         return "Blocked"
     if issue["assignees"]["totalCount"] > 0 and open_blockers(issue, open_nums):
@@ -102,6 +166,7 @@ def lane_for_issue(issue, branches, open_nums=frozenset()):
         return "Ready"
     return "Backlog"
 
+
 def lane_for_pr(pr):
     if pr["state"] != "OPEN":
         return "Done"
@@ -109,6 +174,7 @@ def lane_for_pr(pr):
     if not pr["isDraft"] and "APPROVED" in states and "CHANGES_REQUESTED" not in states:
         return "Blocked"
     return "In Review"
+
 
 def paged(query, path, **v):
     after, nodes = None, []
@@ -120,6 +186,7 @@ def paged(query, path, **v):
         if not d["pageInfo"]["hasNextPage"]:
             return nodes
         after = d["pageInfo"]["endCursor"]
+
 
 PROJ = """query($org:String!,$n:Int!){organization(login:$org){projectV2(number:$n){id
  field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}"""
@@ -134,9 +201,12 @@ REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  issues(states:OPEN,first:100){nodes{id number state body comments(last:20){nodes{body}} assignees{totalCount} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
  pullRequests(states:OPEN,first:100){nodes{id number state isDraft latestReviews(first:10){nodes{state}}}}}}"""
-ADD = """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
+ADD = (
+    """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
+)
 SET = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
  fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
+
 
 def main():
     org, num = os.environ.get("ORG", "hothsys"), int(os.environ.get("PROJECT_NUMBER", "2"))
@@ -147,7 +217,9 @@ def main():
         if need not in opts:
             sys.exit(f"::error::Status option missing: {need}")
     if "Blocked" not in opts:
-        print("note: no Blocked status on the board, so items that need the Boss stay in their usual lane")
+        print(
+            "note: no Blocked status on the board, so items that need the Boss stay in their usual lane"
+        )
     cards = {}  # content id -> (item id, current lane, content state)
     for it in paged(ITEMS, ["organization", "projectV2", "items"], org=org, n=num):
         c = it.get("content") or {}
@@ -160,26 +232,111 @@ def main():
             continue
         d = gql(REPO, org=org, name=r["name"])["repository"]
         branches = {int(m.group(1)) for b in d["refs"]["nodes"] if (m := BRANCH.match(b["name"]))}
-        open_nums = {i["number"] for i in d["issues"]["nodes"]} | {pr["number"] for pr in d["pullRequests"]["nodes"]}
+        open_nums = {i["number"] for i in d["issues"]["nodes"]} | {
+            pr["number"] for pr in d["pullRequests"]["nodes"]
+        }
         for i in d["issues"]["nodes"]:
-            want[i["id"]] = (f'{r["name"]}#{i["number"]}', lane_for_issue(i, branches, open_nums))
+            lane = lane_for_issue(i, branches, open_nums)
+            ev = hashlib.sha1(
+                json.dumps(
+                    {
+                        "lane": lane,
+                        "state": i["state"],
+                        "labels": sorted(lbl["name"] for lbl in i["labels"]["nodes"]),
+                        "bodies": [i.get("body")] + [c.get("body") for c in i["comments"]["nodes"]],
+                        "assignees": i["assignees"]["totalCount"],
+                        "prs": sorted(
+                            p["state"] for p in i["closedByPullRequestsReferences"]["nodes"]
+                        ),
+                        "branch": i["number"] in branches,
+                    },
+                    sort_keys=True,
+                    default=str,
+                ).encode()
+            ).hexdigest()
+            want[i["id"]] = (f"{r['name']}#{i['number']}", lane, ev)
         for pr in d["pullRequests"]["nodes"]:
-            want[pr["id"]] = (f'{r["name"]}#{pr["number"]} (PR)', lane_for_pr(pr))
+            lane = lane_for_pr(pr)
+            ev = hashlib.sha1(
+                json.dumps(
+                    {
+                        "lane": lane,
+                        "state": pr["state"],
+                        "draft": pr["isDraft"],
+                        "reviews": sorted(r["state"] for r in pr["latestReviews"]["nodes"]),
+                    },
+                    sort_keys=True,
+                ).encode()
+            ).hexdigest()
+            want[pr["id"]] = (f"{r['name']}#{pr['number']} (PR)", lane, ev)
     # cards whose item has closed or merged since: Done
-    for cid, (item, lane, state) in cards.items():
+    for cid, (item, _lane, state) in cards.items():
         if cid not in want and state != "OPEN":
-            want[cid] = (item, "Done")
+            want[cid] = (item, "Done", "closed")
     if "Blocked" not in opts:
-        want = {c: (l, "In Review" if lane == "Blocked" and l.endswith("(PR)") else ("Ready" if lane == "Blocked" else lane)) for c, (l, lane) in want.items()}
-    added = moved = 0
-    for cid, (label, lane) in want.items():
+        want = {
+            c: (
+                item_label,
+                "In Review"
+                if lane == "Blocked" and item_label.endswith("(PR)")
+                else ("Ready" if lane == "Blocked" else lane),
+                ev,
+            )
+            for c, (item_label, lane, ev) in want.items()
+        }
+    state, reset = load_state()
+    now = int(time.time())
+    if reset:
+        print(
+            "FLAG board-state-reset: card history missing (cache eviction); cooldowns and flip counts start fresh"
+        )
+        state["flags"].append({"at": now, "kind": "board-state-reset"})
+    held = added = moved = 0
+    for cid, (label, lane, ev) in want.items():
+        st = state["cards"].get(cid)
         if cid in cards:
             item, cur, _ = cards[cid]
             if cur == lane:
+                if st is not None:
+                    st["evidence"] = ev
+                else:
+                    state["cards"][cid] = {
+                        "lane": lane,
+                        "prev": None,
+                        "moved_at": 0,
+                        "evidence": ev,
+                        "flips": [],
+                    }
+                continue
+            verdict = should_move(st, cur, lane, ev, now)
+            if verdict != "move":
+                held += 1
+                print(f"hold {label}: {cur} -> {lane} ({verdict})")
+                if verdict == "flip-cap":
+                    print(f"FLAG flip-cap {label}: 3 moves in 24 hours, holding {cur}")
+                    state["flags"].append({"at": now, "kind": "flip-cap", "card": label})
                 continue
             action = f"move {label}: {cur} -> {lane}"
+            prev = cur
+            flips = (
+                ([t for t in st.get("flips", []) if now - t < FLIP_WINDOW] + [now]) if st else [now]
+            )
+            state["cards"][cid] = {
+                "lane": lane,
+                "prev": prev,
+                "moved_at": now,
+                "evidence": ev,
+                "flips": flips,
+            }
         else:
             item, action = None, f"add {label} -> {lane}"
+            state["cards"][cid] = {
+                "lane": lane,
+                "prev": None,
+                "moved_at": now,
+                "evidence": ev,
+                "flips": [],
+            }
         print(action)
         if DRY:
             continue
@@ -189,7 +346,13 @@ def main():
         else:
             moved += 1
         gql(SET, p=pid, i=item, f=fid, o=opts[lane])
-    print(f"board sync done: {added} added, {moved} moved, {len(want)} tracked" + (" (dry run)" if DRY else ""))
+    state["flags"] = state["flags"][-50:]
+    save_state(state)
+    print(
+        f"board sync done: {added} added, {moved} moved, {held} held, {len(want)} tracked"
+        + (" (dry run)" if DRY else "")
+    )
+
 
 if __name__ == "__main__":
     try:
