@@ -44,19 +44,30 @@ def action_block(body):
         return None
     return "\n".join(body[idx:].splitlines()[1:]).strip()
 
+PRIORITY_ONLY_RE = re.compile(r"(?i)^[\s\-*\[\]x]*(?:the\s+)?boss?\b[^:]*:\s*(?:set\s+(?:the\s+)?priority|(?:the\s+)?priority(?:\s+call)?)\W*$"
+                              r"|^[\s\-*\[\]x]*@hgosalia\s*:\s*(?:set\s+(?:the\s+)?priority|(?:the\s+)?priority(?:\s+call)?)\W*$")
+
+def boss_line_is_open_item(line):
+    """A line is an open Boss item when it names him, is not checked, and asks for more than a bare priority call.
+    Priority is set on the board, so a line that only asks for it ('The Boss (@hgosalia): priority call.')
+    does not park the issue in Blocked."""
+    low = line.lower()
+    if not ("the boss" in low or "@" + BOSS.lower() in low) or "[x]" in low:
+        return False
+    return not PRIORITY_ONLY_RE.match(line.strip())
+
 def boss_has_action_item(bodies):
     """True when the latest non-empty Action Items block names the Boss as the owner of an open item.
     bodies run oldest to newest. A comment with no block, an empty block, or one of our own nudges says nothing
     about the Boss, so it does not clear an open item. A block that has content but no Boss item (for example
-    'None') does clear it."""
+    'None') does clear it. A line that only asks for a priority call is not an open item."""
     for body in reversed(bodies):
         if not body or NUDGE_MARK in body:
             continue
         block = action_block(body)
         if not block:
             continue
-        return any(("the boss" in ln.lower() or "@" + BOSS.lower() in ln.lower()) and "[x]" not in ln.lower()
-                   for ln in block.splitlines())
+        return any(boss_line_is_open_item(ln) for ln in block.splitlines())
     return False
 
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
