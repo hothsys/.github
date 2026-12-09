@@ -37,6 +37,9 @@ check("branchless 25h after the assignee's own reply: nudged again (activity tim
 check("branchless 5h after the assignee's own reply: no nudge", n.decide_nudge(nb, now, ago(5), None, dcfg), None)
 check("branchless nudge text asks to start or say what blocks", "start the work" in n.nudge_text("mindfazer", 30, dcfg, True), True)
 check("branch nudge text asks for status", "short status" in n.nudge_text("mindfazer", 30, dcfg, False), True)
+check("reviewer nudge text asks for the review", "waiting on your review" in n.nudge_text("VetchTheSpy", 30, dcfg, False, reviewer=True), True)
+check("reviewer nudge action item is the review", "- [ ] Review the PR." in n.nudge_text("VetchTheSpy", 30, dcfg, False, reviewer=True), True)
+check("author nudge action item stays a status", "- [ ] Post a status update." in n.nudge_text("mindfazer", 30, dcfg, False), True)
 boss_item = {"body": "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"}
 check("waiting on the Boss: not nudged", n.waiting_on_boss(boss_item, [{"body": "ok\n\nAction items\n"}]), True)
 check("not waiting on the Boss", n.waiting_on_boss({"body": "x"}, []), False)
