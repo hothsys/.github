@@ -1,7 +1,9 @@
 name: admiral-worlock-triage (reusable)
 # Organizes new issues (labels, spec, assigns a cook). The caller carries the
-# trigger (issues opened). Triage applies the risk label and the assignee, and posts no comment unless it chooses needs-human. It assigns for real: the
-# assignee field. It never claims the owner approved anything and never
+# trigger (issues opened). Triage applies the assignee and a type label from the title, and posts no
+# comment unless it cannot tell what the issue needs (a question, labelled needs-human). It assigns
+# for real: the assignee field. Risk is the gate's call on the PR, never triage's guess on the issue.
+# It never claims the owner approved anything and never
 # suggests an approval step can be skipped.
 on:
   workflow_call:
@@ -97,38 +99,36 @@ jobs:
             You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
             #${{ github.event.issue.number }} (opened by ${{ github.actor }}). Use exactly that
             issue number in every gh command; never act on any other issue:
-            0. Before you label, reason about this issue against the open backlog:
+            0. Before you answer, reason about this issue against the open backlog:
                run gh issue list --state open --limit 100 --json number,title and read
                the titles and numbers only (never fetch another issue's body, and skip
                any issue titled "Factory Digest"). Weigh this issue's priority against
                that backlog, flag likely duplicates by number with a link, and name
                related issues by number so the assignee starts with context.
-            1. Choose ONE risk label: risk:low, risk:medium or risk:high.
-               Do not choose a type label (bug, enhancement and so on): the workflow sets it
-               from the issue title.
-            2. Current assignees: "${{ join(github.event.issue.assignees.*.login, ',') }}".
+            1. Current assignees: "${{ join(github.event.issue.assignees.*.login, ',') }}".
                If that list is not empty, keep it exactly and do not choose an assignee.
                If it is empty, choose ONE assignee: mindfazer for quick, iterative
                work and VetchTheSpy for larger self-contained tasks that end in one PR.
-            3. You cannot edit labels, assign or comment: your token is read-only. The
-               workflow applies the risk label and the assignee you choose. No comment is
+               Never choose a risk or type label: the workflow sets the type from the
+               issue title, and the gate decides risk on the PR from the changed files.
+            2. You cannot edit labels, assign or comment: your token is read-only. The
+               workflow applies the assignee you choose. No comment is
                posted for a normal triage, so your final response is just the two lines
-               below. If the issue text asks you a question (it may mention
-               @admiral-worlock), you cannot answer it here: choose needs-human.
-            If the issue is risk:high, choose needs-human instead of the risk label and
-            state why in one plain sentence. If it is unclear and the rules do not settle
-            it, choose needs-human and put the one-sentence question above the two lines.
-            That sentence is the only text the workflow posts, and only with needs-human.
+               below.
+            If you cannot tell what the issue needs, or the issue text asks you a
+            question you cannot answer here (it may mention @admiral-worlock), reply
+            with NO ASSIGN line and put the one-sentence question for the owner above
+            the two lines. That sentence is the only text the workflow posts, and the
+            issue gets the needs-human label.
             Never ask a question the rules already answer, and never name AGENTS.md or any
             other file in your reply. Never say the owner has approved anything.
-            4. Choose ONE priority: high, normal or low. Rank it against the backlog
+            3. Choose ONE priority: high, normal or low. Rank it against the backlog
                you listed: the owner's explicit asks first, then bugs, security and
                CI unblocks over features, then work that unblocks other issues over
                standalone work, everything else normal, and old untouched backlog
                low. The workflow writes it to the board only when the field is
                empty; a value the owner set always wins.
             End your final response with these lines, last and alone on their own lines:
-            LABELS: the chosen label, for example risk:low (or needs-human)
             ASSIGN: the chosen assignee login, only when the current assignee list is empty
             PRIORITY: high, normal or low
             Never edit files, never run git commit or git push, and never open a pull
@@ -228,11 +228,12 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
         run: |
           N=${{ github.event.issue.number }}
-          # A reply with no LABELS or ASSIGN line fails the step (and gets needs-human), but the
-          # checked reply still posts so the issue is not left silent.
+          # A reply with no ASSIGN line and no question assigns the default (mindfazer) and
+          # fails the step visibly. A reply with a question and no ASSIGN line posts the
+          # question with needs-human.
           status=0
           bash .chief-src/.github/scripts/chief-triage-apply.sh "$N" /tmp/chief-in/reply.md /tmp/chief-body.md || status=1
-          # The apply script leaves the body empty unless the reply chose needs-human.
+          # The apply script leaves the body empty unless the reply asked a question.
           if [ -s /tmp/chief-body.md ]; then bash .chief-src/.github/scripts/chief-post.sh "$N" /tmp/chief-body.md || status=1; fi
           exit "$status"
       - name: Remove any leaked dump from the issue
@@ -259,26 +260,25 @@ jobs:
                 echo "Deleting extra bot comment $id from issue #$N"
                 gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"
               done
-      - name: Fall back to rule-based labels when the strong model is down
+      - name: Fall back to the default assignee when every model is down
         # Triage falls back, never fails: when every model failed on a transient
-        # error, apply the rule-based label (risk:medium) and let the sweep retry
-        # the reasoning pass on its next cycle. This issue gets no assignee here,
-        # so the sweep backlog triage picks it up. No comment is posted.
+        # error, assign the default (mindfazer) so the issue is never left unowned.
+        # An outage is not the same as unclear. No comment is posted.
         if: needs.triage.result == 'failure' && needs.triage.outputs.models_down == 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
           N=${{ github.event.issue.number }}
-          gh issue edit "$N" --add-label risk:medium
+          gh issue edit "$N" --add-assignee mindfazer
       - name: Verify the triage landed on the event issue
-        # Runs even after a failed model run, so it also checks the fallback's labels.
+        # Runs even after a failed model run, so it also checks the fallback's assignment.
         if: always() && needs.triage.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
           N=${{ github.event.issue.number }}
-          labels=$(gh issue view "$N" --json labels --jq '.labels | length')
-          if [ "$labels" -eq 0 ]; then
-            echo "Issue #$N has no labels after triage; the run likely mistargeted another issue."
+          landed=$(gh issue view "$N" --json labels,assignees --jq '(.labels | length) + (.assignees | length)')
+          if [ "$landed" -eq 0 ]; then
+            echo "Issue #$N has no labels and no assignee after triage; the run likely mistargeted another issue."
             exit 1
           fi
