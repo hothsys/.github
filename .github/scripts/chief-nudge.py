@@ -74,12 +74,17 @@ def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
         if idle >= need: return login, idle
     return None
 
-def nudge_text(login, idle, cfg, branchless=False):
+def nudge_text(login, idle, cfg, branchless=False, reviewer=False):
     if branchless:
         line = "No branch or PR yet after about %d hours. @%s, start the work (branch type/issue-N-description, PR with Closes), or say what blocks you." % (int(idle), login)
+        action = "Post a status update."
+    elif reviewer:
+        line = "No activity for about %d hours. @%s, this PR is waiting on your review, or say if you are blocked." % (int(idle), login)
+        action = "Review the PR."
     else:
         line = "No activity for about %d hours. @%s, please post a short status, or say if you are blocked." % (int(idle), login)
-    return "\n".join([MARK, line, "", "## Action Items", "- [ ] Post a status update."])
+        action = "Post a status update."
+    return "\n".join([MARK, line, "", "## Action Items", "- [ ] " + action])
 
 # ---------- GitHub I/O ----------
 def gh(args, check=True):
@@ -129,7 +134,8 @@ def main():
             res = decide_nudge(item, now, act, last_nudge(comments, cfg["bot"]), cfg)
             if not res: continue
             login, idle = res
-            body = nudge_text(login, idle, cfg, branchless)
+            reviewer = item["is_pr"] and any(r["login"] == login for r in item.get("requested_reviewers", []))
+            body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
             print("#%d: nudging @%s (idle %.1f h)" % (n, login, idle))
             if not dry:
                 gh(["api", "-X", "POST", "repos/%s/issues/%d/comments" % (repo, n), "-f", "body=" + body])
