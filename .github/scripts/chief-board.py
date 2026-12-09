@@ -347,7 +347,8 @@ def main():
             moved += 1
         gql(SET, p=pid, i=item, f=fid, o=opts[lane])
     state["flags"] = state["flags"][-50:]
-    save_state(state)
+    if not DRY:
+        save_state(state)
     print(
         f"board sync done: {added} added, {moved} moved, {held} held, {len(want)} tracked"
         + (" (dry run)" if DRY else "")
