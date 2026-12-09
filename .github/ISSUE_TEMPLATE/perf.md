@@ -10,3 +10,8 @@ labels: performance
 
 ### ⚡ Proposed Optimization
 <!-- How will it get faster or lighter? What is the expected gain? -->
+
+### ✅ Acceptance Criteria
+<!-- Numbered, verifiable conditions for "done". Leave empty for a minor change (typo, comment, one-line tweak). -->
+
+1.

@@ -10,3 +10,8 @@ labels: refactor
 
 ### 🛠️ Proposed Changes
 <!-- How do you plan to restructure the code? What are the benefits? -->
+
+### ✅ Acceptance Criteria
+<!-- Numbered, verifiable conditions for "done". Leave empty for a minor change (typo, comment, one-line tweak). -->
+
+1.
