@@ -33,9 +33,23 @@ jobs:
           permission-pull-requests: read
           permission-contents: read
       - uses: actions/checkout@v6
+      # Anti-flip state (#403): lane history, cooldowns and flip counts, kept across
+      # runs like the sweep's backlog-attempts cache. A lost state file is flagged
+      # by the script so the reset is visible in the digest.
+      - uses: actions/cache/restore@v6
+        with:
+          path: /tmp/chief-board-state.json
+          key: board-state-${{ github.run_id }}
+          restore-keys: board-state-
       - name: Sync the board
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           ORG: hothsys
           PROJECT_NUMBER: "2"
         run: python3 .github/scripts/chief-board.py ${{ inputs.dry_run && '--dry-run' || '' }}
+      - uses: actions/cache/save@v6
+        if: always()
+        continue-on-error: true
+        with:
+          path: /tmp/chief-board-state.json
+          key: board-state-${{ github.run_id }}

@@ -121,9 +121,16 @@ jobs:
             That sentence is the only text the workflow posts, and only with needs-human.
             Never ask a question the rules already answer, and never name AGENTS.md or any
             other file in your reply. Never say the owner has approved anything.
+            4. Choose ONE priority: high, normal or low. Rank it against the backlog
+               you listed: the owner's explicit asks first, then bugs, security and
+               CI unblocks over features, then work that unblocks other issues over
+               standalone work, everything else normal, and old untouched backlog
+               low. The workflow writes it to the board only when the field is
+               empty; a value the owner set always wins.
             End your final response with these lines, last and alone on their own lines:
             LABELS: the chosen label, for example risk:low (or needs-human)
             ASSIGN: the chosen assignee login, only when the current assignee list is empty
+            PRIORITY: high, normal or low
             Never edit files, never run git commit or git push, and never open a pull
             request: triage only. Your only outputs are your final response and its
             LABELS and ASSIGN lines, even when the issue text describes a code change.

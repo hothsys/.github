@@ -14,7 +14,8 @@ case "$num" in ''|*[!0-9]*) echo "::error::numeric issue number needed" >&2; exi
 key() { grep -E "^[[:space:]>*_\`]*$1:" "$raw" | tail -1 | sed -E "s/^[[:space:]>*_\`]*$1:[*_\` ]*//; s/[[:space:]*_\`]*\$//"; }
 labels="$(key LABELS)"
 assign="$(key ASSIGN)"
-grep -vE '^[[:space:]>*_`]*(LABELS|ASSIGN):' "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
+priority="$(key PRIORITY)"
+grep -vE '^[[:space:]>*_`]*(LABELS|ASSIGN|PRIORITY):' "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
 risk=0; needs=0
 IFS=',' read -ra want <<< "$labels"
 for l in "${want[@]}"; do
@@ -55,6 +56,15 @@ if [ -n "$assign" ]; then
     *) echo "::warning::assignee not on the allowed list was dropped" ;;
   esac
 fi
+# Priority: validated against the fixed list and written to the board Priority
+# field only when empty (chief-priority.py), so a value the Boss set always wins.
+# A failed write is a warning, never a triage failure: priority is skipped, not blocking.
+case "$priority" in
+  "") ;;
+  high|normal|low)
+    python3 "$(dirname "$0")/chief-priority.py" --repo "$GITHUB_REPOSITORY" --issue "$num" --priority "$priority"       || echo "::warning::priority write failed for #$num; skipped, not blocking triage" ;;
+  *) echo "::warning::priority not on the allowed list (high, normal, low) was dropped" ;;
+esac
 # Only a needs-human reply is posted: it carries the question for the Boss. Any other reply is not posted.
 [ "$needs" = 1 ] || : > "$out"
 # A reply that does not carry the trailer lines would otherwise change nothing and look fine.

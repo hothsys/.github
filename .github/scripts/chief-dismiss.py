@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Admiral Worlock CodeQL dismissal, one-tap approval (#403). NO AI.
+
+A dismissal question on a PR (from an agent or Admiral: the alert, the rule, why
+it is a false positive) is approved when the owner gives it a thumbs-up reaction
+or answers with a reply that starts with "yes". Only then, and only for the rule
+ids the question names, are the open alerts on the PR head ref dismissed through
+the code-scanning API with the false-positive reason, followed by one line on
+the PR saying what was dismissed.
+
+Guards: only the owner's own account counts, only a reaction on that question
+comment or his "yes" reply after it counts, and only false-positive dismissals
+go this route. A real finding or any doubt stays a typed needs-human decision.
+Known limit: issue comments are flat, so the "yes" path can only check that his
+reply came after the question, not that it answers it; the thumbs-up path is
+bound to the exact question comment. When a PR carries more than one open
+question, wait for the thumbs-up.
+
+Environment: GH_TOKEN (App token; Code scanning alerts: write or the dismissals are
+skipped with a warning), REPO (owner/name), BOSS_LOGIN (hgosalia).
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+REPO = os.environ["REPO"]
+BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
+AGENTS = {"mindfazer", "VetchTheSpy", "admiral-worlock[bot]"}
+DONE_MARK = "admiral-worlock-dismissal-done"
+QUESTION_RE = re.compile(r"dismiss", re.I)
+ALERT_RE = re.compile(r"codeql|code scanning|alert", re.I)
+YES_RE = re.compile(r"^\s*yes\b", re.I)
+RULE_RE = re.compile(r"\b(?:py|js|actions|rb|go|java|cpp|cs|swift|kotlin|rust)/[a-z0-9-]+")
+
+
+def api(path, method="GET", payload=None, quiet=False):
+    cmd = ["gh", "api", "-X", method, path]
+    if payload is not None:
+        cmd += ["--input", "-"]
+    r = subprocess.run(
+        cmd,
+        input=json.dumps(payload) if payload is not None else None,
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0:
+        if not quiet:
+            raise RuntimeError((r.stderr or r.stdout).strip()[:300])
+        return None
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+def find_questions(comments):
+    """Dismissal questions from the agents, newest last, skipping answered ones.
+    The DONE marker is scoped per question, so a second question on the same PR
+    still gets its own round."""
+    done_ids = {
+        m.group(1)
+        for c in comments
+        for m in [re.search(DONE_MARK + r"-(\d+)", c.get("body") or "")]
+        if m
+    }
+    out = []
+    for c in comments:
+        body = c.get("body") or ""
+        if str(c["id"]) in done_ids or DONE_MARK in body:
+            continue
+        if c["user"]["login"] in AGENTS and QUESTION_RE.search(body) and ALERT_RE.search(body):
+            out.append(c)
+    return out
+
+
+def approved(pr_comments, question):
+    """The owner's thumbs-up on the question, or his 'yes' reply after it."""
+    reacts = api(f"repos/{REPO}/issues/comments/{question['id']}/reactions", quiet=True) or []
+    for r in reacts:
+        if r["user"]["login"] == BOSS and r["content"] == "+1":
+            return "thumbs-up"
+    for c in pr_comments:
+        if (
+            c["user"]["login"] == BOSS
+            and c["created_at"] > question["created_at"]
+            and YES_RE.match(c.get("body") or "")
+        ):
+            return "yes reply"
+    return None
+
+
+def dismiss_for(pr, question, how):
+    alerts = api(
+        f"repos/{REPO}/code-scanning/alerts?state=open&ref=refs/pull/{pr['number']}/head&per_page=100",
+        quiet=True,
+    )
+    if alerts is None:
+        print(
+            f"::warning::could not read code-scanning alerts for PR #{pr['number']} (App needs Code scanning alerts: write); skipped"
+        )
+        return
+    rules = set(RULE_RE.findall(question.get("body") or ""))
+    if not rules:
+        print(
+            f"::warning::dismissal question on PR #{pr['number']} names no rule ids; refusing to dismiss every open alert"
+        )
+        return
+    todo = [a for a in alerts if a["rule"]["id"] in rules]
+    if not todo:
+        print(
+            f"PR #{pr['number']}: approval found but no open alert matches the question; nothing to dismiss"
+        )
+        return
+    for a in todo:
+        r = api(
+            f"repos/{REPO}/code-scanning/alerts/{a['number']}",
+            "PATCH",
+            {
+                "state": "dismissed",
+                "dismissed_reason": "false positive",
+                "dismissed_comment": f"Authorized by {BOSS} {how} on the dismissal question (PR #{pr['number']}, comment {question['id']}), one-tap rule from .github#403.",
+            },
+            quiet=True,
+        )
+        if r is None:
+            print(
+                f"::warning::dismissal of alert {a['number']} failed (App needs Code scanning alerts: write); skipped"
+            )
+            return
+        print(f"dismissed alert {a['number']} ({a['rule']['id']})")
+    rules_txt = ", ".join(sorted({a["rule"]["id"] for a in todo}))
+    api(
+        f"repos/{REPO}/issues/{pr['number']}/comments",
+        "POST",
+        {
+            "body": f"<!-- {DONE_MARK}-{question['id']} -->\nDismissed: {len(todo)} alert{'s' if len(todo) != 1 else ''} "
+            f"({rules_txt}) as false positives, authorized by the owner's {how} on the dismissal question.\n\n"
+            f"## Action Items\n- [ ] None."
+        },
+    )
+
+
+def main():
+    prs = api(f"repos/{REPO}/pulls?state=open&per_page=50")
+    for pr in prs:
+        comments = api(f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
+        for q in find_questions(comments):
+            how = approved(comments, q)
+            if how:
+                print(
+                    f"PR #{pr['number']}: dismissal question {q['id']} approved by {BOSS} ({how})"
+                )
+                dismiss_for(pr, q, how)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as e:
+        print(f"::error::dismissal pass failed: {e}")
+        sys.exit(1)
