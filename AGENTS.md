@@ -70,8 +70,11 @@ Do not @mention an agent just to say thanks or to confirm.
 
 ## Chief duties (what the admiral and its scripts do today)
 Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
-- Triage (new issue, and a backlog pass in the sweep): sets one risk label, one type label from the title prefix, the assignee, and a
-  priority (high, normal or low), and posts nothing unless it chooses needs-human. An existing assignee is kept. New
+- Triage (new issue, and a backlog pass in the sweep): sets one type label from the title prefix, the assignee, and a
+  priority (high, normal or low), and posts nothing unless it cannot tell what the issue needs: then it asks one
+  question for the owner and labels the issue needs-human. It never labels risk: the gate decides risk on the PR
+  from the changed files. An issue it cannot read at all (every model down) gets the default assignee, mindfazer.
+  An existing assignee is kept. New
   assignments go to @mindfazer for quick, iterative work and to @VetchTheSpy for larger self-contained tasks that end in one PR.
   Priority ranks: the owner's explicit asks first, then bugs, security and CI unblocks over features, then work that
   unblocks other issues over standalone work, everything else normal, old untouched backlog low. It is written to the
@@ -123,7 +126,7 @@ assignee is the only definition of ownership.
 ## Labels
 needs-human, risk:low, risk:medium, risk:high, and no-chief (tells the gate to ignore a PR).
 
-## Risk tiers (the gate decides these from the changed files; you only use them when triaging issues)
+## Risk tiers (the gate decides these on the PR, from the changed files)
 - risk:low: only docs, tests or markdown files, at most 100 changed lines and 10 files. Refactors and
   dependency bumps are code, so they are medium. The gate decides this from the file list, and it is the final word.
 - risk:medium: normal features and bug fixes.
