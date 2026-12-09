@@ -12,7 +12,7 @@ Guards: only the owner's own account counts, only a reaction on that question
 comment or his "yes" reply after it counts, and only false-positive dismissals
 go this route. A real finding or any doubt stays a typed needs-human decision.
 
-Environment: GH_TOKEN (App token; Security events: write or the dismissals are
+Environment: GH_TOKEN (App token; Code scanning alerts: write or the dismissals are
 skipped with a warning), REPO (owner/name), BOSS_LOGIN (hgosalia).
 """
 
@@ -83,7 +83,7 @@ def dismiss_for(pr, question, how):
     )
     if alerts is None:
         print(
-            f"::warning::could not read code-scanning alerts for PR #{pr['number']} (App needs Security events: write); skipped"
+            f"::warning::could not read code-scanning alerts for PR #{pr['number']} (App needs Code scanning alerts: write); skipped"
         )
         return
     rules = set(RULE_RE.findall(question.get("body") or ""))
@@ -106,7 +106,7 @@ def dismiss_for(pr, question, how):
         )
         if r is None:
             print(
-                f"::warning::dismissal of alert {a['number']} failed (App needs Security events: write); skipped"
+                f"::warning::dismissal of alert {a['number']} failed (App needs Code scanning alerts: write); skipped"
             )
             return
         print(f"dismissed alert {a['number']} ({a['rule']['id']})")
