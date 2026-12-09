@@ -11,6 +11,10 @@ the PR saying what was dismissed.
 Guards: only the owner's own account counts, only a reaction on that question
 comment or his "yes" reply after it counts, and only false-positive dismissals
 go this route. A real finding or any doubt stays a typed needs-human decision.
+Known limit: issue comments are flat, so the "yes" path can only check that his
+reply came after the question, not that it answers it; the thumbs-up path is
+bound to the exact question comment. When a PR carries more than one open
+question, wait for the thumbs-up.
 
 Environment: GH_TOKEN (App token; Code scanning alerts: write or the dismissals are
 skipped with a warning), REPO (owner/name), BOSS_LOGIN (hgosalia).
@@ -50,14 +54,23 @@ def api(path, method="GET", payload=None, quiet=False):
 
 
 def find_questions(comments):
-    """Dismissal questions from the agents, newest last, skipping answered ones."""
-    done = any(DONE_MARK in (c.get("body") or "") for c in comments)
+    """Dismissal questions from the agents, newest last, skipping answered ones.
+    The DONE marker is scoped per question, so a second question on the same PR
+    still gets its own round."""
+    done_ids = {
+        m.group(1)
+        for c in comments
+        for m in [re.search(DONE_MARK + r"-(\d+)", c.get("body") or "")]
+        if m
+    }
     out = []
     for c in comments:
         body = c.get("body") or ""
+        if str(c["id"]) in done_ids or DONE_MARK in body:
+            continue
         if c["user"]["login"] in AGENTS and QUESTION_RE.search(body) and ALERT_RE.search(body):
             out.append(c)
-    return [] if done else out
+    return out
 
 
 def approved(pr_comments, question):
@@ -87,7 +100,12 @@ def dismiss_for(pr, question, how):
         )
         return
     rules = set(RULE_RE.findall(question.get("body") or ""))
-    todo = [a for a in alerts if not rules or a["rule"]["id"] in rules]
+    if not rules:
+        print(
+            f"::warning::dismissal question on PR #{pr['number']} names no rule ids; refusing to dismiss every open alert"
+        )
+        return
+    todo = [a for a in alerts if a["rule"]["id"] in rules]
     if not todo:
         print(
             f"PR #{pr['number']}: approval found but no open alert matches the question; nothing to dismiss"
@@ -115,7 +133,7 @@ def dismiss_for(pr, question, how):
         f"repos/{REPO}/issues/{pr['number']}/comments",
         "POST",
         {
-            "body": f"<!-- {DONE_MARK} -->\nDismissed: {len(todo)} alert{'s' if len(todo) != 1 else ''} "
+            "body": f"<!-- {DONE_MARK}-{question['id']} -->\nDismissed: {len(todo)} alert{'s' if len(todo) != 1 else ''} "
             f"({rules_txt}) as false positives, authorized by the owner's {how} on the dismissal question.\n\n"
             f"## Action Items\n- [ ] None."
         },
