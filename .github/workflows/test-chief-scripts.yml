@@ -30,8 +30,12 @@ on:
       - tests/test_chief_gate_how_to_test.py
       - tests/test_chief_gate_stage3.py
       - tests/test_chief_gate_status_text.py
+      - tests/test_chief_policy.py
       - tests/test_chief_unblock.py
       - .github/workflows/reusable-chief-digest.yml
+      - .github/workflows/reusable-chief-policy.yml
+      - .github/workflows/chief-policy.yml
+      - .github/chief-policy.json
       - tests/test_chief_close_old_digests.sh
       - .github/scripts/move-tag.sh
       - tests/test_move_tag.sh
@@ -66,6 +70,7 @@ jobs:
       - run: python3 tests/test_chief_gate_how_to_test.py
       - run: python3 tests/test_chief_gate_stage3.py
       - run: python3 tests/test_chief_gate_status_text.py
+      - run: python3 tests/test_chief_policy.py
       - run: python3 tests/test_chief_unblock.py
       - run: bash tests/test_chief_close_old_digests.sh
       - run: bash tests/test_move_tag.sh
