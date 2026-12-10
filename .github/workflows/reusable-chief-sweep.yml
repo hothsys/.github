@@ -1,7 +1,7 @@
 name: admiral-worlock-sweep (reusable)
-# Hourly reminders for stuck work (NO AI, chief-nudge.py), merge conflict notices (NO AI, chief-conflicts.py), unblock notices (NO AI, chief.py unblock) and backlog triage. The daily
+# Hourly reminders for stuck work (NO AI, chief.py nudge), merge conflict notices (NO AI, chief-conflicts.py), unblock notices (NO AI, chief.py unblock) and backlog triage. The daily
 # digest lives in reusable-chief-digest.yml. The sweep job needs the org variables
-# INSTINCT_LOGIN and MUSE_LOGIN. chief-nudge.py is checked out from THIS repo at the
+# INSTINCT_LOGIN and MUSE_LOGIN. The nudge subcommand is checked out from THIS repo at the
 # commit the caller pinned, so script and workflow versions never drift.
 # `mode` is accepted for callers that still pass it. Only mode=digest is acted on, and
 # only by skipping: the digest no longer runs from here.
@@ -53,7 +53,7 @@ jobs:
           BOT_LOGIN: admiral-worlock[bot]
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
-        run: python3 .chief-src/.github/scripts/chief-nudge.py
+        run: python3 .chief-src/.github/scripts/chief.py nudge
 
       - name: Tell authors about merge conflicts
         env:

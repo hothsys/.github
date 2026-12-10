@@ -2,7 +2,7 @@
 import importlib.util, pathlib, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_nudge", root / ".github/scripts/chief-nudge.py")
+spec = importlib.util.spec_from_file_location("chief_nudge", root / ".github/scripts/chief/nudge.py")
 n = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(n)
 cfg = {"instinct": "mindfazer", "muse": "VetchTheSpy"}

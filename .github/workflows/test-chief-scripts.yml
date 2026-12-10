@@ -20,7 +20,6 @@ on:
       - .github/scripts/chief.py
       - .github/scripts/chief/**
       - tests/test_chief_cli.py
-      - .github/scripts/chief-nudge.py
       - tests/test_chief_nudge.py
       - .github/scripts/chief-gate.py
       - tests/test_chief_gate_bump.py
