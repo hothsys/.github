@@ -23,7 +23,7 @@ import statistics
 import subprocess
 import sys
 
-NOW = dt.datetime.now(dt.UTC)
+NOW = dt.datetime.now(dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 ORG = os.environ.get("ORG", "hothsys")
 BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
 STATE = os.environ.get("CHIEF_BOARD_STATE", "/tmp/chief-board-state.json")
@@ -55,7 +55,7 @@ def api(path, paginate=False):
 
 
 def ts(s):
-    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
 
 def median(xs):

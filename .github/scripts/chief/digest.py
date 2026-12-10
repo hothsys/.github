@@ -16,12 +16,20 @@ Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO
 BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
-import datetime as dt, html, json, os, re, subprocess, sys, urllib.error, urllib.request
+import datetime as dt
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
 
-NOW = dt.datetime.now(dt.timezone.utc)
+NOW = dt.datetime.now(dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
 def ts(s):
-    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
 def api(path, method="GET", body=None, paginate=True):
     cmd = ["gh", "api", "-X", method, path] + (["--paginate"] if paginate else []) if method == "GET" else ["gh", "api", "-X", method, path, "--input", "-"]
@@ -199,7 +207,7 @@ def compute(repo, boss, idle_h):
         label = f"#{n} {title(i['title'])}"
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
         open_issues.append(dict(i, _comments=comments))
-        needs_human = any(l.get("name") == "needs-human" for l in i.get("labels", []))  # the board shows these Blocked
+        needs_human = any(label.get("name") == "needs-human" for label in i.get("labels", []))  # the board shows these Blocked
         boss_turn = needs_human or last_action_item_is_boss([i.get("body")] + [c.get("body") for c in comments], boss)
         if not i.get("assignees") and not boss_turn:  # a Boss decision is already under Waiting on you
             no_owner.append(label + f" (open {int((NOW - ts(i['created_at'])).total_seconds() // 86400)}d)")
@@ -220,7 +228,6 @@ def section(repo, data, prose, boss):
     """
     merged, waiting, stuck, active, dep_merged, dep_wait, blocked, _linked, no_owner, failing, silent = data
     name = repo.split("/")[-1]
-    base = f"https://github.com/{repo}/issues/"
 
     # owner/repo#N links to the named repo; a bare #N links to this repo.
     REF = re.compile(r"(?<![\w./-])(?:([A-Za-z0-9][\w.-]*/[\w.-]+))?#(\d+)")
@@ -256,8 +263,10 @@ def section(repo, data, prose, boss):
     if active:
         add("In progress", active)
     n = len(sections) + 1
-    sections.append(f"{n}. Dependabot: merged {', '.join(md_link('#%d' % p['number']) for p in dep_merged) or 'none'}; waiting {', '.join(md_link(w) for w in dep_wait) or 'none'}")
-    lines = [f"<!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", ""] + sections
+    merged = ", ".join(md_link(f'#{p["number"]:d}') for p in dep_merged) or "none"
+    waiting = ", ".join(md_link(w) for w in dep_wait) or "none"
+    sections.append(f"{n}. Dependabot: merged {merged}; waiting {waiting}")
+    lines = [f"<!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", "", *sections]
     if prose:
         lines += ["", md_link(prose)]
     return "\n".join(lines)
@@ -351,7 +360,8 @@ def main():
     base = section(repo, data, "", boss)
     body = section(repo, data, prose(base, blocked, linked), boss)
     if "--data-only" in sys.argv:
-        open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w").write(body + "\n")
+        with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
+            fh.write(body + "\n")
         return
     if "--dry-run" in sys.argv:
         print(body)

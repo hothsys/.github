@@ -143,8 +143,7 @@ def remaining_free_requests():
     if limit is None:
         # #463: the live /key payload can carry non-numeric fields (a dict on limit);
         # degrade to "cannot read" instead of crashing the caller's job.
-        print("::warning::OpenRouter /key payload had no numeric free-request limit (keys: %s); quota check skipped"
-              % ", ".join(sorted(d.keys())))
+        print("::warning::OpenRouter /key payload had no numeric free-request limit (keys: {}); quota check skipped".format(", ".join(sorted(d.keys()))))
         return None
     return max(0, limit - usage)
 

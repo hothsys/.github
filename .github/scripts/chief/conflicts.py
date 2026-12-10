@@ -10,7 +10,10 @@ conflicts gets one new notice.
 
 Environment: GH_TOKEN, REPO, optional BOT_LOGIN, MAX_NOTICES (5). Flag: --dry-run
 """
-import json, os, subprocess, sys
+import json
+import os
+import subprocess
+import sys
 
 MARK = "<!-- admiral-worlock-conflict head=%s -->"
 SKIP_LABELS = ("no-chief", "needs-human")
@@ -22,27 +25,32 @@ def already_noticed(comments, head, bot):
 
 def wants_notice(pr, detail):
     """True when the PR is open, non-draft, same-repo, not opted out, and known to conflict."""
-    if pr.get("draft"): return False
-    if any(l["name"] in SKIP_LABELS for l in pr.get("labels", [])): return False
+    if pr.get("draft"):
+        return False
+    if any(label["name"] in SKIP_LABELS for label in pr.get("labels", [])):
+        return False
     return detail.get("mergeable") is False and detail.get("mergeable_state") == "dirty"
 
 def notice_text(author, head, base):
     return "\n".join([MARK % head,
-                      "This PR has merge conflicts with `%s`. @%s, please rebase or merge `%s` and push." % (base, author, base), "",
-                      "## Action Items", "- [ ] @%s: resolve the conflicts." % author])
+                      f"This PR has merge conflicts with `{base}`. @{author}, please rebase or merge `{base}` and push.", "",
+                      "## Action Items", f"- [ ] @{author}: resolve the conflicts."])
 
 # ---------- GitHub I/O ----------
 def gh(args, check=True):
-    r = subprocess.run(["gh"] + args, capture_output=True, text=True)
-    if check and r.returncode != 0: raise RuntimeError("gh %s failed: %s" % (" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+    r = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError("gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
     return r.stdout
 
 def api_list(path):
     out, dec, i = [], json.JSONDecoder(), 0
     text = gh(["api", path, "--paginate"]).strip()
     while i < len(text):
-        obj, j = dec.raw_decode(text, i); i = j
-        while i < len(text) and text[i].isspace(): i += 1
+        obj, j = dec.raw_decode(text, i)
+        i = j
+        while i < len(text) and text[i].isspace():
+            i += 1
         out += obj if isinstance(obj, list) else [obj]
     return out
 
@@ -52,24 +60,28 @@ def main():
     bot = os.environ.get("BOT_LOGIN", "admiral-worlock[bot]")
     cap = int(os.environ.get("MAX_NOTICES", "5"))
     sent = 0
-    for pr in api_list("repos/%s/pulls?state=open&per_page=100" % repo):
-        if sent >= cap: break
+    for pr in api_list(f"repos/{repo}/pulls?state=open&per_page=100"):
+        if sent >= cap:
+            break
         n = pr["number"]
-        if not (pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo): continue
+        if not (pr["head"]["repo"] and pr["head"]["repo"]["full_name"] == repo):
+            continue
         try:
-            detail = json.loads(gh(["api", "repos/%s/pulls/%d" % (repo, n)]))
-            if not wants_notice(pr, detail): continue
+            detail = json.loads(gh(["api", f"repos/{repo}/pulls/{n:d}"]))
+            if not wants_notice(pr, detail):
+                continue
             head = pr["head"]["sha"]
-            comments = api_list("repos/%s/issues/%d/comments?per_page=100" % (repo, n))
-            if already_noticed(comments, head, bot): continue
+            comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
+            if already_noticed(comments, head, bot):
+                continue
             body = notice_text(pr["user"]["login"], head, pr["base"]["ref"])
-            print("#%d: conflict notice for @%s on %s" % (n, pr["user"]["login"], head[:7]))
+            print(f"#{n:d}: conflict notice for @{pr['user']['login']} on {head[:7]}")
             if not dry:
-                gh(["api", "-X", "POST", "repos/%s/issues/%d/comments" % (repo, n), "-f", "body=" + body])
+                gh(["api", "-X", "POST", f"repos/{repo}/issues/{n:d}/comments", "-f", "body=" + body])
             sent += 1
         except Exception as e:
-            print("#%d: error: %s" % (n, e))
-    print("done, %d notice(s)%s" % (sent, " (dry run)" if dry else ""))
+            print(f"#{n:d}: error: {e}")
+    print(f"done, {sent:d} notice(s){' (dry run)' if dry else ''}")
 
 def run():
     return main()
