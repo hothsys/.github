@@ -87,11 +87,24 @@ def open_boss_items(bodies):
     return []
 
 
+# The triage vocabulary is lowercase high/normal/low; the board spells its own
+# options (Urgent/High/Medium/Low today) and "normal" has no exact counterpart.
+ALIASES = {"normal": "medium"}
+
+
+def resolve_option(opts, value):
+    """Board (display name, id) for a triage-vocabulary value, or None."""
+    name = ALIASES.get(value.lower(), value.lower())
+    return opts.get(name)
+
+
 def project_meta(org, num):
     p = gql(PROJ, org=org, n=num)["organization"]["projectV2"]
     if not p.get("priority"):
         sys.exit("::error::no Priority field on the board")
-    return p["id"], p["priority"]["id"], {o["name"]: o["id"] for o in p["priority"]["options"]}
+    return p["id"], p["priority"]["id"], {
+        o["name"].lower(): (o["name"], o["id"]) for o in p["priority"]["options"]
+    }
 
 
 def card_map(pid):
@@ -109,9 +122,11 @@ def card_map(pid):
 
 
 def set_if_empty(pid, fid, opts, cards, cid, label, value, dry):
-    if value not in opts:
+    opt = resolve_option(opts, value)
+    if opt is None:
         print(f"::warning::priority value {value!r} not on the board, skipped {label}")
         return False
+    board_name, oid = opt
     if cid in cards:
         item, cur = cards[cid]
         if cur:
@@ -119,12 +134,12 @@ def set_if_empty(pid, fid, opts, cards, cid, label, value, dry):
             return False
     else:
         if dry:
-            print(f"would add card and set {label}: Priority {value}")
+            print(f"would add card and set {label}: Priority {board_name}")
             return True
         item = gql(ADD, p=pid, c=cid)["addProjectV2ItemById"]["item"]["id"]
-    print(f"set {label}: Priority {value}" + (" (dry run)" if dry else ""))
+    print(f"set {label}: Priority {board_name}" + (" (dry run)" if dry else ""))
     if not dry:
-        gql(SET, p=pid, i=item, f=fid, o=opts[value])
+        gql(SET, p=pid, i=item, f=fid, o=oid)
     return True
 
 
