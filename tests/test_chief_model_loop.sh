@@ -58,7 +58,7 @@ run() { # script, behaviours...
   printf '%s\n' "$@" > "$tmp/behave"
   rm -rf /tmp/chief-out
   (cd "$tmp/ws" && env PATH="$tmp/bin:$PATH" TRIED="$tmp/tried" BEHAVE="$tmp/behave" GITHUB_WORKSPACE="$tmp/ws" \
-     GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$tmp/gho" MODEL=m1:free FALLBACKS=m2:free,m3:free OPENROUTER_API_KEY=x GH_TOKEN=x \
+     GITHUB_REPOSITORY=o/r GITHUB_OUTPUT="$tmp/gho" MODELS=m1:free,m2:free,m3:free OPENROUTER_API_KEY=x GH_TOKEN=x \
      bash -e "$script" > "$tmp/out" 2>&1)
   local r=$?; [ -n "${DEBUG:-}" ] && tail -15 "$tmp/out" >&2; echo $r
 }

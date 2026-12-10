@@ -2,7 +2,7 @@
 """Build the live OpenRouter model list for chief runs, with shared cooldowns.
 
 Usage:
-  chief-models.py list                  write models=<csv> to $GITHUB_OUTPUT
+  chief-models.py list                  write models=<csv> (openrouter/<id> form) to $GITHUB_OUTPUT
   chief-models.py cool MODEL [MODEL...] bench models for 15 minutes
   chief-models.py bench MODEL [MODEL...] bench models for 24 hours
 
@@ -54,13 +54,22 @@ def parse_cooled(keys, now):
 
 
 def list_cache_keys(repo):
-    """Every chief cooldown/bench key in the repo cache, paginated."""
+    """Every chief cooldown/bench key in the repo cache, paginated.
+
+    The job token can lack actions:read (caller permissions win over the
+    reusable's); then the listing 403s and the run goes on with no cooldown
+    state instead of failing.
+    """
     keys, page = [], 1
     while True:
-        out = subprocess.run(
-            ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
-            capture_output=True, text=True, check=True,
-        ).stdout
+        try:
+            out = subprocess.run(
+                ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+        except subprocess.CalledProcessError:
+            print("::warning::could not list the Actions cache (token lacks actions:read?); cooldowns not consulted")
+            return keys
         payload = json.loads(out)
         rows = payload.get("actions_caches", [])
         keys.extend(r["key"] for r in rows)
@@ -172,6 +181,7 @@ def main():
             return 2
         keyfn = cool_key if cmd == "cool" else bench_key
         for model in models:
+            model = model.removeprefix("openrouter/")
             save_cache(keyfn(model, now))
             print(f"{cmd}: {model}")
         return 0
@@ -187,7 +197,7 @@ def main():
     if remaining is not None:
         print(f"Free requests remaining today: {remaining}")
     cooled = parse_cooled(list_cache_keys(repo), now) if repo else set()
-    preferred = [m.strip() for m in os.environ.get("CHIEF_MODEL_PREFERRED", "").split(",") if m.strip()]
+    preferred = [m.strip().removeprefix("openrouter/") for m in os.environ.get("CHIEF_MODEL_PREFERRED", "").split(",") if m.strip()]
     models = order_models(fetch_free_models(), preferred)
     fresh = [m for m in models if safe(m) not in cooled]
     skipped = [m for m in models if safe(m) in cooled]
@@ -195,7 +205,9 @@ def main():
         print(f"Skipping {m}: on cooldown")
     if not fresh:
         print("Every free model is on cooldown.")
-    write_output("models", ",".join(fresh))
+    # opencode wants provider-prefixed ids (openrouter/<id>); chief-digest.py
+    # strips the prefix again for direct OpenRouter calls.
+    write_output("models", ",".join("openrouter/" + m for m in fresh))
     print(f"Candidate models: {len(fresh)} ({len(skipped)} on cooldown)")
     return 0
 
