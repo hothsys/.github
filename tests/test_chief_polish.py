@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for chief-polish.py: self-mention strip and per-person None collapse
+"""Tests for chief.py polish: self-mention strip and per-person None collapse
 (issue #420, seen live on .github#419 comment 7572390846)."""
 
 import pathlib
@@ -7,13 +7,13 @@ import subprocess
 import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-POLISH = root / ".github" / "scripts" / "chief-polish.py"
+CHIEF = root / ".github" / "scripts" / "chief.py"
 fails = 0
 
 
 def polish(reply):
     r = subprocess.run(
-        [sys.executable, str(POLISH)],
+        [sys.executable, str(CHIEF), "polish"],
         check=False,
         input=reply.encode(),
         capture_output=True,

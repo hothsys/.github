@@ -71,9 +71,13 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def run():
     try:
-        sys.exit(main())
+        return main()
     except Exception:
         # Polish is cosmetic: on any crash, pass the reply through unchanged.
         sys.exit(3)
+
+
+if __name__ == "__main__":
+    sys.exit(run())

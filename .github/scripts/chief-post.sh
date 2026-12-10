@@ -15,7 +15,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 fixed="$(mktemp)"
 printf '%s\n' 'The reply was withheld because it did not pass the safety check. A person should look at the run.' '' '## Action Items' '- [ ] A human picks this up.' > "$fixed"
 polished="$(mktemp)"
-if [ -f "$file" ] && python3 "$here/chief-polish.py" < "$file" > "$polished" 2>/dev/null; then
+if [ -f "$file" ] && python3 "$here/chief.py" polish < "$file" > "$polished" 2>/dev/null; then
   cp "$polished" "$file"
 fi
 rm -f "$polished"
