@@ -17,7 +17,6 @@ on:
       - tests/test_chief_close_trackers.py
       - .github/scripts/chief-board.py
       - tests/test_chief_board.py
-      - .github/scripts/chief-react.py
       - tests/test_chief_react.py
       - .github/scripts/chief.py
       - .github/scripts/chief/**
