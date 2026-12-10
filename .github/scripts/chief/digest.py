@@ -341,5 +341,10 @@ def main():
         return
     print(upsert(body, repo.split("/")[-1]))
 
-if __name__ == "__main__":
+def run():
+    """chief.py subcommand entry: identical to running chief-digest.py."""
     main()
+
+
+if __name__ == "__main__":
+    run()
