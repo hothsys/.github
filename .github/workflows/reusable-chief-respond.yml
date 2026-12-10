@@ -103,7 +103,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     outputs:
       guard_ok: ${{ steps.guard.outputs.ok }}
     steps:
