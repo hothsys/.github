@@ -189,9 +189,13 @@ def main():
           + (" (dry run)" if DRY else ""))
 
 
-if __name__ == "__main__":
+def run():
     try:
-        main()
+        return main()
     except RuntimeError as e:
         print(f"::error::reaction pass failed: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()
