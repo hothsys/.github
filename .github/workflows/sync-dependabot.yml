@@ -4,8 +4,9 @@ name: Sync Dependabot configs
 # exist in that repo) and opens a PR when a repo drifts.
 #
 # Cross-repo pushes need a fine-grained PAT stored as the org secret
-# DEPENDABOT_SYNC_PAT (Contents: write, Pull requests: write on all repos).
-# Until that secret exists the workflow exits cleanly and does nothing.
+# DEPENDABOT_SYNC_PAT (Contents: write, Pull requests: write on all repos),
+# visible to this repo. The sync step fails fast with a clear message when
+# the secret resolves empty.
 on:
   push:
     branches: [main]
@@ -26,6 +27,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::DEPENDABOT_SYNC_PAT resolved empty. Check that the org secret exists and its visibility includes hothsys/.github."
+            exit 1
+          fi
           repos=$(gh repo list hothsys --limit 100 --json name --jq '.[].name')
           for repo in $repos; do
             [ "$repo" = ".github" ] && continue
