@@ -97,7 +97,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           REPO: ${{ github.repository }}
           BOSS_LOGIN: hgosalia
-        run: python3 .chief-src/.github/scripts/chief-react.py || echo "::warning::reaction pass failed; skipped, not blocking the sweep"
+        run: python3 .chief-src/.github/scripts/chief.py react || echo "::warning::reaction pass failed; skipped, not blocking the sweep"
       - uses: actions/cache/save@v6
         if: always()
         continue-on-error: true
