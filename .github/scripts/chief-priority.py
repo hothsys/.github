@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Admiral Worlock priority writer. NO AI. Sets the Priority field on the HothSys
-Operations board, but only when the field is empty: a value the Boss set always
+"""Admiral Worlock priority writer. NO AI. Sets the built-in org issue field
+Priority (#434), but only when the field is empty: a value the Boss set always
 wins, and a value Admiral already set is never rewritten by a later pass (#403).
 
 Modes:
@@ -13,8 +13,8 @@ Modes:
       empty. Issues filed in the last 7 days are skipped, so the auto-low
       never preempts a pending priority call.
 
-Environment: GH_TOKEN (App token, Organization Projects: read and write),
-ORG (hothsys), PROJECT_NUMBER (2). Flag: --dry-run
+Environment: GH_TOKEN (App token, org Issue fields: read, repo Issues: write),
+ORG (hothsys). Flag: --dry-run
 """
 
 import argparse
@@ -39,21 +39,14 @@ def gql(query, **v):
     return out["data"]
 
 
-PROJ = """query($org:String!,$n:Int!){organization(login:$org){projectV2(number:$n){id
- priority:field(name:"Priority"){... on ProjectV2SingleSelectField{id options{id name}}}
- status:field(name:"Status"){... on ProjectV2SingleSelectField{id}}}}}"""
+FIELD = """query($org:String!){organization(login:$org){issueFields(first:50){nodes{
+ __typename ... on IssueFieldSingleSelect{name id options{id name}}}}}}"""
 ISSUE = """query($org:String!,$name:String!,$n:Int!){repository(owner:$org,name:$name){
- issue(number:$n){id number state createdAt body comments(last:20){nodes{body}}}}}"""
-ITEM = """query($p:ID!,$c:ID!){node(id:$p){... on ProjectV2{id}}
- projectItems:node(id:$c){__typename ... on Issue{id}}}"""
-ITEMS = """query($p:ID!,$after:String){node(id:$p){... on ProjectV2{items(first:100,after:$after){
- pageInfo{hasNextPage endCursor} nodes{id content{__typename ... on Issue{id}}
- priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}"""
-ADD = (
-    """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
-)
-SET = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
- fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
+ issue(number:$n){id number state createdAt body priority:issueFieldValues(first:25){nodes{
+ __typename ... on IssueFieldSingleSelectValue{value field{__typename ... on IssueFieldSingleSelect{name}}}}}
+ comments(last:20){nodes{body}}}}}"""
+SET = """mutation($i:ID!,$f:ID!,$o:ID!){setIssueFieldValue(input:{issueId:$i,
+ issueFields:[{fieldId:$f,singleSelectOptionId:$o}]}){issue{id}}}"""
 
 NUDGE_MARK = "admiral-worlock-nudge"
 PRIORITY_ONLY_RE = re.compile(
@@ -87,59 +80,47 @@ def open_boss_items(bodies):
     return []
 
 
-# The triage vocabulary is lowercase high/normal/low; the board spells its own
+# The triage vocabulary is lowercase high/normal/low; the field spells its own
 # options (Urgent/High/Medium/Low today) and "normal" has no exact counterpart.
 ALIASES = {"normal": "medium"}
 
 
 def resolve_option(opts, value):
-    """Board (display name, id) for a triage-vocabulary value, or None."""
+    """Field (display name, id) for a triage-vocabulary value, or None."""
     name = ALIASES.get(value.lower(), value.lower())
     return opts.get(name)
 
 
-def project_meta(org, num):
-    p = gql(PROJ, org=org, n=num)["organization"]["projectV2"]
-    if not p.get("priority"):
-        sys.exit("::error::no Priority field on the board")
-    return p["id"], p["priority"]["id"], {
-        o["name"].lower(): (o["name"], o["id"]) for o in p["priority"]["options"]
-    }
+def field_meta(org):
+    """(field id, {lowercase name: (display name, option id)}) for Priority."""
+    nodes = gql(FIELD, org=org)["organization"]["issueFields"]["nodes"]
+    for f in nodes:
+        if f.get("name") == "Priority":
+            return f["id"], {o["name"].lower(): (o["name"], o["id"]) for o in f["options"]}
+    sys.exit("::error::no Priority org issue field")
 
 
-def card_map(pid):
-    """content id -> (item id, current priority name or None)"""
-    out, after = {}, None
-    while True:
-        d = gql(ITEMS, p=pid, **({"after": after} if after else {}))["node"]["items"]
-        for it in d["nodes"]:
-            c = it.get("content") or {}
-            if c.get("__typename") == "Issue" and c.get("id"):
-                out[c["id"]] = (it["id"], (it["priority"] or {}).get("name"))
-        if not d["pageInfo"]["hasNextPage"]:
-            return out
-        after = d["pageInfo"]["endCursor"]
+def current_priority(issue):
+    """The issue's current Priority display name, or None."""
+    for v in (issue.get("priority") or {}).get("nodes") or []:
+        f = v.get("field") or {}
+        if f.get("name") == "Priority":
+            return v.get("value")
+    return None
 
 
-def set_if_empty(pid, fid, opts, cards, cid, label, value, dry):
+def set_if_empty(fid, opts, cur, iid, label, value, dry):
     opt = resolve_option(opts, value)
     if opt is None:
-        print(f"::warning::priority value {value!r} not on the board, skipped {label}")
+        print(f"::warning::priority value {value!r} not on the field, skipped {label}")
         return False
     board_name, oid = opt
-    if cid in cards:
-        item, cur = cards[cid]
-        if cur:
-            print(f"keep {label}: Priority already {cur}")
-            return False
-    else:
-        if dry:
-            print(f"would add card and set {label}: Priority {board_name}")
-            return True
-        item = gql(ADD, p=pid, c=cid)["addProjectV2ItemById"]["item"]["id"]
+    if cur:
+        print(f"keep {label}: Priority already {cur}")
+        return False
     print(f"set {label}: Priority {board_name}" + (" (dry run)" if dry else ""))
     if not dry:
-        gql(SET, p=pid, i=item, f=fid, o=oid)
+        gql(SET, i=iid, f=fid, o=oid)
     return True
 
 
@@ -153,19 +134,18 @@ def main():
     a = ap.parse_args()
     org, repo = a.repo.split("/", 1)
     porg = os.environ.get("ORG", org)
-    pid, fid, opts = project_meta(porg, int(os.environ.get("PROJECT_NUMBER", "2")))
-    cards = card_map(pid)
+    fid, opts = field_meta(porg)
     if a.issue and a.priority:
         d = gql(ISSUE, org=org, name=repo, n=a.issue)["repository"]["issue"]
         if d and d["state"] == "OPEN":
-            set_if_empty(
-                pid, fid, opts, cards, d["id"], f"{a.repo}#{a.issue}", a.priority, a.dry_run
-            )
+            set_if_empty(fid, opts, current_priority(d), d["id"], f"{a.repo}#{a.issue}", a.priority, a.dry_run)
         return
     if a.auto_low:
         cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=7)
         q = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
- issues(states:OPEN,first:100){nodes{id number createdAt body comments(last:20){nodes{body}} labels(first:30){nodes{name}}}}}}"""
+ issues(states:OPEN,first:100){nodes{id number createdAt body priority:issueFieldValues(first:25){nodes{
+ __typename ... on IssueFieldSingleSelectValue{value field{__typename ... on IssueFieldSingleSelect{name}}}}}
+ comments(last:20){nodes{body}} labels(first:30){nodes{name}}}}}}"""
         issues = gql(q, org=org, name=repo)["repository"]["issues"]["nodes"]
         for i in issues:
             if "digest" in {lbl["name"] for lbl in i["labels"]["nodes"]}:
@@ -184,9 +164,7 @@ def main():
                     f"skip {a.repo}#{i['number']}: an open Boss item is more than a priority call"
                 )
                 continue
-            set_if_empty(
-                pid, fid, opts, cards, i["id"], f"{a.repo}#{i['number']}", "low", a.dry_run
-            )
+            set_if_empty(fid, opts, current_priority(i), i["id"], f"{a.repo}#{i['number']}", "low", a.dry_run)
         return
     ap.error("give --issue with --priority, or --auto-low")
 
