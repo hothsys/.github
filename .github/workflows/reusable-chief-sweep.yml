@@ -24,7 +24,7 @@ jobs:
     name: admiral-worlock-sweep
     if: inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
-    permissions: { contents: read }
+    permissions: { contents: read, actions: read }
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
@@ -157,12 +157,20 @@ jobs:
           path: /tmp/backlog-attempts
           key: backlog-attempts-${{ github.run_id }}
           restore-keys: backlog-attempts-
+      # The live free-model list, ordered by CHIEF_MODEL_PREFERRED then context
+      # length, minus models on a cooldown recorded by an earlier chief run.
+      - name: Pick the model list
+        id: models
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+          CHIEF_MODEL_PREFERRED: ${{ vars.CHIEF_MODEL_PREFERRED }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" list
       - name: Run opencode
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-          MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
-          FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
+          MODELS: ${{ steps.models.outputs.models }}
         run: |
           # One model call per issue. The script picks the issue and puts its number,
           # title and body in the prompt, so the model never holds several issues at
@@ -179,8 +187,8 @@ jobs:
           done < /tmp/backlog-all.txt
           head -3 /tmp/backlog.txt > /tmp/backlog-run.txt && mv /tmp/backlog-run.txt /tmp/backlog.txt
           if [ ! -s /tmp/backlog.txt ]; then echo "Backlog is already triaged."; exit 0; fi
-          models="$MODEL"
-          if [ -n "$FALLBACKS" ]; then models="$models,$FALLBACKS"; fi
+          models="$MODELS"
+          if [ -z "$models" ]; then echo "No candidate models: the daily free quota is exhausted or every model is on cooldown; trying again next sweep."; exit 0; fi
           IFS=',' read -ra list <<< "$models"
           failed=0
           while read -r num; do
@@ -222,7 +230,8 @@ jobs:
               rc=0
               OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 150 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
               if [ "$rc" -eq 124 ]; then
-                echo "Time budget (150s) exhausted on $m; trying the next model."
+                echo "Time budget (150s) exhausted on $m; cooling it and trying the next model."
+                python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true
                 continue
               fi
               # opencode run posts nothing itself. The reply is the last text event;
@@ -239,8 +248,14 @@ jobs:
                 ok=1
                 break
               fi
+              if grep -qiE '"statusCode": ?404|no endpoints? found|model not found' /tmp/opencode-run.log; then
+                echo "Model $m has no live endpoint; benching it for 24 hours and trying the next model."
+                python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" bench "$m" || true
+                continue
+              fi
               if grep -qE '"statusCode": ?(429|5[0-9][0-9])' /tmp/opencode-run.log; then
-                echo "Transient provider error on $m; trying the next model."
+                echo "Transient provider error on $m; cooling it and trying the next model."
+                python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true
                 continue
               fi
               echo "Non-transient failure on $m for #$num; not failing over."

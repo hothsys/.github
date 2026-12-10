@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       skip: ${{ steps.epic.outputs.skip }}
       models_down: ${{ steps.run-opencode.outputs.models_down }}
@@ -87,14 +88,23 @@ jobs:
       - name: Put opencode on PATH (cache restores skip the install step)
         if: steps.epic.outputs.skip != 'true'
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+      # The live free-model list, ordered by CHIEF_MODEL_PREFERRED then context
+      # length, minus models on a cooldown recorded by an earlier chief run.
+      - name: Pick the model list
+        id: models
+        if: steps.epic.outputs.skip != 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+          CHIEF_MODEL_PREFERRED: ${{ vars.CHIEF_MODEL_PREFERRED }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" list
       - name: Run opencode
         id: run-opencode
         if: steps.epic.outputs.skip != 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-          MODEL: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }}
-          FALLBACKS: ${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
+          MODELS: ${{ steps.models.outputs.models }}
           PROMPT: |
             You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
             #${{ github.event.issue.number }} (opened by ${{ github.actor }}). Use exactly that
@@ -138,8 +148,12 @@ jobs:
             Use the gh command only to read.
 
         run: |
-          models="$MODEL"
-          if [ -n "$FALLBACKS" ]; then models="$models,$FALLBACKS"; fi
+          models="$MODELS"
+          if [ -z "$models" ]; then
+            echo "No candidate models: the daily free quota is exhausted or every model is on cooldown."
+            echo "models_down=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
           IFS=',' read -ra list <<< "$models"
           ok=0
           transient=0
@@ -158,7 +172,8 @@ jobs:
             rc=0
             OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 300 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
             if [ "$rc" -eq 124 ]; then
-              echo "Time budget (300s) exhausted on $m; trying the next model."
+              echo "Time budget (300s) exhausted on $m; cooling it and trying the next model."
+              python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true
               transient=1
               continue
             fi
@@ -176,8 +191,15 @@ jobs:
               ok=1
               break
             fi
+            if grep -qiE '"statusCode": ?404|no endpoints? found|model not found' /tmp/opencode-run.log; then
+              echo "Model $m has no live endpoint; benching it for 24 hours and trying the next model."
+              python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" bench "$m" || true
+              transient=1
+              continue
+            fi
             if grep -qE '"statusCode": ?(429|5[0-9][0-9])' /tmp/opencode-run.log; then
-              echo "Transient provider error on $m; trying the next model."
+              echo "Transient provider error on $m; cooling it and trying the next model."
+              python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true
               transient=1
               continue
             fi

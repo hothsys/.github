@@ -97,6 +97,19 @@ class Listing(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("page=2", calls[1][2])
 
+    def test_list_cache_keys_tolerates_api_failure(self):
+        def boom(cmd, capture_output, text, check):
+            raise cm.subprocess.CalledProcessError(1, cmd)
+
+        with mock.patch.object(cm.subprocess, "run", side_effect=boom):
+            self.assertEqual(cm.list_cache_keys("o/r"), [])
+
+    def test_cool_strips_openrouter_prefix(self):
+        saved = []
+        with mock.patch.object(cm, "save_cache", side_effect=lambda k: saved.append(k) or True),              mock.patch.object(cm.sys, "argv", ["chief-models.py", "cool", "openrouter/a/alpha:free"]):
+            self.assertEqual(cm.main(), 0)
+        self.assertEqual(saved, [cm.cool_key("a/alpha:free", cm.time.time())])
+
 
 class ListCommand(unittest.TestCase):
     def run_list(self, cache_keys, env_extra=None):
@@ -125,7 +138,13 @@ class ListCommand(unittest.TestCase):
         keys = [f"chief-cool-{bucket}-b-bravo-free"]
         rc, out = self.run_list(keys)
         self.assertEqual(rc, 0)
-        self.assertIn("models=a/alpha:free,c/charlie:free", out)
+        self.assertIn("models=openrouter/a/alpha:free,openrouter/c/charlie:free", out)
+
+    def test_list_preferred_accepts_prefixed_form(self):
+        with mock.patch.dict(os.environ, {"CHIEF_MODEL_PREFERRED": "openrouter/a/alpha:free"}):
+            rc, out = self.run_list([])
+        self.assertEqual(rc, 0)
+        self.assertIn("models=openrouter/a/alpha:free,openrouter/b/bravo:free,openrouter/c/charlie:free", out)
 
     def test_list_empty_when_no_requests_left(self):
         with mock.patch.object(cm, "remaining_free_requests", return_value=0), \
