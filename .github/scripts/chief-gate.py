@@ -297,6 +297,11 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
                 pr.get("body"), [a.get("login") or "" for a in pr.get("assignees", [])],
                 set(cfg["approvers"]) | {cfg["bot"]} | {u.get("login") or "" for u in pr.get("requested_reviewers", [])} | {l for l in latest})}
 
+def status_text(d):
+    """Commit-status description: the reason leads, the risk follows in parentheses.
+    "CI is still running (risk: high)", never "high risk: CI is still running" (#422)."""
+    return ("%s (risk: %s)" % (d["why"], d["risk"]))[:140]
+
 def next_step_text(d, stage):
     if d.get("merge_refused"):
         return "Ready for a human to press Merge. The automatic merge was refused: " + d["merge_refused"]
@@ -425,7 +430,7 @@ def apply(repo, d, stage, dry, cfg):
         api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
         api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "%s\n\n## Action Items\n%s" % escalation(d)})
     if stage == "2":
-        api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": ("%s risk: %s" % (d["risk"], d["why"]))[:140]})
+        api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": status_text(d)})
         if d["action"] == "merge":
             time.sleep(3)
             if d.get("dep_bot"):
