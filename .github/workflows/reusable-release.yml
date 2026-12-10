@@ -1,0 +1,143 @@
+name: Release app (reusable)
+# Shared release for the hothsys apps (#376). Thin callers carry the tag-push
+# trigger and pass their build artifact name and paths; this job reuses the
+# artifact from the tag commit's latest successful build run, so what was
+# tested is what ships. When no successful run or live artifact exists for the
+# tag SHA, the caller's build-command rebuilds as a fallback, and the release
+# notes say so loudly. contents: write lives only here.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag, semver shape v1.2.3'
+        type: string
+        required: true
+      artifact-name:
+        description: 'Build artifact to reuse, e.g. delta-macos-latest'
+        type: string
+        required: true
+      artifact-path:
+        description: 'Paths inside the artifact (or build output) to ship, one per line'
+        type: string
+        required: true
+      app-kind:
+        description: 'electron attaches installers as-is; zip packs the paths into one zip'
+        type: string
+        required: true
+      build-command:
+        description: 'Rebuild fallback when no tested artifact exists; empty fails the release instead'
+        type: string
+        default: ''
+      runs-on:
+        description: 'Runner label; electron needs a macOS runner for the rebuild fallback'
+        type: string
+        default: ubuntu-latest
+
+jobs:
+  release:
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      actions: read # find the tag commit's build run and download its artifact
+      contents: write # create the release and upload its assets
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      # This reusable's own scripts, from the ref the caller pinned.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-src
+
+      - name: Validate the tag and resolve its commit
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          bash .release-src/.github/scripts/chief-release-lookup.sh --check-tag "$TAG"
+          echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_ENV"
+
+      - name: Find the tag commit's latest successful build run
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run list --commit "$sha" --workflow build.yml --status success --limit 20 \
+            --json databaseId,headSha \
+            | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-run "$sha" > run_id
+          echo "run_id=$(cat run_id)" >> "$GITHUB_OUTPUT"
+
+      - name: Download the tested artifact
+        if: steps.lookup.outputs.run_id != ''
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: release-asset
+          run-id: ${{ steps.lookup.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Rebuild when no tested artifact exists
+        if: steps.lookup.outputs.run_id == ''
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: |
+          if [ -z "$BUILD_COMMAND" ]; then
+            echo "::error::no successful build run for $sha and this repo sets no build-command; nothing releasable"
+            exit 1
+          fi
+          echo "::warning::no tested artifact for $sha; rebuilding on the tag, this is not the CI-tested build"
+          echo "REBUILT=true" >> "$GITHUB_ENV"
+          sh -c "$BUILD_COMMAND"
+
+      - name: Pack the assets
+        env:
+          APP_KIND: ${{ inputs.app-kind }}
+          ARTIFACT_PATH: ${{ inputs.artifact-path }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          set -e
+          root="release-asset"
+          [ -d "$root" ] || root="."
+          mkdir -p packed
+          if [ "$APP_KIND" = electron ]; then
+            while IFS= read -r glob; do
+              [ -n "$glob" ] || continue
+              for f in $root/$glob; do
+                [ -f "$f" ] || { echo "::error::expected asset $root/$glob missing"; exit 1; }
+                cp "$f" packed/
+              done
+            done <<< "$ARTIFACT_PATH"
+          else
+            zip_name="$REPO-$TAG.zip"
+            (cd "$root" && zip -q -r "$OLDPWD/packed/$zip_name" $ARTIFACT_PATH)
+          fi
+          ls -la packed/
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          APP_KIND: ${{ inputs.app-kind }}
+        run: |
+          set -e
+          notes="$(mktemp)"
+          {
+            if [ "${REBUILT:-}" = true ]; then
+              echo "> These assets were rebuilt on the tag, not reused from a tested build run."
+              echo
+            fi
+            if [ "$APP_KIND" = electron ]; then
+              echo "Unsigned build: on first launch, right-click the app and choose Open."
+              echo
+            fi
+          } > "$notes"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" --generate-notes
+            body="$(gh release view "$TAG" --json body --jq .body)"
+            printf '%s\n\n%s\n' "$(cat "$notes")" "$body" > "$notes"
+            gh release edit "$TAG" --notes-file "$notes"
+          fi
+          gh release upload "$TAG" packed/* --clobber
