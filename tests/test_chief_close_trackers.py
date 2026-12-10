@@ -1,8 +1,8 @@
-"""Tests for the tracker-close decision in chief-close-trackers.py. No network."""
+"""Tests for the tracker-close decision in chief/close_trackers.py. No network."""
 import importlib.util, pathlib, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_close_trackers", root / ".github/scripts/chief-close-trackers.py")
+spec = importlib.util.spec_from_file_location("chief_close_trackers", root / ".github/scripts/chief/close_trackers.py")
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 
