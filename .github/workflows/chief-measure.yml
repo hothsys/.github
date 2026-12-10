@@ -47,4 +47,4 @@ jobs:
           fi
           echo "Attaching weekly measurement to digest issue #$num (week containing $TODAY)"
           DIGEST_ISSUE_NUMBER="$num" DIGEST_ISSUE_REPO="hothsys/.github" \
-            python3 .github/scripts/chief-measure.py
+            python3 .github/scripts/chief.py measure
