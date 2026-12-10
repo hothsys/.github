@@ -84,6 +84,27 @@ jobs:
           BOSS_LOGIN: hgosalia
         run: python3 .chief-src/.github/scripts/chief-dismiss.py || echo "::warning::dismissal pass failed; skipped, not blocking the sweep"
 
+      # One-tap reaction triggers (#416): a Boss thumbs-up on an issue's latest
+      # comment is ready/proceed; a Boss rocket on a PR body merges it when green.
+      # Record-and-skip state rides the Actions cache like the board state.
+      - uses: actions/cache/restore@v6
+        with:
+          path: /tmp/chief-react-state.json
+          key: react-state-${{ github.run_id }}
+          restore-keys: react-state-
+      - name: Apply reaction triggers
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          BOSS_LOGIN: hgosalia
+        run: python3 .chief-src/.github/scripts/chief-react.py || echo "::warning::reaction pass failed; skipped, not blocking the sweep"
+      - uses: actions/cache/save@v6
+        if: always()
+        continue-on-error: true
+        with:
+          path: /tmp/chief-react-state.json
+          key: react-state-${{ github.run_id }}
+
       # Auto-low: open issues older than 7 days with no open Boss question beyond a
       # priority call get Priority low, only when the board field is still empty.
       # A value the owner set always wins (chief-priority.py writes empty fields only).
