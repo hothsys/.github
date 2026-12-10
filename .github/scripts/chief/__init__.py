@@ -7,6 +7,8 @@ entry per migrated script; the name matches the old script name with the
 """
 
 REGISTRY = {
+    "board": "chief.board:run",
+    "board-item": "chief.board_item:run",
     "check": "chief.check:run",
     "close-trackers": "chief.close_trackers:run",
     "conflicts": "chief.conflicts:run",
