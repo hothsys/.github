@@ -136,9 +136,15 @@ def remaining_free_requests():
             d = json.load(r)["data"]
     except Exception:
         return None
-    usage = d.get("usage_daily") or d.get("usage") or 0
-    limit = d.get("free_model_daily_requests") or d.get("limit")
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    usage = num(d.get("usage_daily")) or num(d.get("usage")) or 0
+    limit = num(d.get("free_model_daily_requests")) or num(d.get("limit"))
     if limit is None:
+        # #463: the live /key payload can carry non-numeric fields (a dict on limit);
+        # degrade to "cannot read" instead of crashing the caller's job.
+        print("::warning::OpenRouter /key payload had no numeric free-request limit (keys: %s); quota check skipped"
+              % ", ".join(sorted(d.keys())))
         return None
     return max(0, limit - usage)
 
