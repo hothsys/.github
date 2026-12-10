@@ -1,9 +1,9 @@
-"""Tests for chief-conflicts.py (hothsys/.github#378). No network: gh is replaced with a stub."""
+"""Tests for chief/conflicts.py (hothsys/.github#378). No network: gh is replaced with a stub."""
 import importlib.util, io, json, os, pathlib, sys
 from contextlib import redirect_stdout
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_conflicts", root / ".github/scripts/chief-conflicts.py")
+spec = importlib.util.spec_from_file_location("chief_conflicts", root / ".github/scripts/chief/conflicts.py")
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 
@@ -65,7 +65,7 @@ def run_main(prs, details, comments_by_issue, cap="5", fail_detail_for=()):
     buf = io.StringIO()
     try:
         c.gh, c.api_list = fake_gh, fake_api_list
-        sys.argv = ["chief-conflicts.py"]
+        sys.argv = ["chief.py conflicts"]
         os.environ["REPO"] = "o/r"
         os.environ["MAX_NOTICES"] = cap
         with redirect_stdout(buf):
