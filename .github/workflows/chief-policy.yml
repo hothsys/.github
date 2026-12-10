@@ -1,0 +1,25 @@
+name: admiral-worlock-policy
+# Required check from #126: fails a PR that adds a schedule: trigger to a
+# caller, edits .github/chief-policy.json without the owner's review, or
+# removes this caller. Runs only on pull_request and workflow_dispatch, no
+# schedule here; the daily App-permission audit is dispatched by the worker
+# with mode=audit.
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [pr, audit]
+        default: audit
+
+jobs:
+  policy:
+    uses: hothsys/.github/.github/workflows/reusable-chief-policy.yml@v2
+    with:
+      mode: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pr' }}
+      pr_number: ${{ github.event.pull_request.number || 0 }}
+      base_sha: ${{ github.event.pull_request.base.sha || '' }}
+      head_sha: ${{ github.event.pull_request.head.sha || '' }}
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
