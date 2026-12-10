@@ -66,7 +66,7 @@ if [ -n "$assign" ]; then
   esac
 fi
 # Priority: validated against the fixed list and written to the board Priority
-# field only when empty (chief-priority.py), so a value the Boss set always wins.
+# issue field only when empty (chief-priority.py), so a value the Boss set always wins.
 # A failed write is a warning, never a triage failure: priority is skipped, not blocking.
 case "$priority" in
   "") ;;
