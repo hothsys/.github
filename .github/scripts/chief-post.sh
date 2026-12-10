@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Post a model-written reply as one bot comment, only if it is clean.
 # The model never posts: it writes its reply, and this script is the one place
-# that decides whether the text goes out. The check is chief-check.py. Anything
+# that decides whether the text goes out. The check is chief.py check. Anything
 # but a clean pass, including a crash of the check, posts a fixed line instead.
 # Needs GH_TOKEN, GITHUB_REPOSITORY and the step's own secrets in the environment
 # (the check compares the reply with their values). Never prints the reply.
@@ -19,7 +19,7 @@ if [ -f "$file" ] && python3 "$here/chief-polish.py" < "$file" > "$polished" 2>/
   cp "$polished" "$file"
 fi
 rm -f "$polished"
-if [ -f "$file" ] && reasons="$(python3 "$here/chief-check.py" < "$file" 2>/dev/null)"; then
+if [ -f "$file" ] && reasons="$(python3 "$here/chief.py" check < "$file" 2>/dev/null)"; then
   gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file "$file" >/dev/null
 else
   echo "::warning::Reply for #$num withheld by the safety check (${reasons:-no result})."
