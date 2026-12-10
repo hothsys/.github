@@ -10,7 +10,7 @@ import pathlib
 import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_gate", root / ".github/scripts/chief-gate.py")
+spec = importlib.util.spec_from_file_location("chief_gate", root / ".github/scripts/chief/gate.py")
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 fails = 0
