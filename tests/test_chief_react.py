@@ -7,7 +7,7 @@ import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
-    "chief_react", root / ".github/scripts/chief-react.py"
+    "chief_react", root / ".github/scripts/chief/react.py"
 )
 cr = importlib.util.module_from_spec(spec)
 sys.modules["chief_react"] = cr
