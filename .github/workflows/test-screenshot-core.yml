@@ -1,0 +1,20 @@
+name: Screenshot core tests
+on:
+  pull_request:
+    paths:
+      - .github/scripts/screenshots/capture-core.js
+      - tests/screenshots/capture-core.test.js
+      - .github/workflows/test-screenshot-core.yml
+      - .github/workflows/reusable-e2e-screenshots.yml
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: node --test tests/screenshots/capture-core.test.js

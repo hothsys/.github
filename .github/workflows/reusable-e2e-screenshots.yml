@@ -2,8 +2,9 @@ name: E2E screenshots (reusable)
 # Shared e2e + README screenshot check for the hothsys apps that capture
 # screenshots with Playwright. Runs the repo's own tests and its capture.js
 # (--write to an artifact, --check against the committed images in
-# docs/images). The capture core itself is shared separately (see #56); this
-# workflow only runs the per-repo harness. Callers carry their own triggers
+# docs/images). The per-repo capture.js is a thin driver over the shared
+# capture core (#408), which this workflow checks out from hothsys/.github at
+# core-ref and exposes as HOTHSYS_CAPTURE_CORE. Callers carry their own triggers
 # (pull_request + push to main) and pin @v2; v2 moves to the merge commit
 # after this lands, per move-tag.yml. The check runs on ubuntu-latest only,
 # with a fixed Playwright browser build, per docs/screenshots.md. The check
@@ -45,6 +46,10 @@ on:
         description: 'Glob for the committed images the check compares against'
         type: string
         default: docs/images/*.png
+      core-ref:
+        description: 'Ref of hothsys/.github the shared capture core is checked out at. Match the ref the caller pins this workflow at.'
+        type: string
+        default: v2
 
 jobs:
   e2e-screenshots:
@@ -53,6 +58,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+
+      - name: Check out the shared capture core
+        uses: actions/checkout@v7
+        with:
+          repository: hothsys/.github
+          ref: ${{ inputs.core-ref }}
+          path: .capture-core
+          sparse-checkout: .github/scripts/screenshots
 
       - uses: actions/setup-python@v7
         with:
@@ -85,6 +98,8 @@ jobs:
         # human step: download this artifact, review, and commit the images.
         run: node capture.js --write "$RUNNER_TEMP/screenshots"
         working-directory: ${{ inputs.working-directory }}
+        env:
+          HOTHSYS_CAPTURE_CORE: ${{ github.workspace }}/.capture-core/.github/scripts/screenshots/capture-core.js
 
       - uses: actions/upload-artifact@v7
         with:
@@ -99,3 +114,5 @@ jobs:
         if: hashFiles(inputs.images-glob) != ''
         run: node capture.js --check
         working-directory: ${{ inputs.working-directory }}
+        env:
+          HOTHSYS_CAPTURE_CORE: ${{ github.workspace }}/.capture-core/.github/scripts/screenshots/capture-core.js
