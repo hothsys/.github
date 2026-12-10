@@ -188,7 +188,7 @@ jobs:
           # transient error (rate limit, 5xx, timeout). Step outputs survive a
           # failed step, so the fallback can read this even though we exit 1.
           [ "$ok" = 1 ] || { echo "models_down=$([ "$transient" = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"; echo "Every model failed."; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: success() && steps.epic.outputs.skip != 'true'
         with:
           name: chief-triage-reply
