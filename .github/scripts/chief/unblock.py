@@ -133,5 +133,9 @@ def main():
             print("#%d: error: %s" % (n, e))
     print("done, %d notice(s)%s" % (sent, " (dry run)" if dry else ""))
 
+def run():
+    return main()
+
+
 if __name__ == "__main__":
-    main()
+    run()
