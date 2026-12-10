@@ -16,7 +16,7 @@ jobs:
     name: admiral-worlock-digest
     if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
-    permissions: { contents: read, actions: read }
+    permissions: { contents: read }
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3

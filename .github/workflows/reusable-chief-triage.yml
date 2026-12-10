@@ -26,7 +26,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     outputs:
       skip: ${{ steps.epic.outputs.skip }}
       models_down: ${{ steps.run-opencode.outputs.models_down }}
