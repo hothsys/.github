@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Restore the board state (lane flips, flags)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .chief-board-state.json
           key: board-state-
