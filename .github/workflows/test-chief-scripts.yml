@@ -16,7 +16,6 @@ on:
       - .github/workflows/reusable-chief-triage.yml
       - .github/scripts/chief-digest.py
       - tests/test_chief_digest.py
-      - .github/scripts/chief-close-trackers.py
       - tests/test_chief_close_trackers.py
       - .github/scripts/chief-board.py
       - tests/test_chief_board.py

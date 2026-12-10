@@ -73,7 +73,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           REPO: ${{ github.repository }}
-        run: python3 .chief-src/.github/scripts/chief-close-trackers.py
+        run: python3 .chief-src/.github/scripts/chief.py close-trackers
 
       # One-tap CodeQL dismissals (#403): an owner thumbs-up or "yes" reply on a
       # posted dismissal question dismisses the named alerts as false positives.
