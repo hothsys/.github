@@ -262,10 +262,19 @@ def section(repo, data, prose, boss):
         lines += ["", md_link(prose)]
     return "\n".join(lines)
 
+def model_cooldown(cmd, model):
+    """Record a cool/bench for a model via the sibling chief-models.py; never fatal."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chief-models.py")
+    try:
+        subprocess.run([sys.executable, script, cmd, model], timeout=30, check=False)
+    except Exception as e:
+        print(f"prose: could not record {cmd} for {model}: {e}", file=sys.stderr)
+
+
 def prose(text, blocked, linked):
     """One or two sentences about the section, from the first free model that answers. Empty on any failure."""
     key = os.environ.get("OPENROUTER_API_KEY")
-    models = [m.strip().removeprefix("openrouter/") for m in os.environ.get("PROSE_MODELS", "").split(",") if m.strip()]
+    models = [(m.strip(), m.strip().removeprefix("openrouter/")) for m in os.environ.get("PROSE_MODELS", "").split(",") if m.strip()]
     graph = []
     for b in blocked:
         who = (
@@ -289,7 +298,7 @@ def prose(text, blocked, linked):
     # The model may only name issue or PR numbers the script computed; any
     # other number means it invented a link, so the answer is dropped.
     allowed = set(re.findall(r"#(\d+)", ask))
-    for m in models:
+    for raw, m in models:
         if not key or not m.endswith(":free"):
             continue
         req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions",
@@ -300,6 +309,14 @@ def prose(text, blocked, linked):
                 out = " ".join((json.load(r)["choices"][0]["message"].get("content") or "").split())
         except urllib.error.HTTPError as e:
             print(f"prose: {m} HTTP {e.code}: {e.read()[:160]!r}; trying the next model", file=sys.stderr)
+            if e.code == 404:
+                model_cooldown("bench", raw)
+            elif e.code == 429 or 500 <= e.code < 600:
+                model_cooldown("cool", raw)
+            continue
+        except TimeoutError:
+            print(f"prose: {m} timed out; cooling it and trying the next model", file=sys.stderr)
+            model_cooldown("cool", raw)
             continue
         except Exception as e:
             print(f"prose: {m} failed ({type(e).__name__}: {e}); trying the next model", file=sys.stderr)
