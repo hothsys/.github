@@ -1,0 +1,49 @@
+name: deploy-worker
+# Deploys the chief scheduler worker (worker/) to Cloudflare from CI, so a deploy
+# never needs a local clone again (#419). Fires on pushes to main that touch
+# worker/, or by hand from the Actions tab (workflow_dispatch).
+on:
+  push:
+    branches: [main]
+    paths: ["worker/**"]
+  workflow_dispatch:
+
+# Queued deploys beat double deploys: two merges close together wait in line.
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      # Safety net for direct pushes and overrides: deploy only once the merge
+      # commit's checks are green. A normal merge already implies green, so this
+      # is the backstop, not the main gate. Skipped on manual dispatch: the Boss
+      # triggering by hand is the explicit go.
+      - name: Wait for green checks on this commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 20); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '.state')
+            echo "attempt $i: combined status is $state"
+            [ "$state" = "success" ] && exit 0
+            [ "$state" = "failure" ] || [ "$state" = "error" ] && { echo "Checks failed on $GITHUB_SHA; not deploying."; exit 1; }
+            sleep 30
+          done
+          echo "Checks still pending after 10 minutes; not deploying."
+          exit 1
+
+      - name: Deploy the worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
