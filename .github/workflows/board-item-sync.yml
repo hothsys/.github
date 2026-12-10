@@ -1,0 +1,48 @@
+name: admiral-worlock-board-item-sync
+# Push path for the board (#424): a push to a type/issue-N-... branch moves that
+# one card through the shared lane decision (reusable-board-item-sync.yml). v1
+# can only newly qualify a card for In Progress; every other lane stays with the
+# 15-minute pass. Rapid pushes queue per branch instead of double-moving.
+# Pause with the FACTORY_PAUSED variable.
+on:
+  push:
+    branches:
+      - "fix/**"
+      - "feat/**"
+      - "ci/**"
+      - "docs/**"
+      - "refactor/**"
+      - "chore/**"
+      - "perf/**"
+      - "test/**"
+      - "build/**"
+
+permissions: {}
+
+concurrency:
+  group: board-item-sync-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    outputs:
+      issue: ${{ steps.parse.outputs.issue }}
+    steps:
+      - id: parse
+        # A push to any other branch shape costs one skipped sync job.
+        run: |
+          b="$GITHUB_REF_NAME"
+          if [[ "$b" =~ ^[a-z]+/(#|issue-)?([0-9]+)- ]]; then
+            echo "issue=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "issue=" >> "$GITHUB_OUTPUT"
+          fi
+  sync:
+    needs: parse
+    if: needs.parse.outputs.issue != '' && vars.FACTORY_PAUSED != 'true'
+    uses: ./.github/workflows/reusable-board-item-sync.yml
+    secrets: inherit
+    with:
+      repo: ${{ github.repository }}
+      issue: ${{ fromJSON(needs.parse.outputs.issue) }}

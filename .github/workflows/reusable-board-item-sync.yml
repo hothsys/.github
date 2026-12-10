@@ -1,0 +1,60 @@
+name: Board item sync (reusable)
+# Moves one HothSys Operations board card after a push to a type/issue-N-...
+# branch (#424). Runs the same lane decision and anti-flip records as the
+# 15-minute pass (chief-board.py); v1 can only newly qualify a card for
+# In Progress, every other lane stays with the cadence pass. Callers carry the
+# push trigger and pin @v2; v2 moves to the merge commit after this lands, per
+# move-tag.yml. The anti-flip state shares the 15-minute pass's cache keys so
+# both writers read the same card history.
+on:
+  workflow_call:
+    inputs:
+      repo:
+        description: "owner/name of the repo the branch was pushed in"
+        type: string
+        required: true
+      issue:
+        description: "Issue number parsed from the branch name"
+        type: number
+        required: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          permission-organization-projects: write
+          permission-issues: read
+          permission-pull-requests: read
+          permission-contents: read
+      # Run the scripts from THIS repo at the commit the caller pinned (v2 tag),
+      # never from the caller's working tree. job.workflow_sha is that commit.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+      - uses: actions/cache/restore@v6
+        with:
+          path: /tmp/chief-board-state.json
+          key: board-state-item-${{ github.run_id }}
+          restore-keys: board-state-
+      - name: Sync the one card
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          ORG: hothsys
+          PROJECT_NUMBER: "2"
+        run: python3 .chief-src/.github/scripts/chief-board-item.py --repo "${{ inputs.repo }}" --issue ${{ inputs.issue }}
+      - uses: actions/cache/save@v6
+        if: always()
+        continue-on-error: true
+        with:
+          path: /tmp/chief-board-state.json
+          key: board-state-item-${{ github.run_id }}
