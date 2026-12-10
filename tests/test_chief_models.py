@@ -78,6 +78,17 @@ class Listing(unittest.TestCase):
             os.environ.pop("OPENROUTER_API_KEY", None)
             self.assertIsNone(cm.remaining_free_requests())
 
+    def test_remaining_free_requests_dict_limit(self):
+        # #463: the live /key payload once carried a dict under limit; degrade to None, never crash.
+        payload = {"data": {"usage_daily": 30, "limit": {"requests": 50}, "label": "hothsys-chief"}}
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}),              mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(payload)):
+            self.assertIsNone(cm.remaining_free_requests())
+
+    def test_remaining_free_requests_dict_usage(self):
+        payload = {"data": {"usage_daily": {"count": 30}, "free_model_daily_requests": 50}}
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}),              mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(payload)):
+            self.assertEqual(cm.remaining_free_requests(), 50)
+
     def test_list_cache_keys_paginates(self):
         pages = [
             {"actions_caches": [{"key": f"k{i}"} for i in range(100)]},
