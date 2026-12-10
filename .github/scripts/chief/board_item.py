@@ -22,7 +22,7 @@ import sys
 import time
 
 spec = importlib.util.spec_from_file_location(
-    "chief_board", pathlib.Path(__file__).with_name("chief-board.py")
+    "chief_board", pathlib.Path(__file__).with_name("board.py")
 )
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
@@ -134,9 +134,13 @@ def main():
     print(f"board item sync done for {label}" + (" (dry run)" if a.dry_run else ""))
 
 
-if __name__ == "__main__":
+def run():
     try:
         main()
     except RuntimeError as e:
         print(f"::error::board item sync failed: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()
