@@ -106,13 +106,12 @@ jobs:
           key: react-state-${{ github.run_id }}
 
       # Auto-low: open issues older than 7 days with no open Boss question beyond a
-      # priority call get Priority low, only when the board field is still empty.
+      # priority call get Priority low, only when the org issue field is still empty.
       # A value the owner set always wins (chief-priority.py writes empty fields only).
       - name: Fill empty Priority on old backlog items
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           ORG: hothsys
-          PROJECT_NUMBER: "2"
         run: python3 .chief-src/.github/scripts/chief-priority.py --repo "$GITHUB_REPOSITORY" --auto-low || echo "::warning::auto-low pass failed; skipped, not blocking the sweep"
 
   backlog:
