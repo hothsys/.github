@@ -14,7 +14,13 @@ punctuation removed so a value split across lines or spaces still matches):
   - images, scripts, frames and forms (a way to send text to another host)
   - an empty reply or one over the size cap
 """
-import base64, html, os, re, sys, unicodedata, urllib.parse
+import base64
+import html
+import os
+import re
+import sys
+import unicodedata
+import urllib.parse
 
 MAX = 4000
 MIN_SECRET = 12
