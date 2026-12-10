@@ -128,7 +128,7 @@ class ListCommand(unittest.TestCase):
             with mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
                 rc = cm.main()
         tmp.close()
-        with open(tmp.name) as f:
+        with open(tmp.name, encoding="utf-8") as f:
             out = f.read()
         os.unlink(tmp.name)
         return rc, out
@@ -146,6 +146,65 @@ class ListCommand(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("models=openrouter/a/alpha:free,openrouter/b/bravo:free,openrouter/c/charlie:free", out)
 
+    def test_list_fetch_failure_falls_back_to_static(self):
+        env = {
+            "GITHUB_REPOSITORY": "o/r",
+            "CHIEF_MODEL_STATIC": "openrouter/x/xray:free, y/yankee:free",
+        }
+        fd, path = tempfile.mkstemp()
+        os.close(fd)
+        env["GITHUB_OUTPUT"] = path
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(cm.urllib.request, "urlopen", side_effect=OSError("down")), \
+             mock.patch.object(cm, "list_cache_keys", return_value=[]), \
+             mock.patch.object(cm, "remaining_free_requests", return_value=None), \
+             mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
+            rc = cm.main()
+        with open(path, encoding="utf-8") as f:
+            out = f.read()
+        os.unlink(path)
+        self.assertEqual(rc, 0)
+        self.assertIn("models=openrouter/x/xray:free,openrouter/y/yankee:free", out)
+
+    def test_list_fetch_failure_uses_builtin_default_without_env(self):
+        fd, path = tempfile.mkstemp()
+        os.close(fd)
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_OUTPUT": path}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(cm.urllib.request, "urlopen", side_effect=OSError("down")), \
+             mock.patch.object(cm, "list_cache_keys", return_value=[]), \
+             mock.patch.object(cm, "remaining_free_requests", return_value=None), \
+             mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
+            rc = cm.main()
+        with open(path, encoding="utf-8") as f:
+            out = f.read()
+        os.unlink(path)
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "models=openrouter/google/gemma-4-31b-it:free,openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+            out,
+        )
+
+    def test_list_preferred_defaults_to_static_when_unset(self):
+        env = {
+            "GITHUB_REPOSITORY": "o/r",
+            "CHIEF_MODEL_STATIC": "c/charlie:free",
+        }
+        fd, path = tempfile.mkstemp()
+        os.close(fd)
+        env["GITHUB_OUTPUT"] = path
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(MODELS_PAYLOAD)), \
+             mock.patch.object(cm, "list_cache_keys", return_value=[]), \
+             mock.patch.object(cm, "remaining_free_requests", return_value=None), \
+             mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
+            rc = cm.main()
+        with open(path, encoding="utf-8") as f:
+            out = f.read()
+        os.unlink(path)
+        self.assertEqual(rc, 0)
+        self.assertIn("models=openrouter/c/charlie:free,openrouter/b/bravo:free,openrouter/a/alpha:free", out)
+
     def test_list_empty_when_no_requests_left(self):
         with mock.patch.object(cm, "remaining_free_requests", return_value=0), \
              mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
@@ -153,7 +212,7 @@ class ListCommand(unittest.TestCase):
             with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": tmp.name, "GITHUB_REPOSITORY": "o/r"}):
                 rc = cm.main()
             tmp.close()
-            with open(tmp.name) as f:
+            with open(tmp.name, encoding="utf-8") as f:
                 out = f.read()
             os.unlink(tmp.name)
         self.assertEqual(rc, 0)
