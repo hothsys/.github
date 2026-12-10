@@ -70,6 +70,30 @@ def save_state(state):
         print(f"::warning::could not save board state: {e}")
 
 
+def issue_evidence(issue, lane, branches):
+    """Evidence hash for one issue card. Shared by the full pass and the
+    single-item push path (#424) so both hash the same state the same way and
+    the anti-flip records agree."""
+    return hashlib.sha1(
+        json.dumps(
+            {
+                "lane": lane,
+                "state": issue["state"],
+                "labels": sorted(lbl["name"] for lbl in issue["labels"]["nodes"]),
+                "bodies": [issue.get("body")]
+                + [c.get("body") for c in issue["comments"]["nodes"]],
+                "assignees": issue["assignees"]["totalCount"],
+                "prs": sorted(
+                    p["state"] for p in issue["closedByPullRequestsReferences"]["nodes"]
+                ),
+                "branch": issue["number"] in branches,
+            },
+            sort_keys=True,
+            default=str,
+        ).encode()
+    ).hexdigest()
+
+
 def should_move(st, cur, target, h, now):
     """(verdict) for a card whose board lane differs from the computed one.
     Blocked moves always land: the cap and cooldown never suppress a needs-human
@@ -237,23 +261,7 @@ def main():
         }
         for i in d["issues"]["nodes"]:
             lane = lane_for_issue(i, branches, open_nums)
-            ev = hashlib.sha1(
-                json.dumps(
-                    {
-                        "lane": lane,
-                        "state": i["state"],
-                        "labels": sorted(lbl["name"] for lbl in i["labels"]["nodes"]),
-                        "bodies": [i.get("body")] + [c.get("body") for c in i["comments"]["nodes"]],
-                        "assignees": i["assignees"]["totalCount"],
-                        "prs": sorted(
-                            p["state"] for p in i["closedByPullRequestsReferences"]["nodes"]
-                        ),
-                        "branch": i["number"] in branches,
-                    },
-                    sort_keys=True,
-                    default=str,
-                ).encode()
-            ).hexdigest()
+            ev = issue_evidence(i, lane, branches)
             want[i["id"]] = (f"{r['name']}#{i['number']}", lane, ev)
         for pr in d["pullRequests"]["nodes"]:
             lane = lane_for_pr(pr)
