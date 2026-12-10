@@ -32,7 +32,7 @@ Images go in `docs/images/` and are used in the README Screenshots section: one 
 | Repo | Capture |
 | --- | --- |
 | delta | Its own `npm run screenshots` (`docs/screenshots/capture.mjs`), which drives Electron's hidden window. No extra dependency. It keeps its own noise tolerance. |
-| sweepr | Playwright pilot: e2e tests for `server.py` and the static UI, with the README screenshots as scenes in the same setup. Starts after this doc lands, tracked separately. |
+| sweepr | Playwright e2e tests for `server.py` and the static UI, with the README screenshots as scenes. The capture runs on the shared capture core in hothsys/.github; the repo keeps only a thin driver with its scenes. |
 | frayme, fotonervic | A small per-repo capture script. No web UI, so no Playwright. |
 | matrix | Its keystroke GIF stays per-repo. Animation capture is not part of this convention. |
 
@@ -63,4 +63,8 @@ jobs:
       contents: read
 ```
 
-Repos whose app needs installing first pass `app-install-command`, e.g. `pip install -r requirements.txt` for cinefetch. The reusable runs the repo's own `tests/capture.js` (`--write`, then `--check`); the shared capture core lands separately.
+Repos whose app needs installing first pass `app-install-command`, e.g. `pip install -r requirements.txt` for cinefetch. The reusable runs the repo's own `tests/capture.js` (`--write`, then `--check`).
+
+**The capture core is shared.** The browser context, the PNG compare and the `--write`/`--check` command line live once in hothsys/.github at `.github/scripts/screenshots/capture-core.js`, versioned with the reusables. The reusable checks the core out at its `core-ref` input (default `v2`, matching the ref the caller pins the workflow at) and sets `HOTHSYS_CAPTURE_CORE` for the capture steps. A repo's `tests/capture.js` is a thin driver: it requires the core from `HOTHSYS_CAPTURE_CORE`, supplies its scenes and app hooks (server start/stop, font routing, the per-scene settle check), and calls `runCli`. Locally the driver falls back to a sibling checkout of hothsys/.github.
+
+A repo without a JS toolchain still runs node in CI for the capture: the runners ship node and the job installs only the pinned Chromium build, so adopting the check does not put a JavaScript dependency in the app itself.
