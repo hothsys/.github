@@ -26,6 +26,21 @@ import urllib.request
 COOL_SECONDS = 900
 BENCH_SECONDS = 86400
 
+# Today's static list: the pre-rotation models, resolved by the caller with its
+# old defaults. Used as the preferred list when CHIEF_MODEL_PREFERRED is unset,
+# and as the whole list when the models call fails, so a blip never offers
+# fewer models than before rotation.
+STATIC_DEFAULT = [
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+]
+
+
+def static_models():
+    raw = os.environ.get("CHIEF_MODEL_STATIC", "")
+    models = [m.strip().removeprefix("openrouter/") for m in raw.split(",") if m.strip()]
+    return models or list(STATIC_DEFAULT)
+
 
 def safe(model):
     return re.sub(r"[^A-Za-z0-9_.-]", "-", model)
@@ -197,8 +212,20 @@ def main():
     if remaining is not None:
         print(f"Free requests remaining today: {remaining}")
     cooled = parse_cooled(list_cache_keys(repo), now) if repo else set()
+    # CHIEF_MODEL_PREFERRED wins; unset, today's static list is the preference,
+    # so the proven models lead until someone pins a list.
     preferred = [m.strip().removeprefix("openrouter/") for m in os.environ.get("CHIEF_MODEL_PREFERRED", "").split(",") if m.strip()]
-    models = order_models(fetch_free_models(), preferred)
+    if not preferred:
+        preferred = static_models()
+    try:
+        fetched = fetch_free_models()
+    except Exception as e:
+        # A failed fetch falls back to the static list, so a blip never offers
+        # fewer models than before rotation. Dropped models still disappear on
+        # their own whenever the call succeeds.
+        print(f"::warning::models call failed ({e}); falling back to today's static list")
+        fetched = [(m, 0) for m in static_models()]
+    models = order_models(fetched, preferred)
     fresh = [m for m in models if safe(m) not in cooled]
     skipped = [m for m in models if safe(m) in cooled]
     for m in skipped:

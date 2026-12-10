@@ -164,6 +164,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           CHIEF_MODEL_PREFERRED: ${{ vars.CHIEF_MODEL_PREFERRED }}
+          CHIEF_MODEL_STATIC: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           GH_TOKEN: ${{ github.token }}
         run: python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" list
       - name: Run opencode
