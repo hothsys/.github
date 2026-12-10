@@ -107,12 +107,12 @@ jobs:
 
       # Auto-low: open issues older than 7 days with no open Boss question beyond a
       # priority call get Priority low, only when the org issue field is still empty.
-      # A value the owner set always wins (chief-priority.py writes empty fields only).
+      # A value the owner set always wins (the priority subcommand writes empty fields only).
       - name: Fill empty Priority on old backlog items
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           ORG: hothsys
-        run: python3 .chief-src/.github/scripts/chief-priority.py --repo "$GITHUB_REPOSITORY" --auto-low || echo "::warning::auto-low pass failed; skipped, not blocking the sweep"
+        run: python3 .chief-src/.github/scripts/chief.py priority --repo "$GITHUB_REPOSITORY" --auto-low || echo "::warning::auto-low pass failed; skipped, not blocking the sweep"
 
   backlog:
     name: admiral-worlock-backlog

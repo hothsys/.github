@@ -15,6 +15,7 @@ REGISTRY = {
     "measure": "chief.measure:run",
     "nudge": "chief.nudge:run",
     "polish": "chief.polish:run",
+    "priority": "chief.priority:run",
     "react": "chief.react:run",
     "unblock": "chief.unblock:run",
 }

@@ -169,9 +169,13 @@ def main():
     ap.error("give --issue with --priority, or --auto-low")
 
 
-if __name__ == "__main__":
+def run():
     try:
-        main()
+        return main()
     except RuntimeError as e:
         print(f"::error::priority write failed: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()
