@@ -98,5 +98,10 @@ def main():
         closed += 1
     print("done, %d closed%s" % (closed, " (dry run)" if dry else ""))
 
-if __name__ == "__main__":
+def run():
+    """chief.py subcommand entry: identical to running chief-close-trackers.py."""
     main()
+
+
+if __name__ == "__main__":
+    run()
