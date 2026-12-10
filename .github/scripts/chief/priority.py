@@ -141,7 +141,7 @@ def main():
             set_if_empty(fid, opts, current_priority(d), d["id"], f"{a.repo}#{a.issue}", a.priority, a.dry_run)
         return
     if a.auto_low:
-        cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=7)
+        cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
         q = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  issues(states:OPEN,first:100){nodes{id number createdAt body priority:issueFieldValues(first:25){nodes{
  __typename ... on IssueFieldSingleSelectValue{value field{__typename ... on IssueFieldSingleSelect{name}}}}}

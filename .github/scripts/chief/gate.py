@@ -16,7 +16,12 @@ The bump comes from the title ("from A to B"); for a grouped PR it is read from 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
 BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
 """
-import json, os, re, subprocess, sys, time
+import json
+import os
+import re
+import subprocess
+import sys
+import time
 
 MARK_REPORT = "<!-- admiral-worlock-gate -->"
 MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
@@ -47,11 +52,15 @@ def action_item_owners(body):
     owners, inside = [], False
     for line in (body or "").splitlines():
         t = line.strip()
-        if re.match(r"^(#{1,6}\s*|\*\*)action items\b", t, re.I): inside = True; continue
-        if inside and re.match(r"^#{1,6}\s", t): inside = False
+        if re.match(r"^(#{1,6}\s*|\*\*)action items\b", t, re.I):
+            inside = True
+            continue
+        if inside and re.match(r"^#{1,6}\s", t):
+            inside = False
         if inside:
             m = re.match(r"^[-*]\s*\[ \]\s.*?@([A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)", t)
-            if m and m.group(1).lower() not in owners: owners.append(m.group(1).lower())
+            if m and m.group(1).lower() not in owners:
+                owners.append(m.group(1).lower())
     return owners
 
 def owner_mismatch(body, assignees, routine):
@@ -64,11 +73,21 @@ def owner_mismatch(body, assignees, routine):
 def _rx(pat):
     out, i = "", 0
     while i < len(pat):
-        if pat.startswith("**/", i): out += "(?:.*/)?"; i += 3
-        elif pat.startswith("**", i): out += ".*"; i += 2
-        elif pat[i] == "*": out += "[^/]*"; i += 1
-        elif pat[i] == "?": out += "[^/]"; i += 1
-        else: out += re.escape(pat[i]); i += 1
+        if pat.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif pat.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pat[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif pat[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(pat[i])
+            i += 1
     return re.compile("^" + out + "$")
 
 def matches(path, globs):
@@ -79,14 +98,18 @@ def codeowners_globs(text):
     globs = []
     for line in (text or "").splitlines():
         line = line.strip()
-        if not line or line.startswith("#"): continue
+        if not line or line.startswith("#"):
+            continue
         pat = line.split()[0]
-        if pat in ("*", "/*", "**"): continue
+        if pat in ("*", "/*", "**"):
+            continue
         anchored = pat.startswith("/")
         pat = pat.lstrip("/")
         base = pat if anchored else "**/" + pat
-        if pat.endswith("/"): globs.append(base + "**")
-        else: globs += [base, base.rstrip("/") + "/**"]
+        if pat.endswith("/"):
+            globs.append(base + "**")
+        else:
+            globs += [base, base.rstrip("/") + "/**"]
     return globs
 
 def parse_json_stream(text):
@@ -96,31 +119,39 @@ def parse_json_stream(text):
         obj, j = dec.raw_decode(text, i)
         out.append(obj)
         i = j
-        while i < len(text) and text[i].isspace(): i += 1
+        while i < len(text) and text[i].isspace():
+            i += 1
     return out
 
 def gh(args, check=True, stdin=None):
-    r = subprocess.run(["gh"] + args, capture_output=True, text=True, input=stdin)
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, input=stdin)
     if check and r.returncode != 0:
-        raise RuntimeError("gh %s failed: %s" % (" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+        raise RuntimeError("gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
     return r.stdout
 
 def api(path, paginate=False, method=None, fields=None):
     args = ["api", path]
-    if paginate: args.append("--paginate")
-    if method: args += ["-X", method]
-    for k, v in (fields or {}).items(): args += ["-f", "%s=%s" % (k, v)]
+    if paginate:
+        args.append("--paginate")
+    if method:
+        args += ["-X", method]
+    for k, v in (fields or {}).items():
+        args += ["-f", f"{k}={v}"]
     out = gh(args)
-    if not out.strip(): return None
+    if not out.strip():
+        return None
     objs = parse_json_stream(out)
     if paginate:
         merged = []
         for o in objs:
-            if isinstance(o, list): merged += o
+            if isinstance(o, list):
+                merged += o
             elif isinstance(o, dict):
                 for key in ("check_runs", "statuses"):
-                    if key in o: merged += o[key]
-                if not any(k in o for k in ("check_runs", "statuses")): merged.append(o)
+                    if key in o:
+                        merged += o[key]
+                if not any(k in o for k in ("check_runs", "statuses")):
+                    merged.append(o)
         return merged
     return objs[0]
 
@@ -130,66 +161,87 @@ def latest_reviews(reviews, author, bot, approvers):
     latest = {}
     for r in sorted(reviews, key=lambda r: r.get("submitted_at") or ""):
         login = (r.get("user") or {}).get("login")
-        if not login or login == author or login == bot: continue
+        if not login or login in (author, bot):
+            continue
         trusted = login in approvers or r.get("author_association") in TRUSTED_ASSOC
-        if not trusted: continue
+        if not trusted:
+            continue
         st = r.get("state")
-        if st == "PENDING": continue
-        if st == "COMMENTED" and login in latest: continue
+        if st == "PENDING":
+            continue
+        if st == "COMMENTED" and login in latest:
+            continue
         latest[login] = r
     return latest
 
 def ci_state(check_runs, statuses):
     bad, wait, total = 0, 0, 0
     for c in check_runs or []:
-        if OWN_CHECK_PREFIX in (c.get("name") or "").lower(): continue
+        if OWN_CHECK_PREFIX in (c.get("name") or "").lower():
+            continue
         total += 1
-        if c.get("status") != "completed": wait += 1
-        elif c.get("conclusion") not in ("success", "neutral", "skipped"): bad += 1
+        if c.get("status") != "completed":
+            wait += 1
+        elif c.get("conclusion") not in ("success", "neutral", "skipped"):
+            bad += 1
     for s in statuses or []:
-        if s.get("context") == OWN_STATUS: continue
+        if s.get("context") == OWN_STATUS:
+            continue
         total += 1
-        if s.get("state") in ("failure", "error"): bad += 1
-        elif s.get("state") == "pending": wait += 1
-    if bad: return "failing"
-    if wait: return "pending"
+        if s.get("state") in ("failure", "error"):
+            bad += 1
+        elif s.get("state") == "pending":
+            wait += 1
+    if bad:
+        return "failing"
+    if wait:
+        return "pending"
     return "passing" if total else "none"
 
 def risk_of(files, lines, labels, owner_globs, high_globs=None):
     reasons = []
     if lines > TOO_BIG:
-        return "high", ["too big (%d changed lines)" % lines]
+        return "high", [f"too big ({lines:d} changed lines)"]
     high = [f for f in files if matches(f, high_globs or HIGH_GLOBS) or matches(f, owner_globs)]
     if high:
-        risk = "high"; reasons.append("sensitive path: " + high[0])
+        risk = "high"
+        reasons.append("sensitive path: " + high[0])
     elif files and all(matches(f, LOW_GLOBS) for f in files) and lines <= LOW_MAX_LINES and len(files) <= LOW_MAX_FILES:
         risk = "low"
     else:
         risk = "medium"
     order = {"low": 0, "medium": 1, "high": 2}
     for lab in labels:
-        if lab == "risk:high": risk = "high"; reasons.append("labeled risk:high")
-        elif lab == "risk:medium" and order[risk] < 1: risk = "medium"; reasons.append("labeled risk:medium")
+        if lab == "risk:high":
+            risk = "high"
+            reasons.append("labeled risk:high")
+        elif lab == "risk:medium" and order[risk] < 1:
+            risk = "medium"
+            reasons.append("labeled risk:medium")
     return risk, reasons
 
 def _ver(v):
     nums = re.findall(r"\d+", v)
-    return tuple(int(x) for x in (nums + ["0", "0", "0"])[:3]) if nums else None
+    return tuple(int(x) for x in ([*nums, "0", "0", "0"])[:3]) if nums else None
 
 def _classify(a, b, strict=False):
     """Semver delta between two version strings: major, minor, patch, or None when it cannot be read
     (unparseable or equal; with strict, also a downgrade)."""
     a, b = _ver(a), _ver(b)
-    if a is None or b is None or a == b or (strict and b < a): return None
-    if a[0] != b[0]: return "major"
-    if a[1] != b[1]: return "minor"
+    if a is None or b is None or a == b or (strict and b < a):
+        return None
+    if a[0] != b[0]:
+        return "major"
+    if a[1] != b[1]:
+        return "minor"
     return "patch"
 
 def parse_bump(title):
     """Semver delta of a dependency-bot title ("... from A to B ..."). Returns
     "major", "minor", "patch" or None when the versions cannot be parsed."""
     m = re.search(r"from\s+\D*([0-9][0-9A-Za-z.\-+]*)\s+to\s+\D*([0-9][0-9A-Za-z.\-+]*)", title or "")
-    if not m: return None
+    if not m:
+        return None
     return _classify(m.group(1), m.group(2))
 
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "Pipfile.lock"}
@@ -206,23 +258,33 @@ def bump_from_patches(entries):
     for f in entries or []:
         name = f.get("filename") or ""
         base = name.rsplit("/", 1)[-1]
-        if base in LOCKFILES: continue
-        if base == "package.json": rx = NPM_LINE
-        elif re.fullmatch(r"requirements[\w.\-]*\.txt", base): rx = PIP_LINE
-        else: return None
+        if base in LOCKFILES:
+            continue
+        if base == "package.json":
+            rx = NPM_LINE
+        elif re.fullmatch(r"requirements[\w.\-]*\.txt", base):
+            rx = PIP_LINE
+        else:
+            return None
         patch = f.get("patch")
-        if not patch: return None
+        if not patch:
+            return None
         old, new = {}, {}
         for line in patch.split("\n"):
-            if line[:1] not in ("-", "+") or line[:3] in ("---", "+++"): continue
+            if line[:1] not in ("-", "+") or line[:3] in ("---", "+++"):
+                continue
             m = rx.match(line[1:])
-            if not m: return None
+            if not m:
+                return None
             (old if line[0] == "-" else new)[m.group(1)] = m.group(2)
-        if not old or set(old) != set(new): return None
+        if not old or set(old) != set(new):
+            return None
         for dep in old:
             d = _classify(old[dep], new[dep], strict=True)
-            if d is None: return None
-            if best is None or rank[d] > rank[best]: best = d
+            if d is None:
+                return None
+            if best is None or rank[d] > rank[best]:
+                best = d
         seen = True
     return best if seen else None
 
@@ -233,22 +295,24 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     bump_src = "title"
     if dep_bot and bump is None:
         bump = bump_from_patches(pr.get("_patches"))
-        if bump: bump_src = "diff"
+        if bump:
+            bump_src = "diff"
     head = pr["head"]["sha"]
-    labels = [l["name"] for l in pr.get("labels", [])]
+    labels = [label["name"] for label in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
     actions_bump = dep_bot and bool(files) and all(f.startswith(".github/workflows/") for f in files)
     globs = [g for g in HIGH_GLOBS if g != ".github/**"] if actions_bump else HIGH_GLOBS
     risk, risk_reasons = risk_of(files, lines, labels, owner_globs, globs)
-    if actions_bump: risk_reasons.append("dependabot actions bump, touches only .github/workflows")
+    if actions_bump:
+        risk_reasons.append("dependabot actions bump, touches only .github/workflows")
     if cfg["stage"] == "3" and dep_bot and files and all(matches(f, DEP_MANIFEST_GLOBS) for f in files):
         # #440 point 5: a bot diff limited to manifests/lockfiles is low; this feeds the
         # normal condition list below (no bypass), so the bump-parse gate still applies.
         risk, risk_reasons = "low", ["dependency manifests/lockfiles only (stage-3 bot rule)"]
     latest = latest_reviews(reviews, author, cfg["bot"], cfg["approvers"])
-    approved_now = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") == head]
-    approved_old = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") != head]
-    changes = [l for l, r in latest.items() if r["state"] == "CHANGES_REQUESTED"]
+    approved_now = [login for login, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") == head]
+    approved_old = [login for login, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") != head]
+    changes = [login for login, r in latest.items() if r["state"] == "CHANGES_REQUESTED"]
     counted = [r for r in reviews if (r.get("user") or {}).get("login") not in (author, cfg["bot"], None)
                and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
                and ((r["user"]["login"] in cfg["approvers"]) or r.get("author_association") in TRUSTED_ASSOC)]
@@ -257,22 +321,28 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     ci = ci_state(check_runs, statuses)
     held = "needs-human" in labels
 
-    if pr.get("mergeable_state") == "dirty": state, why = "failure", "merge conflicts: the author rebases on main"
-    elif changes: state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
-    elif ci == "failing": state, why = "failure", "CI is failing"
+    if pr.get("mergeable_state") == "dirty":
+        state, why = "failure", "merge conflicts: the author rebases on main"
+    elif changes:
+        state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
+    elif ci == "failing":
+        state, why = "failure", "CI is failing"
     elif not approved_now and not dep_bot:
         state = "pending"
         why = "waiting for a peer approval on the latest commit" + (" (the approval is for an older commit)" if approved_old else "")
-    elif unresolved > 0: state, why = "pending", "%d unresolved review thread(s)" % unresolved
-    elif ci == "pending": state, why = "pending", "CI is still running"
+    elif unresolved > 0:
+        state, why = "pending", f"{unresolved:d} unresolved review thread(s)"
+    elif ci == "pending":
+        state, why = "pending", "CI is still running"
     elif dep_bot:
         state = "success"
-        why = ("dependency bump (%s%s), no peer approval needed" % (bump, ", read from the diff" if bump_src == "diff" else "")) if bump else "dependency bump, but the version delta could not be parsed"
-    else: state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
+        why = ("dependency bump ({}{}), no peer approval needed".format(bump, ", read from the diff" if bump_src == "diff" else "")) if bump else "dependency bump, but the version delta could not be parsed"
+    else:
+        state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
 
     # A real stalemate: one reviewer approved the latest commit while another asked for changes
     # on that same commit, or the review count is very high. Each fixed round of change requests is normal.
-    changes_now = [l for l, r in latest.items() if r["state"] == "CHANGES_REQUESTED" and r.get("commit_id") == head]
+    changes_now = [login for login, r in latest.items() if r["state"] == "CHANGES_REQUESTED" and r.get("commit_id") == head]
     split = bool(approved_now) and bool(changes_now)
     escalate = not dep_bot and (split or (not approved_now and n_reviews >= MAX_REVIEWS))
     action = "wait"
@@ -296,7 +366,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             action = "merge"
         else:
             action = "wait_human"
-    if risk == "high" and state == "success": action = "wait_human" if action != "escalate" else action
+    if risk == "high" and state == "success":
+        action = "wait_human" if action != "escalate" else action
     # hothsys/.github#404: a substantial PR (a behavior change, so not only docs, tests,
     # markdown or images) without a How to test section gets a note in the report.
     # Guidance, never a gate: the note does not change state or action.
@@ -312,162 +383,195 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             "assignees": sorted((a.get("login") or "") for a in pr.get("assignees", []) if a.get("login")),
             "owner_mismatch": owner_mismatch(
                 pr.get("body"), [a.get("login") or "" for a in pr.get("assignees", [])],
-                set(cfg["approvers"]) | {cfg["bot"]} | {u.get("login") or "" for u in pr.get("requested_reviewers", [])} | {l for l in latest})}
+                set(cfg["approvers"]) | {cfg["bot"]} | {u.get("login") or "" for u in pr.get("requested_reviewers", [])} | {login for login in latest})}
 
 def status_text(d):
     """Commit-status description: the reason leads, the risk follows in parentheses.
     "CI is still running (risk: high)", never "high risk: CI is still running" (#422)."""
-    return ("%s (risk: %s)" % (d["why"], d["risk"]))[:140]
+    return ("{} (risk: {})".format(d["why"], d["risk"]))[:140]
 
 def next_step_text(d, stage):
     if d.get("merge_refused"):
         return "Ready for a human to press Merge. The automatic merge was refused: " + d["merge_refused"]
     if d["action"] == "merge" and d.get("auto3"):
-        return "Admiral Worlock auto-approves and merges this risk:low dependency bump (%s)." % d["bump"]
+        return "Admiral Worlock auto-approves and merges this risk:low dependency bump ({}).".format(d["bump"])
     if d["action"] == "merge" and d.get("dep_bot"):
-        return "Admiral Worlock will merge this dependency bump (%s), no peer approval needed." % d["bump"]
-    if d["action"] == "merge": return "Admiral Worlock will merge this one (risk:low, everything green)."
+        return "Admiral Worlock will merge this dependency bump ({}), no peer approval needed.".format(d["bump"])
+    if d["action"] == "merge":
+        return "Admiral Worlock will merge this one (risk:low, everything green)."
     if d["action"] == "wait_human" and d.get("dep_bot"):
-        if d["bump"] == "major" and not d.get("actions_bump"): return "Major version bump: a human merges."
-        if d["bump"] is None and d["ci"] == "passing": return "The version bump could not be parsed: a human merges."
-        if d["ci"] != "passing": return "Waiting on green CI before this dependency bump can merge."
+        if d["bump"] == "major" and not d.get("actions_bump"):
+            return "Major version bump: a human merges."
+        if d["bump"] is None and d["ci"] == "passing":
+            return "The version bump could not be parsed: a human merges."
+        if d["ci"] != "passing":
+            return "Waiting on green CI before this dependency bump can merge."
         return "Ready for a human to press Merge."
-    if d["action"] == "escalate": return "The reviewers disagree on the latest commit." if d.get("approved_by") and d.get("changes_by") else "Many review rounds on this PR."
+    if d["action"] == "escalate":
+        return "The reviewers disagree on the latest commit." if d.get("approved_by") and d.get("changes_by") else "Many review rounds on this PR."
     if d["action"] == "wait_human":
         who = "A human must review and merge it (high risk)." if d["risk"] == "high" else "Ready for a human to press Merge."
-        if d["risk"] == "low" and stage not in ("2", "3"): who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
-        if d["held"]: who += " (Held: the needs-human label is on.)"
+        if d["risk"] == "low" and stage not in ("2", "3"):
+            who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
+        if d["held"]:
+            who += " (Held: the needs-human label is on.)"
         return who
     return "Waiting. Nothing for the Boss to do yet."
 
 def ci_red_body(d, failing, agents):
     """One plain reminder for a red head commit. Only agent logins are mentioned, never the owner."""
     who = []
-    for login in [d["author"]] + d.get("requested", []):
-        if login in agents and login not in who: who.append(login)
-    if not who: return None
+    for login in [d["author"], *d.get("requested", [])]:
+        if login in agents and login not in who:
+            who.append(login)
+    if not who:
+        return None
     return "\n".join([MARK_CI_RED + d["head"] + " -->",
-                      " ".join("@" + w for w in who) + ", CI is failing on this PR (commit %s)%s. Please take a look." % (
+                      " ".join("@" + w for w in who) + ", CI is failing on this PR (commit {}){}. Please take a look.".format(
                           d["head"][:7], (": " + ", ".join(failing)) if failing else "")])
 
 def failing_checks(check_runs, statuses):
     names = []
     for c in check_runs or []:
-        if OWN_CHECK_PREFIX in (c.get("name") or "").lower(): continue
-        if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"): names.append(c.get("name") or "check")
+        if OWN_CHECK_PREFIX in (c.get("name") or "").lower():
+            continue
+        if c.get("status") == "completed" and c.get("conclusion") not in ("success", "neutral", "skipped"):
+            names.append(c.get("name") or "check")
     for s in statuses or []:
-        if s.get("context") != OWN_STATUS and s.get("state") in ("failure", "error"): names.append(s.get("context") or "status")
+        if s.get("context") != OWN_STATUS and s.get("state") in ("failure", "error"):
+            names.append(s.get("context") or "status")
     return sorted(set(names))[:5]
 
 def escalation(d):
     """One line on why a human is needed, and the Action Items line that names who must act."""
-    who = lambda k: ", ".join("@" + x for x in d[k])
+    def who(k):
+        return ", ".join("@" + x for x in d[k])
     if d.get("approved_by") and d.get("changes_by"):
-        return ("%s approved the latest commit but %s still asks for changes." % (who("approved_by"), who("changes_by")),
+        return ("{} approved the latest commit but {} still asks for changes.".format(who("approved_by"), who("changes_by")),
                 "- [ ] @hgosalia: decide whether the requested changes are needed.")
-    return ("%d review rounds without approval." % d["n_reviews"], "- [ ] @hgosalia: look at this PR.")
+    return (f"{d['n_reviews']:d} review rounds without approval.", "- [ ] @hgosalia: look at this PR.")
 
 
 def report_body(d, stage):
     """Short and plain: a few facts, the next step, and an Action Items block."""
-    if d["action"] == "wait_human": todo = "- [ ] Review and merge."
-    elif d["action"] == "escalate": todo = escalation(d)[1]
-    else: todo = "None"
+    if d["action"] == "wait_human":
+        todo = "- [ ] Review and merge."
+    elif d["action"] == "escalate":
+        todo = escalation(d)[1]
+    else:
+        todo = "None"
     approval = ("yes, by " + ", ".join(d["approved_by"])) if d["approved_by"] else ("not needed (dependency bot)" if d.get("dep_bot") else "not yet")
     lines = [MARK_REPORT, "### Gate", "",
              "**" + d["why"][:1].upper() + d["why"][1:] + ".**", "",
-             "- Risk: %s (%d files, %d lines)%s" % (d["risk"], d["files"], d["lines"], (": " + "; ".join(d["risk_reasons"])) if d["risk_reasons"] else ""),
-             "- Approved: %s" % approval,
-             "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
-             *(["- Warning: an open Action Item names %s, who is not the assignee (%s)." % (", ".join(d["owner_mismatch"]), ", ".join(d["assignees"]))] if d.get("owner_mismatch") else []),
+             f"- Risk: {d['risk']} ({d['files']:d} files, {d['lines']:d} lines){': ' + '; '.join(d['risk_reasons']) if d['risk_reasons'] else ''}",
+             f"- Approved: {approval}",
+             "- CI: {}".format({"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]]),
+             *(["- Warning: an open Action Item names {}, who is not the assignee ({}).".format(", ".join(d["owner_mismatch"]), ", ".join(d["assignees"]))] if d.get("owner_mismatch") else []),
              *(["- Note: this PR changes behavior but has no How to test section; add the numbered steps when you can (guidance, not a gate)."] if d.get("no_how_to_test") else []),
-             *(["- Stage 3: the Admiral auto-approved this risk:low dependency bump (%s)." % d["bump"]] if d.get("auto3") else []),
+             *(["- Stage 3: the Admiral auto-approved this risk:low dependency bump ({}).".format(d["bump"])] if d.get("auto3") else []),
              "", next_step_text(d, stage), "",
              "## Action Items", todo, "",
-             "<sub>Commit %s</sub>" % d["head"][:7]]
+             "<sub>Commit {}</sub>".format(d["head"][:7])]
     return "\n".join(lines)
 
 
 # ---------- talking to GitHub ----------
 def collect(repo, number, cfg):
-    pr = api("repos/%s/pulls/%d" % (repo, number))
-    if pr["state"] != "open" or pr.get("draft"): return None, "closed or draft"
-    if pr["head"]["repo"] is None or pr["head"]["repo"]["full_name"] != repo: return None, "fork"
-    if any(l["name"] == "no-chief" for l in pr.get("labels", [])): return None, "no-chief label"
-    entries = api("repos/%s/pulls/%d/files?per_page=100" % (repo, number), paginate=True)
+    pr = api(f"repos/{repo}/pulls/{number:d}")
+    if pr["state"] != "open" or pr.get("draft"):
+        return None, "closed or draft"
+    if pr["head"]["repo"] is None or pr["head"]["repo"]["full_name"] != repo:
+        return None, "fork"
+    if any(label["name"] == "no-chief" for label in pr.get("labels", [])):
+        return None, "no-chief label"
+    entries = api(f"repos/{repo}/pulls/{number:d}/files?per_page=100", paginate=True)
     files = [f["filename"] for f in entries]
-    if pr["user"]["login"] in DEPENDENCY_BOTS: pr["_patches"] = [{"filename": f["filename"], "patch": f.get("patch")} for f in entries]
-    reviews = api("repos/%s/pulls/%d/reviews?per_page=100" % (repo, number), paginate=True)
+    if pr["user"]["login"] in DEPENDENCY_BOTS:
+        pr["_patches"] = [{"filename": f["filename"], "patch": f.get("patch")} for f in entries]
+    reviews = api(f"repos/{repo}/pulls/{number:d}/reviews?per_page=100", paginate=True)
     owner, name = repo.split("/")
     q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}"
-    g = json.loads(gh(["api", "graphql", "-f", "query=" + q, "-F", "owner=" + owner, "-F", "name=" + name, "-F", "number=%d" % number]))
+    g = json.loads(gh(["api", "graphql", "-f", "query=" + q, "-F", "owner=" + owner, "-F", "name=" + name, "-F", f"number={number:d}"]))
     threads = g["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
     unresolved = len([t for t in threads if not t["isResolved"]])
     sha = pr["head"]["sha"]
-    check_runs = api("repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), paginate=True)
-    statuses = api("repos/%s/commits/%s/status?per_page=100" % (repo, sha), paginate=True)
+    check_runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True)
+    statuses = api(f"repos/{repo}/commits/{sha}/status?per_page=100", paginate=True)
     owners_txt = ""
-    r = subprocess.run(["gh", "api", "repos/%s/contents/.github/CODEOWNERS?ref=%s" % (repo, pr["base"]["ref"]), "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True)
-    if r.returncode == 0: owners_txt = r.stdout
+    r = subprocess.run(["gh", "api", "repos/{}/contents/.github/CODEOWNERS?ref={}".format(repo, pr["base"]["ref"]), "-H", "Accept: application/vnd.github.raw"], capture_output=True, text=True)
+    if r.returncode == 0:
+        owners_txt = r.stdout
     return (pr, files, reviews, unresolved, check_runs, statuses, codeowners_globs(owners_txt)), None
 
 def pr_numbers(repo):
     only = (os.environ.get("PR_NUMBER") or "").strip()
     if only:
-        if not only.isdigit(): raise SystemExit("PR_NUMBER must be a plain issue number, got: %r" % only)
+        if not only.isdigit():
+            raise SystemExit(f"PR_NUMBER must be a plain issue number, got: {only!r}")
         return [int(only)]
     path, ev = os.environ.get("GITHUB_EVENT_PATH"), {}
-    if path and os.path.exists(path): ev = json.load(open(path))
+    if path and os.path.exists(path):
+        with open(path) as fh:
+            ev = json.load(fh)
     nums = []
-    if ev.get("pull_request"): nums = [ev["pull_request"]["number"]]
-    elif ev.get("workflow_run", {}).get("pull_requests"): nums = [p["number"] for p in ev["workflow_run"]["pull_requests"]]
-    if nums: return nums
-    return [p["number"] for p in api("repos/%s/pulls?state=open&per_page=100" % repo, paginate=True)]
+    if ev.get("pull_request"):
+        nums = [ev["pull_request"]["number"]]
+    elif ev.get("workflow_run", {}).get("pull_requests"):
+        nums = [p["number"] for p in ev["workflow_run"]["pull_requests"]]
+    if nums:
+        return nums
+    return [p["number"] for p in api(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True)]
 
 def apply(repo, d, stage, dry, cfg):
     n, sha = d["number"], d["head"]
-    comments = api("repos/%s/issues/%d/comments?per_page=100" % (repo, n), paginate=True) or []
+    comments = api(f"repos/{repo}/issues/{n:d}/comments?per_page=100", paginate=True) or []
     body = report_body(d, stage)
     mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
     red = ci_red_body(d, d.get("failing", []), cfg["agents"]) if d["ci"] == "failing" else None
     have_red = any(MARK_CI_RED + sha + " " in (c.get("body") or "") for c in comments)
     if dry:
         print(body)
-        if red and not have_red: print(red)
+        if red and not have_red:
+            print(red)
         return
     if red and not have_red:
-        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": red})
+        api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": red})
     if mine:
-        if mine[-1]["body"] != body: api("repos/%s/issues/comments/%d" % (repo, mine[-1]["id"]), method="PATCH", fields={"body": body})
+        if mine[-1]["body"] != body:
+            api(f"repos/{repo}/issues/comments/{mine[-1]['id']:d}", method="PATCH", fields={"body": body})
     else:
-        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": body})
+        api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": body})
     want = "risk:" + d["risk"]
-    have = [l for l in d["labels"] if l.startswith("risk:")]
-    if want not in have: api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": want})
-    for l in have:
-        if l != want: gh(["api", "-X", "DELETE", "repos/%s/issues/%d/labels/%s" % (repo, n, l.replace(":", "%3A"))], check=False)
+    have = [name for name in d["labels"] if name.startswith("risk:")]
+    if want not in have:
+        api(f"repos/{repo}/issues/{n:d}/labels", method="POST", fields={"labels[]": want})
+    for name in have:
+        if name != want:
+            gh(["api", "-X", "DELETE", f"repos/{repo}/issues/{n:d}/labels/{name.replace(':', '%3A')}"], check=False)
     if d["action"] == "escalate" and not d["held"]:
-        api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
-        api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "%s\n\n## Action Items\n%s" % escalation(d)})
+        api(f"repos/{repo}/issues/{n:d}/labels", method="POST", fields={"labels[]": "needs-human"})
+        api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": "{}\n\n## Action Items\n{}".format(*escalation(d))})
     if stage in ("2", "3"):
-        api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": status_text(d)})
+        api(f"repos/{repo}/statuses/{sha}", method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": status_text(d)})
         if d["action"] == "merge":
             time.sleep(3)
             if d.get("dep_bot"):
                 try:
-                    done = api("repos/%s/pulls/%d/reviews?per_page=100" % (repo, n), paginate=True) or []
+                    done = api(f"repos/{repo}/pulls/{n:d}/reviews?per_page=100", paginate=True) or []
                     if not any((x.get("user") or {}).get("login") == cfg["bot"] and x.get("state") == "APPROVED" and x.get("commit_id") == sha for x in done):
-                        gh(["api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (repo, n), "-f", "event=APPROVE", "-f", "commit_id=" + sha])
+                        gh(["api", "-X", "POST", f"repos/{repo}/pulls/{n:d}/reviews", "-f", "event=APPROVE", "-f", "commit_id=" + sha])
                 except RuntimeError as e:
-                    print("approve PR #%d: not approved: %s" % (n, e))
+                    print(f"approve PR #{n:d}: not approved: {e}")
             r = subprocess.run(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--match-head-commit", sha], capture_output=True, text=True)
-            print("merge PR #%d: %s" % (n, "done" if r.returncode == 0 else "not merged: " + (r.stderr or r.stdout).strip()[:200]))
+            print(f"merge PR #{n:d}: {'done' if r.returncode == 0 else 'not merged: ' + (r.stderr or r.stdout).strip()[:200]}")
             if r.returncode != 0:
                 why = "the base branch rules block it (for example a required approving review)." if "policy" in (r.stderr or r.stdout) else "see the gate run log."
                 d["merge_refused"], d["action"] = why, "wait_human"
                 fresh = report_body(d, stage)
-                if mine and fresh != body: api("repos/%s/issues/comments/%d" % (repo, mine[-1]["id"]), method="PATCH", fields={"body": fresh})
-                elif not mine: api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": fresh})
+                if mine and fresh != body:
+                    api(f"repos/{repo}/issues/comments/{mine[-1]['id']:d}", method="PATCH", fields={"body": fresh})
+                elif not mine:
+                    api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": fresh})
 
 def main():
     dry = "--dry-run" in sys.argv
@@ -478,13 +582,15 @@ def main():
     for n in pr_numbers(repo):
         try:
             data, skip = collect(repo, n, cfg)
-            if skip: print("PR #%d skipped: %s" % (n, skip)); continue
+            if skip:
+                print(f"PR #{n:d} skipped: {skip}")
+                continue
             d = decide(*data, cfg)
             d["failing"] = failing_checks(data[4], data[5])
-            print("PR #%d: risk=%s state=%s action=%s (%s)" % (n, d["risk"], d["state"], d["action"], d["why"]))
+            print(f"PR #{n:d}: risk={d['risk']} state={d['state']} action={d['action']} ({d['why']})")
             apply(repo, d, cfg["stage"], dry, cfg)
         except Exception as e:
-            print("PR #%d: error: %s" % (n, e)); 
+            print(f"PR #{n:d}: error: {e}")
 
 def run():
     return main()
