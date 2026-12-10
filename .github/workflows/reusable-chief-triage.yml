@@ -216,7 +216,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.triage.result == 'success'
         with:
           name: chief-triage-reply
