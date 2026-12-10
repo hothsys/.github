@@ -83,14 +83,15 @@ check "shell syntax in a reply is posted as text" "$(posted_kind)" reply
 unset FAKE_API_KEY
 
 # A crash of the check must post the fixed line, never the reply.
-mkdir "$tmp/broken"; cp "$root"/.github/scripts/chief-*.sh "$tmp/broken/"
-printf 'raise RuntimeError("boom")\n' > "$tmp/broken/chief-check.py"
+mkdir -p "$tmp/broken/chief"; cp "$root"/.github/scripts/chief-*.sh "$root/.github/scripts/chief.py" "$tmp/broken/"
+cp "$root"/.github/scripts/chief/*.py "$tmp/broken/chief/"
+printf 'raise RuntimeError("boom")\n' > "$tmp/broken/chief/check.py"
 rm -f "$GH_POSTED"; printf 'perfectly fine text' > "$tmp/reply"
 bash "$tmp/broken/chief-post.sh" 7 "$tmp/reply" >/dev/null 2>&1
 check "a crashing check posts the fixed line" "$(posted_kind)" fixed
-printf 'import sys\nsys.exit(0)\n' > "$tmp/broken/chief-check.py"
+cp "$root/.github/scripts/chief/check.py" "$tmp/broken/chief/check.py"
 rm -f "$GH_POSTED"; printf '%s' 'ghs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$tmp/reply"
-rm "$tmp/broken/chief-patterns.sh"; cp "$root/.github/scripts/chief-check.py" "$tmp/broken/chief-check.py"
+rm "$tmp/broken/chief-patterns.sh"
 bash "$tmp/broken/chief-post.sh" 7 "$tmp/reply" >/dev/null 2>&1
 check "missing pattern file fails closed" "$(posted_kind)" fixed
 rm -f "$GH_POSTED"
