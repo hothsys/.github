@@ -6,14 +6,14 @@ Usage:
   chief-models.py cool MODEL [MODEL...] bench models for 15 minutes
   chief-models.py bench MODEL [MODEL...] bench models for 24 hours
 
-list: GET openrouter.ai/api/v1/models (no key needed), keep :free models whose
-supported_parameters include tools, order CHIEF_MODEL_PREFERRED first (env,
+list: GET $CHIEF_OPENROUTER_BASE/models (default openrouter.ai/api/v1; no key
+needed), keep :free models whose supported_parameters include tools, order CHIEF_MODEL_PREFERRED first (env,
 csv) then by context length, and drop models on cooldown. Cooldown state lives
 in the repo's Actions cache as key names: chief-cool-<bucket>-<model> for a
 15-minute bench after a 429/5xx/timeout, chief-bench-<day>-<model> for 24
 hours after a 404 or "no endpoint". A repeat save of the same key fails
 harmlessly. When the account's remaining free daily requests (GET
-/api/v1/key, OPENROUTER_API_KEY) is zero, the list is empty and the run skips.
+$CHIEF_OPENROUTER_BASE/key, OPENROUTER_API_KEY) is zero, the list is empty and the run skips.
 """
 import json
 import os
@@ -25,6 +25,8 @@ import urllib.request
 
 COOL_SECONDS = 900
 BENCH_SECONDS = 86400
+# Overridable for a mock or proxy; the public API is the default.
+OPENROUTER_BASE = os.environ.get("CHIEF_OPENROUTER_BASE", "https://openrouter.ai/api/v1")
 
 # Today's static list: the pre-rotation models, resolved by the caller with its
 # old defaults. Used as the preferred list when CHIEF_MODEL_PREFERRED is unset,
@@ -95,7 +97,7 @@ def list_cache_keys(repo):
 
 def fetch_free_models():
     req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/models",
+        OPENROUTER_BASE + "/models",
         headers={"User-Agent": "hothsys-chief"},
     )
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -126,7 +128,7 @@ def remaining_free_requests():
     if not key:
         return None
     req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/key",
+        OPENROUTER_BASE + "/key",
         headers={"Authorization": f"Bearer {key}", "User-Agent": "hothsys-chief"},
     )
     try:
