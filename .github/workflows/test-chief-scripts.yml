@@ -5,7 +5,6 @@ on:
       - .github/scripts/chief-post.sh
       - .github/scripts/chief-final-text.sh
       - .github/scripts/chief-patterns.sh
-      - .github/scripts/chief-check.py
       - .github/scripts/chief-scrub.sh
       - .github/scripts/chief-triage-apply.sh
       - .github/workflows/test-chief-scripts.yml

@@ -18,7 +18,7 @@ import base64, html, os, re, sys, unicodedata, urllib.parse
 
 MAX = 4000
 MIN_SECRET = 12
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # patterns live beside the chief package
 
 
 def load_patterns():
@@ -96,9 +96,13 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def run():
     try:
-        sys.exit(main())
+        return main()
     except Exception:
         print("check-crashed")
         sys.exit(2)
+
+
+if __name__ == "__main__":
+    sys.exit(run())
