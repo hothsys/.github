@@ -16,6 +16,7 @@ The bump comes from the title ("from A to B"); for a grouped PR it is read from 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
 BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
 """
+import fnmatch
 import json
 import os
 import re
@@ -522,6 +523,51 @@ def pr_numbers(repo):
         return nums
     return [p["number"] for p in api(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True)]
 
+MARK_LABEL = "<!-- admiral-worlock-gate-label -->"
+
+
+def load_label_policy():
+    """Chief-only labels and chief actors from chief-policy.json (#126).
+
+    The gate runs from the .chief-src checkout at the pinned tag, so the policy
+    file and this code move together; a version this gate does not know fails
+    loudly instead of silently ignoring a knob. When no policy file exists at
+    all (a checkout older than #126, or a local run), fall back to the built-in
+    defaults with a note.
+    """
+    defaults = (["risk:*", "needs-human"], {"admiral-worlock[bot]", "hgosalia"})
+    path = os.environ.get("POLICY", ".chief-src/.github/chief-policy.json")
+    try:
+        with open(path) as fh:
+            policy = json.load(fh)
+    except OSError:
+        print(f"no policy file at {path}; using built-in label defaults")
+        return defaults
+    if policy.get("version") != 1:
+        raise RuntimeError(f"policy version {policy.get('version')!r} is unknown to this gate")
+    return policy["labels"]["chief_only"], set(policy["labels"]["chief_actors"])
+
+
+def label_violations(labels_on_pr, events, chief_only, chief_actors):
+    """(label, actor) pairs: chief-only labels whose latest labeler is not a chief actor.
+
+    events are issue events in chronological order; a label with no labeled
+    event in range is left alone (no attribution, no removal).
+    """
+    out = []
+    for lab in labels_on_pr:
+        if not any(fnmatch.fnmatch(lab, pat) for pat in chief_only):
+            continue
+        latest = None
+        for ev in events:
+            if ev.get("event") == "labeled" and (ev.get("label") or {}).get("name") == lab:
+                latest = ev
+        actor = ((latest or {}).get("actor") or {}).get("login")
+        if actor and actor not in chief_actors:
+            out.append((lab, actor))
+    return out
+
+
 def apply(repo, d, stage, dry, cfg):
     n, sha = d["number"], d["head"]
     comments = api(f"repos/{repo}/issues/{n:d}/comments?per_page=100", paginate=True) or []
@@ -548,6 +594,16 @@ def apply(repo, d, stage, dry, cfg):
     for name in have:
         if name != want:
             gh(["api", "-X", "DELETE", f"repos/{repo}/issues/{n:d}/labels/{name.replace(':', '%3A')}"], check=False)
+    chief_only, chief_actors = cfg["label_policy"]
+    events = api(f"repos/{repo}/issues/{n:d}/events?per_page=100", paginate=True) or []
+    for lab, actor in label_violations(d["labels"], events, chief_only, chief_actors):
+        note = (f"{MARK_LABEL}\nRemoved `{lab}`: @{actor} applied it, and only the chief may set it "
+                "(chief-policy.json labels knob). If it belongs, the Boss applies it himself.")
+        if dry:
+            print(note)
+            continue
+        gh(["api", "-X", "DELETE", f"repos/{repo}/issues/{n:d}/labels/{lab.replace(':', '%3A')}"], check=False)
+        api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": note})
     if d["action"] == "escalate" and not d["held"]:
         api(f"repos/{repo}/issues/{n:d}/labels", method="POST", fields={"labels[]": "needs-human"})
         api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": "{}\n\n## Action Items\n{}".format(*escalation(d))})
@@ -579,6 +635,7 @@ def main():
     cfg = {"stage": os.environ.get("STAGE", "1"), "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
            "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")),
            "agents": {x for x in (os.environ.get("INSTINCT_LOGIN"), os.environ.get("MUSE_LOGIN")) if x}}
+    cfg["label_policy"] = load_label_policy()  # raises, loudly, on an unknown policy version (#126)
     for n in pr_numbers(repo):
         try:
             data, skip = collect(repo, n, cfg)
