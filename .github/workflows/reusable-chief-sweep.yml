@@ -82,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           REPO: ${{ github.repository }}
           BOSS_LOGIN: hgosalia
-        run: python3 .chief-src/.github/scripts/chief-dismiss.py || echo "::warning::dismissal pass failed; skipped, not blocking the sweep"
+        run: python3 .chief-src/.github/scripts/chief.py dismiss || echo "::warning::dismissal pass failed; skipped, not blocking the sweep"
 
       # Auto-low: open issues older than 7 days with no open Boss question beyond a
       # priority call get Priority low, only when the board field is still empty.
