@@ -1,0 +1,11 @@
+"""Subcommand registry for chief.py (#427).
+
+Each entry maps a subcommand name to "module:function", imported lazily by
+chief.py at dispatch so one broken module never takes down the others. One
+entry per migrated script; the name matches the old script name with the
+"chief-" prefix dropped.
+"""
+
+REGISTRY = {
+    "measure": "chief.measure:run",
+}

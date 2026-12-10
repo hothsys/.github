@@ -222,9 +222,14 @@ def main(dry):
         print(f"measurement posted on {issue_repo}#{num}")
 
 
-if __name__ == "__main__":
+def run():
+    """chief.py subcommand entry: identical to running chief-measure.py."""
     try:
         main("--dry-run" in sys.argv)
     except (RuntimeError, KeyError, subprocess.CalledProcessError) as e:
         print(f"::error::measurement failed: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()
