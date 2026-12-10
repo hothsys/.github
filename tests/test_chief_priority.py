@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
-    "chief_priority", os.path.join(os.path.dirname(__file__), "..", ".github", "scripts", "chief-priority.py")
+    "chief_priority", os.path.join(os.path.dirname(__file__), "..", ".github", "scripts", "chief", "priority.py")
 )
 prio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prio)
