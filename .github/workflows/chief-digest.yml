@@ -9,3 +9,6 @@ jobs:
   digest:
     uses: hothsys/.github/.github/workflows/reusable-chief-digest.yml@v2
     secrets: inherit
+    permissions:
+      contents: read
+      actions: read

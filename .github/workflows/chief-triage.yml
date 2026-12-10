@@ -11,3 +11,6 @@ jobs:
   triage:
     uses: hothsys/.github/.github/workflows/reusable-chief-triage.yml@v2
     secrets: inherit
+    permissions:
+      contents: read
+      actions: read

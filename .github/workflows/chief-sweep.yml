@@ -8,3 +8,6 @@ jobs:
   sweep:
     uses: hothsys/.github/.github/workflows/reusable-chief-sweep.yml@v2
     secrets: inherit
+    permissions:
+      contents: read
+      actions: read

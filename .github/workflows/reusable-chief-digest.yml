@@ -16,7 +16,7 @@ jobs:
     name: admiral-worlock-digest
     if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
-    permissions: { contents: read }
+    permissions: { contents: read, actions: read }
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
@@ -99,6 +99,17 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
+      # The live free-model list, ordered by CHIEF_MODEL_PREFERRED then context
+      # length, minus models on a cooldown recorded by an earlier chief run.
+      - name: Pick the model list
+        id: models
+        if: steps.quiet.outputs.active == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
+          CHIEF_MODEL_PREFERRED: ${{ vars.CHIEF_MODEL_PREFERRED }}
+          CHIEF_MODEL_STATIC: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .chief-src/.github/scripts/chief-models.py list
       - name: Post this repo's section
         if: steps.quiet.outputs.active == 'true'
         env:
@@ -106,5 +117,5 @@ jobs:
           REPO: ${{ github.repository }}
           BOSS_LOGIN: hgosalia
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
-          PROSE_MODELS: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
+          PROSE_MODELS: ${{ steps.models.outputs.models || 'openrouter/google/gemma-4-31b-it:free,openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
         run: python3 .chief-src/.github/scripts/chief.py digest
