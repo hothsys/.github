@@ -26,7 +26,6 @@ on:
       - tests/test_chief_gate_bump.py
       - tests/test_chief_gate_owners.py
       - tests/test_chief_gate_how_to_test.py
-      - .github/scripts/chief-unblock.py
       - tests/test_chief_unblock.py
       - .github/workflows/reusable-chief-digest.yml
       - tests/test_chief_close_old_digests.sh
