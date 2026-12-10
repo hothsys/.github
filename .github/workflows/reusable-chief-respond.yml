@@ -81,7 +81,7 @@ jobs:
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: |
-          python3 .chief-src/.github/scripts/chief-gate.py
+          python3 .chief-src/.github/scripts/chief.py gate
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking this PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
 
   respond:
