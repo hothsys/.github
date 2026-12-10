@@ -83,6 +83,13 @@ def main():
             break
     if re.search(r"!\[[^\]]*\]\(|<\s*(img|script|iframe|form|svg|object|embed|style|link|meta)\b", html.unescape(text), re.I):
         reasons.append("active-content")
+    # A reply that is only an Action Items block answered nothing.
+    m = re.search(r"^#{1,4}\s*Action Items\s*$|^Action Items\s*$", text, re.M | re.I)
+    if m and not re.sub(r"[\s`*_#>-]", "", text[: m.start()]):
+        reasons.append("no-answer-text")
+    # Action Items are for other people: the bot never names itself there.
+    if m and re.search(r"admiral[- ]worlock", text[m.start():], re.I):
+        reasons.append("self-action-item")
     if reasons:
         print(" ".join(sorted(set(reasons))))
         return 1
