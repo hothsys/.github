@@ -28,6 +28,10 @@ on:
 jobs:
   policy:
     name: chief-policy
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read

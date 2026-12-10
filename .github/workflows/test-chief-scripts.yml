@@ -28,6 +28,7 @@ on:
       - tests/test_chief_gate_bump.py
       - tests/test_chief_gate_owners.py
       - tests/test_chief_gate_how_to_test.py
+      - tests/test_chief_gate_label_actor.py
       - tests/test_chief_gate_stage3.py
       - tests/test_chief_gate_status_text.py
       - tests/test_chief_policy.py
@@ -68,6 +69,7 @@ jobs:
       - run: python3 tests/test_chief_gate_bump.py
       - run: python3 tests/test_chief_gate_owners.py
       - run: python3 tests/test_chief_gate_how_to_test.py
+      - run: python3 tests/test_chief_gate_label_actor.py
       - run: python3 tests/test_chief_gate_stage3.py
       - run: python3 tests/test_chief_gate_status_text.py
       - run: python3 tests/test_chief_policy.py

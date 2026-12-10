@@ -1,11 +1,11 @@
 name: admiral-worlock-policy
 # Required check from #126: fails a PR that adds a schedule: trigger to a
 # caller, edits .github/chief-policy.json without the owner's review, or
-# removes this caller. Runs only on pull_request and workflow_dispatch, no
-# schedule here; the daily App-permission audit is dispatched by the worker
-# with mode=audit.
+# removes this caller. Runs only on pull_request_target (same-repo guard in the
+# reusable) and workflow_dispatch, no schedule here; the daily App-permission
+# audit is dispatched by the worker with mode=audit.
 on:
-  pull_request:
+  pull_request_target:
   workflow_dispatch:
     inputs:
       mode:
