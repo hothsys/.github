@@ -1,4 +1,4 @@
-"""Tests for the reply-shape rules in chief-check.py (hothsys/.github#417). No network.
+"""Tests for the reply-shape rules in chief.py check (hothsys/.github#417). No network.
 
 A model reply that is only an Action Items block answered nothing, and Action
 Items that name the Admiral itself echo a task back instead of answering it
@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-CHECK = root / ".github/scripts/chief-check.py"
+CHIEF = root / ".github/scripts/chief.py"
 # Secret-looking env values would make every fixture trip the secret-value rule.
 ENV = {
     k: v
@@ -25,7 +25,7 @@ fails = 0
 
 def run(reply):
     r = subprocess.run(
-        [sys.executable, str(CHECK)], input=reply.encode(), capture_output=True, env=ENV
+        [sys.executable, str(CHIEF), "check"], input=reply.encode(), capture_output=True, env=ENV
     )
     return r.returncode, r.stdout.decode().strip()
 
