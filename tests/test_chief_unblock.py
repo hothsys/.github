@@ -2,7 +2,7 @@
 import importlib.util, pathlib, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_unblock", root / ".github/scripts/chief-unblock.py")
+spec = importlib.util.spec_from_file_location("chief_unblock", root / ".github/scripts/chief/unblock.py")
 u = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(u)
 fails = 0
