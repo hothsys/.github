@@ -17,6 +17,8 @@ on:
       - tests/test_chief_close_trackers.py
       - .github/scripts/chief-board.py
       - tests/test_chief_board.py
+      - .github/scripts/chief-react.py
+      - tests/test_chief_react.py
       - .github/scripts/chief.py
       - .github/scripts/chief/**
       - tests/test_chief_cli.py
@@ -47,6 +49,7 @@ jobs:
       - run: python3 tests/test_chief_digest.py
       - run: python3 tests/test_chief_close_trackers.py
       - run: python3 tests/test_chief_board.py
+      - run: python3 tests/test_chief_react.py
       - run: python3 tests/test_chief_cli.py
       - run: python3 tests/test_chief_nudge.py
       - run: python3 tests/test_chief_gate_bump.py
