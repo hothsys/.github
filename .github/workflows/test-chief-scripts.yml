@@ -25,10 +25,10 @@ on:
       - .github/scripts/chief/**
       - tests/test_chief_cli.py
       - tests/test_chief_nudge.py
-      - .github/scripts/chief-gate.py
       - tests/test_chief_gate_bump.py
       - tests/test_chief_gate_owners.py
       - tests/test_chief_gate_how_to_test.py
+      - tests/test_chief_gate_stage3.py
       - tests/test_chief_unblock.py
       - .github/workflows/reusable-chief-digest.yml
       - tests/test_chief_close_old_digests.sh
@@ -63,6 +63,7 @@ jobs:
       - run: python3 tests/test_chief_gate_bump.py
       - run: python3 tests/test_chief_gate_owners.py
       - run: python3 tests/test_chief_gate_how_to_test.py
+      - run: python3 tests/test_chief_gate_stage3.py
       - run: python3 tests/test_chief_unblock.py
       - run: bash tests/test_chief_close_old_digests.sh
       - run: bash tests/test_move_tag.sh

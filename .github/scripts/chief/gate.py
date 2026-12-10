@@ -13,7 +13,7 @@ Dependency-bot PRs (dependabot, renovate) need no peer approval: at stage 2 they
 when CI is passing, the bump is patch or minor, and risk is not high; majors stay human.
 The bump comes from the title ("from A to B"); for a grouped PR it is read from the manifest diff instead.
 
-Environment: GH_TOKEN, REPO (owner/name), STAGE ("1" or "2"), APPROVERS (JSON list of logins),
+Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
 BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
 """
 import json, os, re, subprocess, sys, time
@@ -32,6 +32,11 @@ LOW_GLOBS = ["docs/**", "**/docs/**", "**/*.md", "tests/**", "**/tests/**", "tes
              "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico",
              "**/.gitignore"]
 DOCS_GLOBS = ["docs/**", "**/docs/**", "**/*.md"]  # docs-only PRs may merge with no CI checks
+# Stage 3 (#440): dependency manifests and lockfiles for the bot-low rule. A new
+# ecosystem needs adding here or its bumps never classify low.
+DEP_MANIFEST_GLOBS = ["**/package.json", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml",
+                      "**/requirements*.txt", "**/pyproject.toml", "**/Cargo.toml", "**/Cargo.lock",
+                      "**/go.mod", "**/go.sum", "**/Gemfile", "**/Gemfile.lock"]
 LOW_MAX_LINES, LOW_MAX_FILES, TOO_BIG = 100, 10, 1500
 MAX_REVIEWS = 8
 
@@ -236,6 +241,10 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     globs = [g for g in HIGH_GLOBS if g != ".github/**"] if actions_bump else HIGH_GLOBS
     risk, risk_reasons = risk_of(files, lines, labels, owner_globs, globs)
     if actions_bump: risk_reasons.append("dependabot actions bump, touches only .github/workflows")
+    if cfg["stage"] == "3" and dep_bot and files and all(matches(f, DEP_MANIFEST_GLOBS) for f in files):
+        # #440 point 5: a bot diff limited to manifests/lockfiles is low; this feeds the
+        # normal condition list below (no bypass), so the bump-parse gate still applies.
+        risk, risk_reasons = "low", ["dependency manifests/lockfiles only (stage-3 bot rule)"]
     latest = latest_reviews(reviews, author, cfg["bot"], cfg["approvers"])
     approved_now = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") == head]
     approved_old = [l for l, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") != head]
@@ -267,16 +276,23 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     split = bool(approved_now) and bool(changes_now)
     escalate = not dep_bot and (split or (not approved_now and n_reviews >= MAX_REVIEWS))
     action = "wait"
+    auto3 = False
     if escalate:
         action = "escalate"
     elif state == "success" and dep_bot:
         if cfg["stage"] == "2" and (bump in ("patch", "minor") or (bump == "major" and actions_bump)) and risk != "high" and ci == "passing" and not held:
             action = "merge"
+        elif cfg["stage"] == "3" and ((risk == "low" and bump in ("patch", "minor")) or (bump == "major" and actions_bump and risk != "high")) and ci == "passing" and not held:
+            # Stage 3 (#440): explicit auto-approve + merge, scoped dependabot/renovate + risk:low.
+            # Reaching success means no changes requested and no unresolved threads. Majors stay
+            # human except the existing Actions-major carve-out.
+            action = "merge"
+            auto3 = True
         else:
             action = "wait_human"
     elif state == "success":
         docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
-        if cfg["stage"] == "2" and risk == "low" and (ci == "passing" or (ci == "none" and docs_only)) and not held:
+        if cfg["stage"] in ("2", "3") and risk == "low" and (ci == "passing" or (ci == "none" and docs_only)) and not held:
             action = "merge"
         else:
             action = "wait_human"
@@ -288,6 +304,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     no_how_to_test = substantial and "how to test" not in (pr.get("body") or "").lower()
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
             "no_how_to_test": no_how_to_test,
+            "auto3": auto3,
             "dep_bot": dep_bot, "bump": bump, "bump_src": bump_src, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels,
@@ -305,6 +322,8 @@ def status_text(d):
 def next_step_text(d, stage):
     if d.get("merge_refused"):
         return "Ready for a human to press Merge. The automatic merge was refused: " + d["merge_refused"]
+    if d["action"] == "merge" and d.get("auto3"):
+        return "Admiral Worlock auto-approves and merges this risk:low dependency bump (%s)." % d["bump"]
     if d["action"] == "merge" and d.get("dep_bot"):
         return "Admiral Worlock will merge this dependency bump (%s), no peer approval needed." % d["bump"]
     if d["action"] == "merge": return "Admiral Worlock will merge this one (risk:low, everything green)."
@@ -316,7 +335,7 @@ def next_step_text(d, stage):
     if d["action"] == "escalate": return "The reviewers disagree on the latest commit." if d.get("approved_by") and d.get("changes_by") else "Many review rounds on this PR."
     if d["action"] == "wait_human":
         who = "A human must review and merge it (high risk)." if d["risk"] == "high" else "Ready for a human to press Merge."
-        if d["risk"] == "low" and stage != "2": who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
+        if d["risk"] == "low" and stage not in ("2", "3"): who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
         if d["held"]: who += " (Held: the needs-human label is on.)"
         return who
     return "Waiting. Nothing for the Boss to do yet."
@@ -362,6 +381,7 @@ def report_body(d, stage):
              "- CI: %s" % {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]],
              *(["- Warning: an open Action Item names %s, who is not the assignee (%s)." % (", ".join(d["owner_mismatch"]), ", ".join(d["assignees"]))] if d.get("owner_mismatch") else []),
              *(["- Note: this PR changes behavior but has no How to test section; add the numbered steps when you can (guidance, not a gate)."] if d.get("no_how_to_test") else []),
+             *(["- Stage 3: the Admiral auto-approved this risk:low dependency bump (%s)." % d["bump"]] if d.get("auto3") else []),
              "", next_step_text(d, stage), "",
              "## Action Items", todo, "",
              "<sub>Commit %s</sub>" % d["head"][:7]]
@@ -429,7 +449,7 @@ def apply(repo, d, stage, dry, cfg):
     if d["action"] == "escalate" and not d["held"]:
         api("repos/%s/issues/%d/labels" % (repo, n), method="POST", fields={"labels[]": "needs-human"})
         api("repos/%s/issues/%d/comments" % (repo, n), method="POST", fields={"body": "%s\n\n## Action Items\n%s" % escalation(d)})
-    if stage == "2":
+    if stage in ("2", "3"):
         api("repos/%s/statuses/%s" % (repo, sha), method="POST", fields={"state": d["state"], "context": OWN_STATUS, "description": status_text(d)})
         if d["action"] == "merge":
             time.sleep(3)
@@ -466,6 +486,10 @@ def main():
         except Exception as e:
             print("PR #%d: error: %s" % (n, e)); 
 
+def run():
+    return main()
+
+
 if __name__ == "__main__":
-    main()
+    run()
 

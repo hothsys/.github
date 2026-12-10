@@ -48,4 +48,4 @@ jobs:
           BOT_LOGIN: admiral-worlock[bot]
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
-        run: python3 .chief-src/.github/scripts/chief-gate.py
+        run: python3 .chief-src/.github/scripts/chief.py gate
