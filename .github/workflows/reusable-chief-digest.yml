@@ -107,4 +107,4 @@ jobs:
           BOSS_LOGIN: hgosalia
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           PROSE_MODELS: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
-        run: python3 .chief-src/.github/scripts/chief-digest.py
+        run: python3 .chief-src/.github/scripts/chief.py digest

@@ -1,8 +1,8 @@
-"""Tests for the blocking graph in chief-digest.py. No network."""
+"""Tests for the blocking graph in chief/digest.py. No network."""
 import importlib.util, pathlib, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("chief_digest", root / ".github/scripts/chief-digest.py")
+spec = importlib.util.spec_from_file_location("chief_digest", root / ".github/scripts/chief/digest.py")
 d = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(d)
 
