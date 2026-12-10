@@ -6,7 +6,7 @@ import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
-    "chief_board", root / ".github/scripts/chief-board.py"
+    "chief_board", root / ".github/scripts/chief/board.py"
 )
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)

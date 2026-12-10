@@ -46,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           ORG: hothsys
           PROJECT_NUMBER: "2"
-        run: python3 .github/scripts/chief-board.py ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python3 .github/scripts/chief.py board ${{ inputs.dry_run && '--dry-run' || '' }}
       - uses: actions/cache/save@v6
         if: always()
         continue-on-error: true

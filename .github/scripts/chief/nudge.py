@@ -24,7 +24,7 @@ def waiting_on_boss(item, comments):
     """True when the latest non-empty Action Items block names the Boss: the ball is with him, not the assignee.
     Shares the rule with the board (chief-board.py) so the two never disagree."""
     import importlib.util, pathlib
-    spec = importlib.util.spec_from_file_location("chief_board", pathlib.Path(__file__).resolve().parent.parent / "chief-board.py")  # board has not migrated into the package yet
+    spec = importlib.util.spec_from_file_location("chief_board", pathlib.Path(__file__).with_name("board.py"))  # sibling in the chief package
     board = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(board)
     return board.boss_has_action_item([item.get("body")] + [c.get("body") for c in comments])

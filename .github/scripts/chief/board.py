@@ -363,9 +363,13 @@ def main():
     )
 
 
-if __name__ == "__main__":
+def run():
     try:
         main()
     except RuntimeError as e:
         print(f"::error::board sync failed: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()
