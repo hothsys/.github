@@ -14,6 +14,11 @@ case "$num" in ''|*[!0-9]*) echo "::error::chief-post.sh needs a numeric issue n
 here="$(cd "$(dirname "$0")" && pwd)"
 fixed="$(mktemp)"
 printf '%s\n' 'The reply was withheld because it did not pass the safety check. A person should look at the run.' '' '## Action Items' '- [ ] A human picks this up.' > "$fixed"
+polished="$(mktemp)"
+if [ -f "$file" ] && python3 "$here/chief-polish.py" < "$file" > "$polished" 2>/dev/null; then
+  cp "$polished" "$file"
+fi
+rm -f "$polished"
 if [ -f "$file" ] && reasons="$(python3 "$here/chief-check.py" < "$file" 2>/dev/null)"; then
   gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file "$file" >/dev/null
 else
