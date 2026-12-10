@@ -14,7 +14,6 @@ on:
       - tests/test_chief_model_loop.sh
       - .github/workflows/reusable-chief-sweep.yml
       - .github/workflows/reusable-chief-triage.yml
-      - .github/scripts/chief-digest.py
       - tests/test_chief_digest.py
       - tests/test_chief_close_trackers.py
       - .github/scripts/chief-board.py
