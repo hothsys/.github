@@ -1,8 +1,8 @@
-## 🚦 Development Workflow & Standards
+# Development Workflow & Operating Procedure
 
-To maintain clean repository histories and automate issue tracking, all work across this organization should adhere to the following development lifecycle.
+This is the canonical operating procedure for all work across hothsys: one path from an idea to a merged pull request. Every rule here is settled; where a rule is agreed but its code change is still landing, the text says so. When two rules conflict on one action, step 13 applies.
 
-### 🚀 Creating a new project repo
+## 0. Creating a new project repo
 
 New project repos start from [hothsys/starter-template](https://github.com/hothsys/starter-template), a template repository carrying the shared basic structure: README template, `.gitignore`, Dependabot config, a CONTRIBUTING pointer and the PR summary workflow. No stack is prescribed; stack-specific tooling lands per repo as the project takes shape.
 
@@ -14,57 +14,112 @@ New project repos start from [hothsys/starter-template](https://github.com/hoths
 First steps in the new repo:
 
 * Replace the README placeholders (project name, one-line description, overview).
-* Dependabot starts with `github-actions` only. Package ecosystems follow the org template once the repo has manifests; the rollout automation's org-level setup is tracked in [#37](https://github.com/hothsys/.github/issues/37).
-* Add the lint and security-audit callers (sections 5 and 6) when the repo has code.
+* Add the lint and security-audit callers (step 14) when the repo has code.
 
-### 1. 🎫 Issue Creation
-Usually each task (feature, bug, refactor, or performance work) should begin with an Issue.
-* Use the corresponding issue template (`bug.md`, `enhancement.md`, `refactor.md`, `perf.md`).
-* Ensure every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
+## 1. File an issue
 
-#### Standalone issues
-Issues are standalone. Do not file them under an epic or parent, and do not add sub-issue links.
+Every task (feature, bug, refactor, performance work) begins with an issue.
 
-* **One issue, one branch, one PR.** A PR closes its issue (`Closes #<issue-number>`).
+* Use the matching issue template (`bug.md`, `enhancement.md`, `refactor.md`, `perf.md`). Every issue defines a clear **Problem** and a **Proposal/Expected Behavior**.
+* Issues are standalone. Do not file them under an epic or parent, and do not add sub-issue links.
+* A substantial change lists **Acceptance Criteria** (numbered, verifiable conditions); a bug also lists **Steps to reproduce**.
+* No person names in issue titles, ever.
 
-### 2. 🌿 Branch Naming Convention
-Branches must be lowercase, use hyphens, and include the issue number (if applicable).
-* **Format:** `<type>/issue-<issue-number>-<short-description>`
-* **Examples:** 
-  * `feat/issue-12-add-billing`
-  * `fix/issue-45-resolve-session-timeout`
-  * `refactor/issue-19-clean-auth-service`
-  * `perf/issue-100-faster-grid`
+## 2. Triage and assignment (automatic)
 
-### 🏗️ 3. Commit Messages & PR Titles
-Follow the **Conventional Commits** specification. Use the imperative, lowercase mood.
-* **Format:** `<type>(<optional-scope>): <description>`
-* **Types:**
-  * `feat`: A new user-facing feature.
-  * `fix`: A bug fix or patch.
-  * `refactor`: Structural code changes without changing external behavior.
-  * `perf`: Performance optimizations (faster or lighter, same behavior). Issues use the `performance` label.
-  * `docs`: Documentation edits only (e.g., README updates).
-  * `chore`: Build steps, package updates, or project configuration changes.
+The Admiral triages every new issue within a minute.
 
-### 🔗 4. Pull Requests & Automated Closing
-To close an issue automatically upon merging a pull request, you **must** include a closing keyword inside the **PR description/body** (not the title).
-* **Format:** `Closes #<issue-number>`
-* For multiple issues inside one PR, list them cleanly on separate lines:
-  ```text
-  Closes #14
-  Closes #15
-  ```
+* Triage **always assigns an owner at creation**: quick iterative work to mindfazer, larger self-contained one-PR tasks to Vetch. When it cannot tell, mindfazer is the default; an issue is never left unowned.
+* Triage **never sets a risk label** and **never marks an issue needs-human on a guess**. Risk is decided on the pull request by the gate (step 7).
+* The one needs-human case: the Admiral genuinely cannot tell what the issue needs and asks the owner one question. The issue parks in the Boss's queue (step 12).
+* Triage may add a type label (bug, enhancement) and suggest a priority (step 11).
 
-### ✅ Acceptance criteria & test steps
-A substantial change carries its verification with it, so a reviewer (or a future contributor) can see how it was meant to be exercised. Substantial means a behavior change; a typo, comment, or one-line tweak is minor and stays light.
+## 3. The board and its lanes
 
-* **Issues:** a substantial change lists **Acceptance Criteria** (numbered, verifiable conditions); a bug also lists **Steps to reproduce**. The issue templates carry both sections.
-* **Pull requests:** a substantial change fills **How to test** in the PR template: exact numbered steps with the expected results.
-* **Screenshots** only when the change is visual (UI, layout, styling); written steps are enough otherwise.
-* These sections are guidance, not gates: nothing blocks a contribution that leaves one empty. Admiral may nudge when a substantial PR skips **How to test**, but it never blocks on it.
+The HothSys Operations board mirrors GitHub state. Nobody moves cards by hand. Two writers keep it current: the 15-minute pass (every lane) and the push path (In Progress only, seconds after a branch push).
 
-### 🧹 5. Linting & Formatting
+| Lane | An open card is here exactly when |
+| --- | --- |
+| Backlog | Issue with no assignee. |
+| Ready | Issue with an assignee **and** a spec signal: it was opened by the owner, or at least one human other than the assignee has commented (Admiral comments and nudges do not count). |
+| In Progress | Assigned issue with a pushed `type/issue-N-...` branch. |
+| In Review | Open PR, or an issue with an open linked (closing) PR. |
+| Blocked | Needs the Boss: a `needs-human` label, a latest non-empty Action Items block naming him with an open item, an approved PR waiting on his merge, or a "blocked by #N" / "depends on #N" line while #N is open in the same repo. A bare "priority call" ask never blocks. |
+| Done | Closed issue, or merged or closed PR. Cards in Done older than a week auto-archive; that is expected, not an error. |
+
+Anti-flip protection: a card re-moves only when its evidence changed; a move back to the previous lane waits 60 minutes; at 3 moves in 24 hours the card holds and the digest flags it. Moves into Blocked always land.
+
+> The spec-signal part of the Ready rule is agreed today and ships with a companion change to the board script; until then the script treats assignment alone as Ready.
+
+## 4. Design review before the PR
+
+* Non-trivial work starts with a design proposal on the issue: scope, shape, open points, and a review ask to Vetch.
+* Vetch replies with a verdict. Open points are answered on the issue until consensus.
+* The Boss decides direction calls and real disagreements. He is never asked for a priority call.
+* Consensus plus assignment is the start signal: the build starts and the PR opens. A promised start with no branch, PR or commits by the next check is stalled, and stalled work gets a fresh status, not silence.
+
+## 5. Branch and build
+
+* Branch format: `<type>/issue-<N>-<short-description>`, lowercase with hyphens. Types: `feat`, `fix`, `refactor`, `perf`, `docs`, `chore`, `ci`, `test`, `build`.
+* **One issue, one branch, one PR.** Work too big for one PR splits into separate issues first, so each issue maps to exactly one PR.
+* Run the repo-pinned lint locally before every push: Ruff via the repo's `configs/ruff.toml` for Python, Biome 2.6.8 (`biome ci .`) for JS/TS, never `npx biome`.
+
+## 6. Commits and the PR
+
+* **Conventional Commits**, imperative and lowercase: `<type>(<optional-scope>): <description>`.
+* PR title: `type: description (#N)`. No person names in PR titles, ever.
+* PR body includes the closing keyword, one per line: `Closes #N`.
+* A substantial PR fills **How to test** in the template: exact numbered steps with expected results. Screenshots only for visual changes.
+* Every PR requests VetchTheSpy as reviewer and assigns the implementer.
+* Issues, PRs and comments end with an **Action Items** section naming who owes what. List the Boss only for a real decision from him, addressed as `Boss (@hgosalia)`; otherwise write "None".
+
+## 7. The gate (automatic referee, no AI)
+
+On every pull request the gate checks, with plain GitHub data only:
+
+* A trusted peer has approved the **current** commit (dependency-bot PRs are exempt), nobody has requested changes, and no review thread is unresolved.
+* CI is passing.
+* Risk from the touched files: high (`.github/**`, auth, migrations, infra, terraform, Dockerfiles, env and secret paths), low (docs, markdown, tests), medium otherwise. The gate sets the `risk:*` label; issue-side risk labels are never set.
+
+The gate keeps one report comment up to date per PR and, from stage 2, sets the `chief-of-staff` commit status. It flags review loops that run too long; it never blocks on missing **How to test** steps.
+
+## 8. Merge authority and stages
+
+* **The Boss merges.** The one exception: at CHIEF_STAGE=2 the Admiral merges risk:low dependency-bot PRs (dependabot, renovate) that are fully green: patch or minor bump, risk not high, CI passing. Major bumps stay human.
+* `CHIEF_STAGE` is an org variable. Stage 1: the gate reports only. Stage 2 (current): commit status plus the risk:low bot merge. Stage 3 (proposed in [#440](https://github.com/hothsys/.github/issues/440), **not live**): adds an explicit up-front auto-approve for dependabot and renovate risk:low PRs before the merge.
+* A merge that touches the v2-pinned reusable workflows **is** the tag approval: move-tag.yml advances the `v2` tag to the merge commit automatically.
+
+## 9. While a review is pending: never idle
+
+* A pending review is never a stopping state. While the Ready lane holds items that do not collide with in-flight PRs (same scripts or workflows), a build is always in flight.
+* Drain the Ready lane in priority order. Hold an item only for a genuine collision.
+
+## 10. Stuck work and nudges
+
+* An item is stuck when it is in flight and has seen no activity from anyone but the Admiral for 3 hours (Muse gets 5). An assigned issue with no branch gets 24 hours.
+* At most one nudge per item per 24 hours. A status reply counts as activity and buys one cooldown, not silence forever.
+* Never nudged: `needs-human` or `no-chief` items, draft PRs, and branchless issues whose latest non-empty Action Items names the Boss. His queue is never nagged; the board already shows it Blocked.
+
+## 11. Priorities
+
+* Priority lives in the org's built-in **Priority** issue field (Urgent, High, Medium, Low), visible on the issue itself.
+* The priority writer only fills an **empty** field; a value the Boss set always wins. Triage's suggestion (high, normal, low) writes through, with normal recorded as Medium. (This is the behavior as it lands with [#435](https://github.com/hothsys/.github/pull/435); before that merge the writer targets a retired board field and silently no-ops.)
+* A sweep sets low on issues older than 7 days whose only open ask is a priority call, so old work stops looking undecided.
+* Nobody asks the Boss for a priority call. He sets a priority when he wants something moved.
+
+## 12. needs-human and the Boss's queue
+
+* `needs-human` parks an issue in Blocked for the Boss: the one-question triage case, or a deliberate human escalation.
+* He unblocks by removing the label and commenting `@admiral-worlock ready` (or `queued`, or `unblocked`). The Admiral confirms within minutes and the board moves the card.
+* By design the Admiral never nudges on these items and the priority writer never touches them. His queue is his own.
+
+## 13. When rules conflict
+
+When two settled rules point at different actions on the same item, pause that action and raise the conflict to the Boss with both rules quoted. Never silently pick one.
+
+## 14. Repo standards (reference)
+
+### Linting & formatting
 
 All repos run the org's shared lint workflow on every PR. It auto-detects the stack and runs:
 
@@ -93,7 +148,8 @@ Plus a repo-root copy of the matching config from this repo: `configs/ruff.toml`
 Multi-stack repos need nothing extra: the workflow runs each linter on the matching files, so a JS frontend and a Python backend are both checked in one PR.
 
 **Dependabot:** settings live in `configs/dependabot.template.yml` here. `sync-dependabot.yml` renders each repo's `.github/dependabot.yml` filtered to the ecosystems that repo actually uses, and opens a PR when a repo drifts. Do not hand-edit a repo's dependabot.yml - edit the template. Manifest ecosystems (pip, npm, maven, gradle) check daily so advisories become fix PRs within a day; `github-actions` checks weekly. Dependabot alerts and security updates are enabled per repo under Settings > Code security and analysis, so known-CVE PRs also fire between version-update runs.
-### 🛡️ 6. Security audit
+
+### Security audit
 
 Every repo runs the org's shared CVE audit daily. It scans every dependency manifest and lockfile with [osv-scanner](https://google.github.io/osv-scanner/) against the OSV.dev database (PyPI, npm, Maven Central, GitHub Actions, ...), opens one `Security audit` issue when it finds known vulnerabilities, keeps that issue updated, and closes it when the repo scans clean.
 
