@@ -30,7 +30,6 @@ on:
       - tests/test_chief_close_old_digests.sh
       - .github/scripts/move-tag.sh
       - tests/test_move_tag.sh
-      - .github/scripts/chief-conflicts.py
       - tests/test_chief_conflicts.py
       - .github/scripts/chief-is-epic.sh
       - tests/test_chief_is_epic.sh
