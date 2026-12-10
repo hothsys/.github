@@ -80,7 +80,9 @@ function decodePng(buf) {
       else if (filter === 3) out = v + ((a + b) >> 1);
       else {
         const p = a + b - c;
-        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        const pa = Math.abs(p - a),
+          pb = Math.abs(p - b),
+          pc = Math.abs(p - c);
         out = v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
       }
       pixels[rowOff + x] = out & 255;
@@ -135,7 +137,8 @@ async function captureAll(outDir, hooks) {
     await context.addInitScript(() => {
       const freeze = () => {
         const style = document.createElement("style");
-        style.textContent = "*, *::before, *::after { transition: none !important; animation: none !important; }";
+        style.textContent =
+          "*, *::before, *::after { transition: none !important; animation: none !important; }";
         (document.head || document.documentElement).appendChild(style);
       };
       if (document.head) freeze();
@@ -175,7 +178,8 @@ async function runCli(opts) {
   if (mode === "--write") {
     const outDir = args[1] ? path.resolve(args[1]) : images;
     const results = await captureAll(outDir, hooks);
-    for (const r of results) console.log(`wrote ${path.relative(repoRoot, r.file)}  sha256:${r.hash}`);
+    for (const r of results)
+      console.log(`wrote ${path.relative(repoRoot, r.file)}  sha256:${r.hash}`);
     return;
   }
   if (mode === "--check") {
@@ -196,10 +200,16 @@ async function runCli(opts) {
       }
       const diff = diffPixelCount(fs.readFileSync(committed), fs.readFileSync(r.file));
       if (diff <= MAX_DIFF_PIXELS) {
-        console.log(`OK       ${r.name}.png  ${diff} edge pixel(s) differ, within the ${MAX_DIFF_PIXELS}px budget`);
+        console.log(
+          `OK       ${r.name}.png  ${diff} edge pixel(s) differ, within the ${MAX_DIFF_PIXELS}px budget`,
+        );
       } else {
-        console.error(`DRIFT    ${r.name}.png  ${diff} pixels differ (budget ${MAX_DIFF_PIXELS})  committed sha256:${committedHash}  fresh sha256:${r.hash}`);
-        console.error(`         Re-capture with: ${updateHint} (and review the diff before committing).`);
+        console.error(
+          `DRIFT    ${r.name}.png  ${diff} pixels differ (budget ${MAX_DIFF_PIXELS})  committed sha256:${committedHash}  fresh sha256:${r.hash}`,
+        );
+        console.error(
+          `         Re-capture with: ${updateHint} (and review the diff before committing).`,
+        );
         failed = true;
       }
     }
