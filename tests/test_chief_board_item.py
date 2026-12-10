@@ -15,8 +15,8 @@ def load(name, path):
     return m
 
 
-b = load("chief_board", root / ".github/scripts/chief-board.py")
-bi = load("chief_board_item", root / ".github/scripts/chief-board-item.py")
+b = load("chief_board", root / ".github/scripts/chief/board.py")
+bi = load("chief_board_item", root / ".github/scripts/chief/board_item.py")
 
 fails = 0
 
