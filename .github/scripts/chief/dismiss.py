@@ -153,9 +153,13 @@ def main():
                 dismiss_for(pr, q, how)
 
 
-if __name__ == "__main__":
+def run():
     try:
-        main()
+        return main()
     except RuntimeError as e:
         print(f"::error::dismissal pass failed: {e}")
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()

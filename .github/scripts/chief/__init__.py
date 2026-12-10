@@ -11,6 +11,7 @@ REGISTRY = {
     "close-trackers": "chief.close_trackers:run",
     "conflicts": "chief.conflicts:run",
     "digest": "chief.digest:run",
+    "dismiss": "chief.dismiss:run",
     "measure": "chief.measure:run",
     "nudge": "chief.nudge:run",
     "polish": "chief.polish:run",
