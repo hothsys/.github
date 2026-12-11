@@ -114,7 +114,11 @@ jobs:
             done <<< "$ARTIFACT_PATH"
           else
             zip_name="$REPO-$TAG.zip"
-            (cd "$root" && zip -q -r "$OLDPWD/packed/$zip_name" $ARTIFACT_PATH)
+            # One path per line, each quoted: a path with spaces must not split.
+            while IFS= read -r p; do
+              [ -n "$p" ] || continue
+              (cd "$root" && zip -q -r "$OLDPWD/packed/$zip_name" "$p")
+            done <<< "$ARTIFACT_PATH"
           fi
           ls -la packed/
 

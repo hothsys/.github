@@ -17,6 +17,8 @@ jobs:
   deploy:
     timeout-minutes: 20
     runs-on: ubuntu-latest
+    # Deploys wait on the Boss's approval in the cloudflare environment (#492).
+    environment: cloudflare
     permissions:
       contents: read
     steps:

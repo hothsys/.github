@@ -9,6 +9,7 @@ on:
   workflow_dispatch:
 jobs:
   test:
+    name: Screenshot core tests
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
