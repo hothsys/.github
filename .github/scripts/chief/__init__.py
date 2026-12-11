@@ -15,6 +15,7 @@ REGISTRY = {
     "digest": "chief.digest:run",
     "dismiss": "chief.dismiss:run",
     "gate": "chief.gate:run",
+    "gatewatch": "chief.gatewatch:run",
     "measure": "chief.measure:run",
     "nudge": "chief.nudge:run",
     "polish": "chief.polish:run",
