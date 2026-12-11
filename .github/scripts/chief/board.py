@@ -434,9 +434,9 @@ REPOS = """query($org:String!,$after:String){organization(login:$org){repositori
  pageInfo{hasNextPage endCursor} nodes{name}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issues(states:OPEN,first:100){nodes{id number state body author{login} comments(last:20){nodes{body createdAt author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state url body author{login} comments(last:20){nodes{url body createdAt author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
- pullRequests(states:OPEN,first:100){nodes{id number state isDraft latestReviews(first:10){nodes{state}}}}}}"""
+ pullRequests(states:OPEN,first:100){nodes{id number state isDraft headRefOid latestReviews(first:10){nodes{state}}}}}}"""
 ADD = (
     """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
 )
@@ -444,7 +444,24 @@ SET = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue
  fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
 
 
+PR_BLOCKER_THREAD = """query($id:ID!){node(id:$id){... on PullRequest{headRefOid
+ comments(last:30){nodes{url body author{login __typename}}}}}}"""
+
+
+def allow_blocked(label, current, source):
+    """An automatic transition needs a visible, matching explanation."""
+    if current == "Blocked":
+        return True
+    if source:
+        print(f"{label}: Blocked explanation: {source}")
+        return True
+    print(f"::warning::{label}: no current thread explanation; not moving to Blocked")
+    return False
+
+
 def main():
+    from chief import blocked_reason
+
     org, num = os.environ.get("ORG", "hothsys"), int(os.environ.get("PROJECT_NUMBER", "2"))
     p = gql(PROJ, org=org, n=num)["organization"]["projectV2"]
     pid, fid = p["id"], p["field"]["id"]
@@ -477,10 +494,34 @@ def main():
             label = f"{r['name']}#{i['number']}"
             cur = cards.get(i["id"], (None, None, None))[1]
             lane = owner_aware_lane(i, branches, open_nums, pid, cur, label)
+            if lane == "Blocked" and cur != "Blocked" and "Blocked" in opts:
+                source = blocked_reason.issue_source(
+                    [i] + i["comments"]["nodes"],
+                    open_blockers(i, open_nums) if i["assignees"]["totalCount"] else set(),
+                    any(lbl["name"] == "needs-human" for lbl in i["labels"]["nodes"]),
+                    action_block,
+                    boss_line_is_open_item,
+                )
+                if not allow_blocked(label, cur, source):
+                    continue
             ev = issue_evidence(i, lane, branches)
             want[i["id"]] = (label, lane, ev)
         for pr in d["pullRequests"]["nodes"]:
             lane = lane_for_pr(pr)
+            label = f"{r['name']}#{pr['number']} (PR)"
+            cur = cards.get(pr["id"], (None, None, None))[1]
+            if lane == "Blocked" and cur != "Blocked" and "Blocked" in opts:
+                try:
+                    detail = gql(PR_BLOCKER_THREAD, id=pr["id"])["node"]
+                    source = (
+                        blocked_reason.pr_source(detail["comments"]["nodes"], pr["headRefOid"])
+                        if detail["headRefOid"] == pr["headRefOid"]
+                        else None
+                    )
+                except (RuntimeError, KeyError, TypeError, ValueError):
+                    source = None
+                if not allow_blocked(label, cur, source):
+                    continue
             ev = hashlib.sha1(
                 json.dumps(
                     {
@@ -492,7 +533,7 @@ def main():
                     sort_keys=True,
                 ).encode()
             ).hexdigest()
-            want[pr["id"]] = (f"{r['name']}#{pr['number']} (PR)", lane, ev)
+            want[pr["id"]] = (label, lane, ev)
     # cards whose item has closed or merged since: Done
     for cid, (item, _lane, state) in cards.items():
         if cid not in want and state != "OPEN":

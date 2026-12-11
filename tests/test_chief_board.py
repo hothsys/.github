@@ -6,6 +6,7 @@ import sys
 from unittest.mock import patch
 
 root = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root / ".github/scripts"))
 spec = importlib.util.spec_from_file_location(
     "chief_board", root / ".github/scripts/chief/board.py"
 )
@@ -530,6 +531,7 @@ check("closed issue is Done without replaying a previous owner move", apply_owne
 
 # Exercise the cadence writer, not only the shared lane function.
 item["state"] = "OPEN"
+item["url"] = "https://example.invalid/issue"
 item["comments"]["nodes"] = item["comments"]["nodes"][:1]
 choices = ("Backlog", "Ready", "In Progress", "In Review", "Done", "Blocked")
 current = {"name": "Ready", "updatedAt": status_event["createdAt"]}
@@ -564,4 +566,6 @@ def board_writes(events, final_status=current):
 check("cadence does not write Blocked in the #373 replay after cache loss", board_writes([status_event]), [])
 check("cadence still blocks untouched issues", board_writes([]), ["Blocked"])
 check("cadence skips a write if the board changed in flight", board_writes([], {"name": "In Review", "updatedAt": "later"}), [])
+item.pop("url")
+check("cadence holds if no visible explanation can be linked", board_writes([]), [])
 sys.exit(1 if fails else 0)
