@@ -15,6 +15,8 @@ on:
 
 jobs:
   policy:
+    permissions:
+      contents: read
     uses: hothsys/.github/.github/workflows/reusable-chief-policy.yml@v2
     with:
       mode: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pr' }}
