@@ -23,6 +23,7 @@ on:
 
 jobs:
   sync:
+    if: inputs.repo == github.repository
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

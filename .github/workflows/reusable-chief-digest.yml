@@ -34,6 +34,11 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.visibility')
+          if [ "$visibility" != public ]; then
+            echo "Skipping digest: repository is not confirmed public."
+            exit 0
+          fi
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           # One search over issues AND pull requests together (so nothing is counted twice),
           # leaving out the digest issue itself.
