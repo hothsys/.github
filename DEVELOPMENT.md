@@ -38,6 +38,8 @@ The Admiral triages every new issue within a minute.
 
 The HothSys Operations board mirrors GitHub state, with one exception: a human lane move always wins. When a person drags a card, the sync holds it there until the issue state actually changes (a new comment, label, assignee, linked PR or close), then takes it back. A person can also force a lane explicitly by commenting `@admiral-worlock lane <Lane>` on the issue; the latest human directive wins, and `@admiral-worlock lane auto` (or `clear`) hands the card back to the automation. Bot comments never direct. Two writers keep the board current: the 15-minute pass (every lane) and the push path (In Progress only, seconds after a branch push).
 
+When the owner moves an open issue from Blocked to Ready, the board treats that as an unblock. A plain reply and label removal are enough; no formatted Action Items, command or reaction is required. The 15-minute pass and branch-push path both honor the project event, allow forward progress, and flag newly detected blockers in the run summary without sending the card back to Blocked. Closure still takes the card to Done.
+
 | Lane | An open card is here exactly when |
 | --- | --- |
 | Backlog | Issue with no assignee. |
@@ -47,7 +49,7 @@ The HothSys Operations board mirrors GitHub state, with one exception: a human l
 | Blocked | Needs the Boss: a `needs-human` label, a latest non-empty Action Items block naming him with an open item, an approved PR waiting on his merge, or a "blocked by #N" / "depends on #N" line while #N is open in the same repo. A bare "priority call" ask never blocks. |
 | Done | Closed issue, or merged or closed PR. Cards in Done older than a week auto-archive; that is expected, not an error. |
 
-Anti-flip protection: a card re-moves only when its evidence changed; a move back to the previous lane waits 60 minutes; at 3 moves in 24 hours the card holds and the digest flags it. Moves into Blocked always land unless a human moved the card by hand and the issue state has not changed since.
+Anti-flip protection: a card re-moves only when its evidence changed; a move back to the previous lane waits 60 minutes; at 3 moves in 24 hours the card holds and the digest flags it. Moves into Blocked bypass cooldown and flip caps but do not override an owner unblock or a protected manual move.
 
 
 ## 4. Design review before the PR

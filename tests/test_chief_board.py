@@ -3,6 +3,7 @@
 import importlib.util
 import pathlib
 import sys
+from unittest.mock import patch
 
 root = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
@@ -465,4 +466,102 @@ check(
     ),
     "Blocked",
 )
+# #521: the owner answered and removed the label before dragging to Ready.
+project = "operations"
+move = {"createdAt": "2026-12-11T17:28:46Z", "project": {"id": project},
+        "actor": {"login": "hgosalia", "__typename": "User"},
+        "previousStatus": "Blocked", "status": "Ready"}
+item = issue(assignees=1, body="## Action Items\n- @hgosalia: choose required or advisory",
+             comments=("Advisory only",))
+item["createdAt"] = "2026-12-07T00:00:00Z"
+item["comments"]["nodes"][0]["createdAt"] = "2026-12-11T17:28:38Z"
+check("old ask alone would say Blocked", b.lane_for_issue(item, set()), "Blocked")
+check("owner move clears stale blocker without cache", b.owner_unblock([move], project, []), move["createdAt"])
+check("shared calculation progresses despite stale ask", b.lane_for_issue(item, {7}, ignore_blockers=True), "In Progress")
+
+
+item["id"] = "issue-373"
+status_event = {**move, "__typename": "ProjectV2ItemStatusChangedEvent"}
+bot_move = {**status_event, "createdAt": "2026-12-11T17:33:15Z",
+            "actor": {"login": "admiral-worlock", "__typename": "Bot"},
+            "previousStatus": "Ready", "status": "Blocked"}
+other_board = {**status_event, "project": {"id": "other"}}
+other_user = {**status_event, "actor": {"login": "another-user", "__typename": "User"}}
+
+def apply_owner_history(events, current="Ready", branches=frozenset(), open_nums=frozenset()):
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    orig = b.gql
+    out = StringIO()
+    def fake_gql(query, **variables):
+        if events is None:
+            raise RuntimeError("simulated unavailable history")
+        return {"node": {"timelineItems": {"nodes": events,
+                "pageInfo": {"hasPreviousPage": False}}}}
+    b.gql = fake_gql
+    try:
+        with redirect_stdout(out):
+            lane = b.owner_aware_lane(item, branches, open_nums, project, current, ".github#373")
+    finally:
+        b.gql = orig
+    return lane, out.getvalue()
+
+check("#373 plain answer, label cleared, then drag: no Ready to Blocked", apply_owner_history([status_event])[0], "Ready")
+check("bot move cannot supersede the owner move", apply_owner_history([status_event, bot_move])[0], "Ready")
+check("only same-project owner move counts", apply_owner_history([other_board, other_user, bot_move])[0], "Blocked")
+item["labels"]["nodes"] = [{"name": "needs-human"}]
+check("drag before label removal: no bounce", apply_owner_history([status_event])[0], "Ready")
+item["labels"]["nodes"] = []
+check("cannot verify history: leave lane alone", apply_owner_history(None)[0], "Ready")
+check("branch still advances", apply_owner_history([status_event], branches={7})[0], "In Progress")
+item["closedByPullRequestsReferences"]["nodes"] = [{"state": "OPEN"}]
+check("linked PR still advances", apply_owner_history([status_event], current="In Progress")[0], "In Review")
+item["closedByPullRequestsReferences"]["nodes"] = []
+item["comments"]["nodes"].append({**cm(item["body"], "VetchTheSpy"), "createdAt": "2026-12-11T17:33:00Z"})
+check("copied ask is stale, not a new-blocker alert", "new blocker" in apply_owner_history([status_event])[1], False)
+item["comments"]["nodes"].append({**cm("## Action Items\n- @hgosalia: choose rollout repo", "VetchTheSpy"), "createdAt": "2026-12-11T17:34:00Z"})
+new_lane, report = apply_owner_history([status_event])
+check("new unresolved ask is flagged without re-blocking", (new_lane, "new blocker" in report), ("Ready", True))
+item["comments"]["nodes"].append({**cm("@admiral-worlock lane auto"), "createdAt": "2026-12-11T17:35:00Z"})
+check("later owner handback restores ordinary calculation", apply_owner_history([status_event])[0], "Blocked")
+item["state"] = "CLOSED"
+check("closed issue is Done without replaying a previous owner move", apply_owner_history([status_event])[0], "Done")
+
+# Exercise the cadence writer, not only the shared lane function.
+item["state"] = "OPEN"
+item["comments"]["nodes"] = item["comments"]["nodes"][:1]
+choices = ("Backlog", "Ready", "In Progress", "In Review", "Done", "Blocked")
+current = {"name": "Ready", "updatedAt": status_event["createdAt"]}
+
+def board_writes(events, final_status=current):
+    writes = []
+    def gql(query, **v):
+        if query == b.PROJ:
+            return {"organization": {"projectV2": {"id": project, "field": {"id": "status",
+                    "options": [{"name": x, "id": x} for x in choices]}}}}
+        if query == b.REPO:
+            return {"repository": {"refs": {"nodes": []}, "issues": {"nodes": [item]},
+                                   "pullRequests": {"nodes": []}}}
+        if query == b.OWNER_HISTORY:
+            return {"node": {"timelineItems": {"nodes": events, "pageInfo": {"hasPreviousPage": False}}}}
+        if query == b.STATUS_NOW:
+            return {"node": {"status": final_status}}
+        if query == b.SET:
+            writes.append(v["o"])
+            return {}
+        raise AssertionError("unexpected query")
+    def paged(query, *_args, **_kwargs):
+        if query == b.ITEMS:
+            return [{"id": "card", "status": current, "content": {"id": item["id"], "state": "OPEN"}}]
+        return [{"name": ".github"}]
+    with (patch.object(b, "gql", gql), patch.object(b, "paged", paged),
+          patch.object(b, "load_state", return_value=({"cards": {}, "flags": []}, True)),
+          patch.object(b, "save_state")):
+        b.main()
+    return writes
+
+check("cadence does not write Blocked in the #373 replay after cache loss", board_writes([status_event]), [])
+check("cadence still blocks untouched issues", board_writes([]), ["Blocked"])
+check("cadence skips a write if the board changed in flight", board_writes([], {"name": "In Review", "updatedAt": "later"}), [])
 sys.exit(1 if fails else 0)
