@@ -1,9 +1,14 @@
 """Tests for the reaction trigger (#416). No network."""
 
 import importlib.util
+import io
+import json
 import os
 import pathlib
 import sys
+from contextlib import redirect_stdout
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 root = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
@@ -84,6 +89,34 @@ check(
     (True, "green"),
 )
 check("red CI waits", cr.merge_decision(pr, [run("completed", "failure")], []), (False, "CI not green"))
+
+
+with patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as gh:
+    cr.comment(373, "Unblocked.\n\n## Action Items\nNone")
+    check("gh reads the comment from stdin", gh.call_args.args[0][-2:], ["--input", "-"])
+    check("stdin contains the exact comment JSON", json.loads(gh.call_args.kwargs["input"]),
+          {"body": "Unblocked.\n\n## Action Items\nNone"})
+
+# A rejected POST exits visibly before saving or marking the reaction seen.
+responses = iter([
+    CompletedProcess([], 0, stdout='[{"number":373}]'),
+    CompletedProcess([], 0, stdout='[{"id":17,"created_at":"2026-12-11T17:28:38Z"}]'),
+    CompletedProcess([], 0, stdout='[{"id":99,"content":"+1","user":{"login":"hgosalia"}}]'),
+    CompletedProcess([], 1, stdout="", stderr="HTTP 422"),
+])
+state = {"seen": {}, "pending_merges": {}}
+out = io.StringIO()
+code = None
+with (patch.object(cr.subprocess, "run", side_effect=responses),
+      patch.object(cr, "load_state", return_value=state),
+      patch.object(cr, "save_state") as save,
+      redirect_stdout(out)):
+    try:
+        cr.run()
+    except SystemExit as e:
+        code = e.code
+check("rejected comment is a visible failing step", (code, "::error::" in out.getvalue(), "HTTP 422" in out.getvalue()), (1, True, True))
+check("rejected comment does not consume the reaction", (state["seen"], save.called), ({}, False))
 
 if fails:
     sys.exit(1)
