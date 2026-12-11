@@ -88,15 +88,25 @@ def api_list(path):
     return out
 
 
-def latest_failed_per_pr(runs):
-    """The newest failed run for each PR number, from newest-first workflow runs."""
+def latest_failed_per_pr(runs, all_runs):
+    """The newest failed run for each PR number, from newest-first workflow runs.
+
+    A failed run is dropped when a newer run (any conclusion) already exists for
+    the same PR: a push or a human already re-ran it, so a re-dispatch would be
+    redundant. Run ids increase with creation time.
+    """
+    newest_any = {}
+    for run in all_runs:
+        prs = run.get("pull_requests") or []
+        if prs and prs[0]["number"] not in newest_any:
+            newest_any[prs[0]["number"]] = run["id"]
     by_pr = {}
     for run in runs:
         prs = run.get("pull_requests") or []
         if not prs:
             continue
         n = prs[0]["number"]
-        if n not in by_pr:
+        if n not in by_pr and run["id"] >= newest_any.get(n, 0):
             by_pr[n] = run
     return by_pr
 
@@ -109,16 +119,15 @@ def main():
     since = datetime.now(timezone.utc) - timedelta(  # noqa: UP017 (datetime.UTC needs Python 3.11+; stay py310-compatible)
         hours=int(os.environ.get("LOOKBACK_HOURS", "6"))
     )
+    all_runs = api_list(f"repos/{repo}/actions/workflows/{GATE_WORKFLOW}/runs?per_page=30")
     runs = [
         r
-        for r in api_list(
-            f"repos/{repo}/actions/workflows/{GATE_WORKFLOW}/runs?status=failure&per_page=30"
-        )
+        for r in all_runs
         if r.get("conclusion") == "failure"
         and datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) >= since
     ]
     sent = 0
-    for pr_number, run in sorted(latest_failed_per_pr(runs).items()):
+    for pr_number, run in sorted(latest_failed_per_pr(runs, all_runs).items()):
         if sent >= cap:
             break
         run_id = run["id"]
