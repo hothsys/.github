@@ -20,7 +20,10 @@ def dep_pr(files, stage, title="bump urllib3 from 1.26.12 to 1.26.20", labels=No
     pr = {"number": 42, "title": title, "body": "", "labels": labels or [],
           "user": {"login": "dependabot[bot]"}, "mergeable_state": "clean", "head": {"sha": "f" * 40}, "_verified_dependency_head": "f" * 40,
           "additions": 2, "deletions": 2, "requested_reviewers": [], "assignees": []}
-    if patches is not None: pr["_patches"] = patches
+    if patches is None:
+        version = "2.0.0" if "2.0.0" in title else "1.26.20"
+        patches = [{"filename": f, "patch": '@@ -1 +1 @@\n-"fixture": "1.26.12"\n+"fixture": "' + version + '"'} for f in files]
+    pr["_patches"] = patches
     return g.decide(pr, files, [], 0, GREEN_RUNS, [], [], {"stage": stage, "bot": "admiral-worlock[bot]", "approvers": [], "how_to_test": "off"})
 
 PKG = ["package.json", "package-lock.json"]

@@ -93,7 +93,7 @@ check("grouped minor but CI failing: no merge", d["action"], "wait")
 d = decide(GROUP, delta75, files=[".github/workflows/x.yml", "package.json"])
 check("grouped minor touching a sensitive path: risk high, human", (d["risk"], d["action"]), ("high", "wait"))
 d = decide("chore(deps): update uv requirement from >=0.13.10 to >=0.13.12", pip)
-check("single bump still read from the title", (d["bump"], d["bump_src"], d["action"]), ("patch", "title", "merge"))
+check("single bump comes from the manifest", (d["bump"], d["bump_src"], d["action"]), ("minor", "diff", "merge"))
 
 # Image files (not svg, which can carry script) and .gitignore count as low risk (hothsys/.github#371), but only when nothing else is touched.
 def risk(files, lines=27): return g.risk_of(files, lines, [], [])[0]
