@@ -32,7 +32,7 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
-          permission-contents: read
+          permission-contents: write
           permission-issues: write
           permission-pull-requests: write
           permission-statuses: write
