@@ -47,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/ruff-action@v3
+        with:
+          version: "0.17.7"
       - run: ruff check --output-format=github ${{ needs.detect.outputs.python }}
       - run: ruff format --check ${{ needs.detect.outputs.python }}
 
