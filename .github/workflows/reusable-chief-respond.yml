@@ -26,6 +26,8 @@ jobs:
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
        contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
