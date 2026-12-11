@@ -19,6 +19,8 @@ run v2 "$c3"; rc=$?; check "same sha is a no-op" "$rc$(tagat)" "0$c3"
 run v2 "$c2"; rc=$?; check "older sha never moves it backward" "$rc$(tagat)" "0$c3"
 run v9 "$c3"; rc=$?; check "missing tag is refused, not created" "$([ $rc -ne 0 ] && echo refused)$(git -C "$D/remote.git" tag -l v9)" refused
 # v2 on a commit outside main's history (cherry-picked line) still moves to main
-git checkout -q -b side "$c1"; s=$(c side); git push -q -f origin "$s:refs/tags/v2"
+git checkout -q -b side "$c1"; s=$(c side); git push -q origin side
+run v2 "$s"; rc=$?; check "non-main target refused" "$([ "$rc" -ne 0 ] && echo refused)$(tagat)" "refused$c3"
+git push -q -f origin "$s:refs/tags/v2"
 run v2 "$c3"; check "unrelated tag commit moves to main" "$(tagat)" "$c3"
 exit $fail

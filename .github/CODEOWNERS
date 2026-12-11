@@ -3,3 +3,18 @@
 /.github/** @hgosalia @VetchTheSpy @mindfazer
 /worker/** @hgosalia @VetchTheSpy @mindfazer
 /configs/** @hgosalia @VetchTheSpy @mindfazer
+/scripts/** @hgosalia @VetchTheSpy @mindfazer
+/bin/** @hgosalia @VetchTheSpy @mindfazer
+/AGENTS.md @hgosalia @VetchTheSpy @mindfazer
+
+# Changes to approval, merge and promotion controls require owner review.
+/.github/CODEOWNERS @hgosalia
+/.github/chief-policy.json @hgosalia
+/.github/scripts/chief/policy.py @hgosalia
+/.github/scripts/chief/gate.py @hgosalia
+/.github/workflows/chief-policy.yml @hgosalia
+/.github/workflows/reusable-chief-policy.yml @hgosalia
+/.github/workflows/chief-gate.yml @hgosalia
+/.github/workflows/reusable-chief-gate.yml @hgosalia
+/.github/workflows/move-tag.yml @hgosalia
+/.github/scripts/move-tag.sh @hgosalia

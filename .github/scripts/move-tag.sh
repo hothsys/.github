@@ -5,7 +5,13 @@ set -euo pipefail
 TAG=$1
 SHA=$2
 REMOTE=${REMOTE:-origin}
-current=$(git ls-remote "$REMOTE" "refs/tags/$TAG^{}" "refs/tags/$TAG" | awk 'END{print $1}')
+git fetch -q --no-tags "$REMOTE" refs/heads/main
+main_sha=$(git rev-parse FETCH_HEAD)
+if ! git merge-base --is-ancestor "$SHA" "$main_sha"; then
+  echo 'Refusing promotion: target is not on main.' >&2
+  exit 1
+fi
+current=$(git ls-remote --refs "$REMOTE" "refs/tags/$TAG" | awk 'END{print $1}')
 if [ -z "$current" ]; then
   echo "tag $TAG does not exist yet, refusing to create it" >&2
   exit 1
@@ -20,7 +26,7 @@ if git merge-base --is-ancestor "$SHA" "$TAG^{commit}"; then
   exit 0
 fi
 git tag -f "$TAG" "$SHA"
-git push -f "$REMOTE" "refs/tags/$TAG"
+git push --force-with-lease="refs/tags/$TAG:$current" "$REMOTE" "refs/tags/$TAG"
 moved=$(git ls-remote "$REMOTE" "refs/tags/$TAG" | cut -f1)
 if [ "$moved" != "$SHA" ]; then
   echo "tag $TAG did not move to $SHA, got $moved" >&2
