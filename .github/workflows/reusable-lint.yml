@@ -79,6 +79,8 @@ jobs:
       - name: Spotless check (Maven or Gradle, per module)
         shell: bash
         run: |
+          # GH_EXPR masks the list, so shellcheck sees one word
+          # shellcheck disable=SC2043
           for dir in ${{ needs.detect.outputs.java }}; do
             if [ -f "$dir/pom.xml" ]; then (cd "$dir" && mvn -q spotless:check);
             elif [ -f "$dir/gradlew" ]; then (cd "$dir" && ./gradlew spotlessCheck); fi

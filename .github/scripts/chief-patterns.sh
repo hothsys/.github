@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
 # Shared patterns for chief steps. Source this file; it only sets variables.
 # CHIEF_SECRET_PAT: secret and runner environment text. Never allowed in a bot comment.
 # CHIEF_FAIL_PAT: model or runner error text. Not allowed in a reply, and removed after a failed run.

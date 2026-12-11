@@ -12,6 +12,7 @@ One comment lists the PRs. At most MAX_CLOSES (3) per run.
 
 Environment: GH_TOKEN, REPO, optional AGENT_LOGINS (comma separated), MAX_CLOSES. Flag: --dry-run
 """
+
 import json
 import os
 import re
@@ -22,6 +23,7 @@ SKIP_LABELS = ("no-chief", "digest")
 REF = re.compile(r"((?:[\w.-]+/)?[\w.-]*)#(\d+)")
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 QUOTED = re.compile(r'"[^"\n]*"|[\u201c][^\u201d\n]*[\u201d]')
+
 
 def part_of_refs(body, pr_repo):
     """The (repo, number) pairs a text names after 'Part of'. A bare #N means pr_repo; a bare name means hothsys/name.
@@ -36,14 +38,17 @@ def part_of_refs(body, pr_repo):
             out.add((repo, int(num)))
     return out
 
+
 def checkboxes_left(body):
     """True when an unchecked checkbox remains outside the Action Items section."""
     head = re.split(r"(?im)^(?:#{1,6}\s*|\*\*)action items", body or "")[0]
     return bool(re.search(r"(?m)^\s*[-*]\s*\[ \]", head))
 
+
 def open_subissues(issue):
     s = issue.get("sub_issues_summary") or {}
     return s.get("total", 0) - s.get("completed", 0) > 0
+
 
 def decide(issue, repo, linked, agents):
     """(close?, reason). linked is a list of dicts: number, repo, state, merged, author."""
@@ -64,24 +69,37 @@ def decide(issue, repo, linked, agents):
         return False, "unchecked checkbox outside Action Items"
     return True, "all linked PRs done"
 
+
 def comment_text(linked):
-    prs = ", ".join(f"{p['repo']}#{p['number']:d}" for p in sorted(linked, key=lambda p: (p["repo"], p["number"])))
+    prs = ", ".join(
+        f"{p['repo']}#{p['number']:d}"
+        for p in sorted(linked, key=lambda p: (p["repo"], p["number"]))
+    )
     return f"Closing: every PR that was part of this is merged ({prs}).\n\n**Action Items**\nNone"
+
 
 # ---------- GitHub I/O ----------
 def gh(args, check=True):
     r = subprocess.run(["gh", *args], capture_output=True, text=True)
     if check and r.returncode != 0:
-        raise RuntimeError("gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+        raise RuntimeError(
+            "gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300])
+        )
     return r.stdout
+
 
 def api_json(path):
     return json.loads(gh(["api", path]))
 
+
 def main():
     dry = "--dry-run" in sys.argv
     repo = os.environ["REPO"]
-    agents = set(a.strip() for a in os.environ.get("AGENT_LOGINS", "mindfazer,VetchTheSpy").split(",") if a.strip())
+    agents = set(
+        a.strip()
+        for a in os.environ.get("AGENT_LOGINS", "mindfazer,VetchTheSpy").split(",")
+        if a.strip()
+    )
     cap = int(os.environ.get("MAX_CLOSES", "3"))
     index = {}
     owner = repo.split("/")[0]
@@ -89,13 +107,22 @@ def main():
         if r.get("archived"):
             continue
         try:
-            prs = api_json("repos/{}/pulls?state=all&sort=updated&direction=desc&per_page=100".format(r["full_name"]))
+            prs = api_json(
+                "repos/{}/pulls?state=all&sort=updated&direction=desc&per_page=100".format(
+                    r["full_name"]
+                )
+            )
         except Exception as e:
             print("{}: skipped ({})".format(r["full_name"], e))
             continue
         for pr in prs:
-            info = {"number": pr["number"], "repo": r["full_name"], "state": pr["state"],
-                    "merged": bool(pr.get("merged_at")), "author": (pr.get("user") or {}).get("login", "")}
+            info = {
+                "number": pr["number"],
+                "repo": r["full_name"],
+                "state": pr["state"],
+                "merged": bool(pr.get("merged_at")),
+                "author": (pr.get("user") or {}).get("login", ""),
+            }
             for ref in part_of_refs(pr.get("body"), r["full_name"]):
                 index.setdefault(ref, []).append(info)
     closed = 0
@@ -110,10 +137,31 @@ def main():
             continue
         print(f"#{n:d}: close ({why})")
         if not dry:
-            gh(["api", "-X", "POST", f"repos/{repo}/issues/{n:d}/comments", "-f", "body=" + comment_text(index[(repo, n)])])
-            gh(["api", "-X", "PATCH", f"repos/{repo}/issues/{n:d}", "-f", "state=closed", "-f", "state_reason=completed"])
+            gh(
+                [
+                    "api",
+                    "-X",
+                    "POST",
+                    f"repos/{repo}/issues/{n:d}/comments",
+                    "-f",
+                    "body=" + comment_text(index[(repo, n)]),
+                ]
+            )
+            gh(
+                [
+                    "api",
+                    "-X",
+                    "PATCH",
+                    f"repos/{repo}/issues/{n:d}",
+                    "-f",
+                    "state=closed",
+                    "-f",
+                    "state_reason=completed",
+                ]
+            )
         closed += 1
     print(f"done, {closed:d} closed{' (dry run)' if dry else ''}")
+
 
 def run():
     """chief.py subcommand entry: identical to running chief-close-trackers.py."""

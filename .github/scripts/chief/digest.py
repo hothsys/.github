@@ -16,6 +16,7 @@ Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO
 BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
+
 import datetime as dt
 import html
 import json
@@ -28,12 +29,24 @@ import urllib.request
 
 NOW = dt.datetime.now(dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
+
 def ts(s):
     return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
+
 def api(path, method="GET", body=None, paginate=True):
-    cmd = ["gh", "api", "-X", method, path] + (["--paginate"] if paginate else []) if method == "GET" else ["gh", "api", "-X", method, path, "--input", "-"]
-    out = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True, text=True, check=True).stdout
+    cmd = (
+        ["gh", "api", "-X", method, path] + (["--paginate"] if paginate else [])
+        if method == "GET"
+        else ["gh", "api", "-X", method, path, "--input", "-"]
+    )
+    out = subprocess.run(
+        cmd,
+        input=json.dumps(body) if body is not None else None,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     if method != "GET":
         return json.loads(out) if out.strip() else None
     # --paginate prints one JSON array per page
@@ -47,10 +60,13 @@ def api(path, method="GET", body=None, paginate=True):
             i += 1
     return items
 
+
 def title(s):
     return " ".join(s.split())[:90]
 
+
 NUDGE_MARK = "admiral-worlock-nudge"
+
 
 def action_block(body):
     """Text of the last Action Items block in body, or None when there is no heading. An empty heading gives ''."""
@@ -60,6 +76,7 @@ def action_block(body):
     if idx < 0:
         return None
     return "\n".join(body[idx:].splitlines()[1:]).strip()
+
 
 def last_action_item_is_boss(bodies, boss):
     """True when the latest non-empty Action Items block names the Boss (or his login) as the owner of an open item.
@@ -71,9 +88,13 @@ def last_action_item_is_boss(bodies, boss):
         block = action_block(body)
         if not block:
             continue
-        return any(("the boss" in ln.lower() or "@" + boss.lower() in ln.lower()) and "[x]" not in ln.lower()
-                   for ln in block.splitlines())
+        return any(
+            ("the boss" in ln.lower() or "@" + boss.lower() in ln.lower())
+            and "[x]" not in ln.lower()
+            for ln in block.splitlines()
+        )
     return False
+
 
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
 CLOSES_RE = re.compile(r"(?i)\b(?:closes?|fixes?|resolves?)\s+#(\d+)")
@@ -112,9 +133,7 @@ def blocking_graph(repo, open_issues, open_prs):
     for i in open_issues:
         n = i["number"]
         body = i.get("body") or ""
-        text = (
-            body + "\n" + "\n".join(c.get("body") or "" for c in i.get("_comments", []))
-        )
+        text = body + "\n" + "\n".join(c.get("body") or "" for c in i.get("_comments", []))
         for m in BLOCKED_BY_RE.finditer(body):
             target = int(m.group(1) or m.group(2))
             if target in by_number and target != n:
@@ -147,12 +166,16 @@ FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 SKIP_RUNS = ("PR Summary", "Dependabot Updates")
 SWEEP_SILENT_H = 3
 
+
 def failing_checks(repo):
     """Newest completed run of each workflow on the default branch, listed when it failed.
     Chief workflows (admiral-worlock-*) are skipped: sweeps are covered by silent_sweep()."""
     try:
         default = api(f"repos/{repo}", paginate=False)[0]["default_branch"]
-        page = api(f"repos/{repo}/actions/runs?branch={default}&status=completed&per_page=100", paginate=False)[0]
+        page = api(
+            f"repos/{repo}/actions/runs?branch={default}&status=completed&per_page=100",
+            paginate=False,
+        )[0]
     except Exception:
         return [f"could not read the run status for {repo.split('/')[-1]}"]
     seen, out = set(), []
@@ -165,10 +188,13 @@ def failing_checks(repo):
             out.append((f"{name} failed on {default} {r['created_at'][:10]}", r["html_url"]))
     return out
 
+
 def silent_sweep(repo):
     """One line when the repo's newest sweep run is older than SWEEP_SILENT_H hours, else an empty list."""
     try:
-        page = api(f"repos/{repo}/actions/workflows/chief-sweep.yml/runs?per_page=1", paginate=False)[0]
+        page = api(
+            f"repos/{repo}/actions/workflows/chief-sweep.yml/runs?per_page=1", paginate=False
+        )[0]
     except Exception:
         return []
     runs = page.get("workflow_runs", [])
@@ -176,6 +202,7 @@ def silent_sweep(repo):
         return []
     hours = (NOW - ts(runs[0]["created_at"])).total_seconds() / 3600
     return [f"last sweep run was {int(hours)}h ago"] if hours >= SWEEP_SILENT_H else []
+
 
 def compute(repo, boss, idle_h):
     since = NOW - dt.timedelta(hours=24)
@@ -196,7 +223,10 @@ def compute(repo, boss, idle_h):
         elif approved and not p.get("draft"):
             waiting.append(label + " (approved, needs your merge)")
         elif (NOW - ts(p["updated_at"])).total_seconds() / 3600 >= idle_h:
-            stuck.append(label + f" (no activity for {int((NOW - ts(p['updated_at'])).total_seconds() // 3600)}h)")
+            stuck.append(
+                label
+                + f" (no activity for {int((NOW - ts(p['updated_at'])).total_seconds() // 3600)}h)"
+            )
         else:
             active.append(label)
     open_issues, no_owner = [], []
@@ -207,16 +237,40 @@ def compute(repo, boss, idle_h):
         label = f"#{n} {title(i['title'])}"
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
         open_issues.append(dict(i, _comments=comments))
-        needs_human = any(label.get("name") == "needs-human" for label in i.get("labels", []))  # the board shows these Blocked
-        boss_turn = needs_human or last_action_item_is_boss([i.get("body")] + [c.get("body") for c in comments], boss)
-        if not i.get("assignees") and not boss_turn:  # a Boss decision is already under Waiting on you
-            no_owner.append(label + f" (open {int((NOW - ts(i['created_at'])).total_seconds() // 86400)}d)")
+        needs_human = any(
+            label.get("name") == "needs-human" for label in i.get("labels", [])
+        )  # the board shows these Blocked
+        boss_turn = needs_human or last_action_item_is_boss(
+            [i.get("body")] + [c.get("body") for c in comments], boss
+        )
+        if (
+            not i.get("assignees") and not boss_turn
+        ):  # a Boss decision is already under Waiting on you
+            no_owner.append(
+                label + f" (open {int((NOW - ts(i['created_at'])).total_seconds() // 86400)}d)"
+            )
         if boss_turn:
             waiting.append(label + " (his decision)")
         elif (NOW - ts(i["updated_at"])).total_seconds() / 3600 >= idle_h and i.get("assignees"):
-            stuck.append(label + f" (no activity for {int((NOW - ts(i['updated_at'])).total_seconds() // 3600)}h)")
+            stuck.append(
+                label
+                + f" (no activity for {int((NOW - ts(i['updated_at'])).total_seconds() // 3600)}h)"
+            )
     blocked, linked = blocking_graph(repo, open_issues, open_prs)
-    return merged, waiting, stuck, active, dep_merged, dep_wait, blocked, linked, no_owner, failing_checks(repo), silent_sweep(repo)
+    return (
+        merged,
+        waiting,
+        stuck,
+        active,
+        dep_merged,
+        dep_wait,
+        blocked,
+        linked,
+        no_owner,
+        failing_checks(repo),
+        silent_sweep(repo),
+    )
+
 
 def section(repo, data, prose, boss):
     """Numbered sections with lettered items.
@@ -226,7 +280,19 @@ def section(repo, data, prose, boss):
     (type a) because GitHub markdown has no lettered lists; markdown does not render inside HTML,
     so the links there are anchors, and titles are escaped.
     """
-    merged, waiting, stuck, active, dep_merged, dep_wait, blocked, _linked, no_owner, failing, silent = data
+    (
+        merged,
+        waiting,
+        stuck,
+        active,
+        dep_merged,
+        dep_wait,
+        blocked,
+        _linked,
+        no_owner,
+        failing,
+        silent,
+    ) = data
     name = repo.split("/")[-1]
 
     # owner/repo#N links to the named repo; a bare #N links to this repo.
@@ -238,18 +304,25 @@ def section(repo, data, prose, boss):
     def html_item(s):
         if isinstance(s, tuple):  # (text, url): a linked item
             return f'{html.escape(s[0], quote=False)} (<a href="{html.escape(s[1])}">run</a>)'
-        return REF.sub(lambda m: f'<a href="{ref_url(m)}">{m.group(0)}</a>', html.escape(s, quote=False))
+        return REF.sub(
+            lambda m: f'<a href="{ref_url(m)}">{m.group(0)}</a>', html.escape(s, quote=False)
+        )
 
     def md_link(s):
         return REF.sub(lambda m: f"[{m.group(0)}]({ref_url(m)})", s)
 
     sections = []
+
     def add(head, items):
         n = len(sections) + 1
         if not items:
             sections.append(f"{n}. {head}: none")
             return
-        sections.append(f"{n}. {head}:\n   <ol type=\"a\">\n" + "\n".join(f"   <li>{html_item(i)}</li>" for i in items) + "\n   </ol>")
+        sections.append(
+            f'{n}. {head}:\n   <ol type="a">\n'
+            + "\n".join(f"   <li>{html_item(i)}</li>" for i in items)
+            + "\n   </ol>"
+        )
 
     if blocked:
         add("Blocked", [f"#{b['issue']} blocked by {b['blocker']} ({b['kind']})" for b in blocked])
@@ -263,13 +336,19 @@ def section(repo, data, prose, boss):
     if active:
         add("In progress", active)
     n = len(sections) + 1
-    merged = ", ".join(md_link(f'#{p["number"]:d}') for p in dep_merged) or "none"
+    merged = ", ".join(md_link(f"#{p['number']:d}") for p in dep_merged) or "none"
     waiting = ", ".join(md_link(w) for w in dep_wait) or "none"
     sections.append(f"{n}. Dependabot: merged {merged}; waiting {waiting}")
-    lines = [f"<!-- factory-digest:{name} -->", f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}", "", *sections]
+    lines = [
+        f"<!-- factory-digest:{name} -->",
+        f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}",
+        "",
+        *sections,
+    ]
     if prose:
         lines += ["", md_link(prose)]
     return "\n".join(lines)
+
 
 def model_cooldown(cmd, model):
     """Record a cool/bench for a model via the sibling chief-models.py; never fatal."""
@@ -283,14 +362,14 @@ def model_cooldown(cmd, model):
 def prose(text, blocked, linked):
     """One or two sentences about the section, from the first free model that answers. Empty on any failure."""
     key = os.environ.get("OPENROUTER_API_KEY")
-    models = [(m.strip(), m.strip().removeprefix("openrouter/")) for m in os.environ.get("PROSE_MODELS", "").split(",") if m.strip()]
+    models = [
+        (m.strip(), m.strip().removeprefix("openrouter/"))
+        for m in os.environ.get("PROSE_MODELS", "").split(",")
+        if m.strip()
+    ]
     graph = []
     for b in blocked:
-        who = (
-            f" (assignee {b['blocker_assignees'][0]})"
-            if b["blocker_assignees"]
-            else ""
-        )
+        who = f" (assignee {b['blocker_assignees'][0]})" if b["blocker_assignees"] else ""
         graph.append(f"#{b['issue']} is blocked by {b['blocker']} [{b['kind']}]" + who)
     for n, target in linked:
         graph.append(f"#{n} links to #{target} (no blocking claim)")
@@ -310,14 +389,21 @@ def prose(text, blocked, linked):
     for raw, m in models:
         if not key or not m.endswith(":free"):
             continue
-        req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions",
-            data=json.dumps({"model": m, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}).encode(),
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps(
+                {"model": m, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}
+            ).encode(),
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
         try:
             with urllib.request.urlopen(req, timeout=25) as r:
                 out = " ".join((json.load(r)["choices"][0]["message"].get("content") or "").split())
         except urllib.error.HTTPError as e:
-            print(f"prose: {m} HTTP {e.code}: {e.read()[:160]!r}; trying the next model", file=sys.stderr)
+            print(
+                f"prose: {m} HTTP {e.code}: {e.read()[:160]!r}; trying the next model",
+                file=sys.stderr,
+            )
             if e.code == 404:
                 model_cooldown("bench", raw)
             elif e.code == 429 or 500 <= e.code < 600:
@@ -328,18 +414,28 @@ def prose(text, blocked, linked):
             model_cooldown("cool", raw)
             continue
         except Exception as e:
-            print(f"prose: {m} failed ({type(e).__name__}: {e}); trying the next model", file=sys.stderr)
+            print(
+                f"prose: {m} failed ({type(e).__name__}: {e}); trying the next model",
+                file=sys.stderr,
+            )
             continue
         if not out:
-            print(f"prose: {m} returned no text (reasoning used the token budget?); trying the next model", file=sys.stderr)
+            print(
+                f"prose: {m} returned no text (reasoning used the token budget?); trying the next model",
+                file=sys.stderr,
+            )
             continue
         named = set(re.findall(r"#(\d+)", out))
         if not named <= allowed:
-            print(f"prose: {m} answer dropped (names an issue or PR number outside the script-computed graph): {out[:200]!r}", file=sys.stderr)
+            print(
+                f"prose: {m} answer dropped (names an issue or PR number outside the script-computed graph): {out[:200]!r}",
+                file=sys.stderr,
+            )
             continue
         # Keep the first two sentences; a model that rambles is trimmed, not discarded.
         return " ".join(re.split(r"(?<=[.!?])\s+", out)[:2])[:400]
     return ""
+
 
 def upsert(body, name):
     issue_repo = os.environ.get("DIGEST_ISSUE_REPO", "hothsys/.github")
@@ -351,6 +447,7 @@ def upsert(body, name):
             return f"updated comment {c['id']}"
     c = api(f"repos/{issue_repo}/issues/{num}/comments", "POST", {"body": body})
     return f"created comment {c['id']}"
+
 
 def main():
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
@@ -367,6 +464,7 @@ def main():
         print(body)
         return
     print(upsert(body, repo.split("/")[-1]))
+
 
 def run():
     """chief.py subcommand entry: identical to running chief-digest.py."""

@@ -1,0 +1,25 @@
+name: Shell lint (reusable)
+# Shellcheck for the calling repo: every run: block in .github/workflows and
+# every scripts/*.sh. The checker is bin/shellcheck.py in hothsys/.github.
+on:
+  workflow_call:
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the checker script
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shell-src
+      - name: Install shellcheck and PyYAML
+        run: |
+          sudo apt-get install -y shellcheck > /dev/null
+          pip install -q pyyaml
+      - name: Shellcheck scripts and workflow run blocks
+        run: python3 .shell-src/bin/shellcheck.py

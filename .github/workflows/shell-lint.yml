@@ -1,0 +1,15 @@
+name: Shell lint
+# Thin caller: the job body lives in this repo (reusable-shell-lint.yml) and
+# lints this repo's own workflows and shell scripts.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    uses: ./.github/workflows/reusable-shell-lint.yml
