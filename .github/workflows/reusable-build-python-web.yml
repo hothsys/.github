@@ -24,7 +24,7 @@ on:
         type: string
         required: true
       test-command:
-        description: 'Test command run after dependency install, e.g. .venv/bin/python -m pytest. Skipped when empty. No requirements.txt means no .venv: do not reference it here.'
+        description: 'Test command run after dependency install, e.g. .venv/bin/python -m pytest. Skipped when empty. The .venv always exists, even without a requirements.txt.'
         type: string
         default: ''
       build-command:
@@ -45,11 +45,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ inputs.python-version }}
+      # The venv always exists so callers can reference .venv in their
+      # test/build commands; requirements install only when the file is there.
       - name: Create venv and install dependencies
-        if: hashFiles('requirements.txt') != ''
         run: |
           python -m venv .venv
-          .venv/bin/pip install -r requirements.txt
+          if [ -f requirements.txt ]; then .venv/bin/pip install -r requirements.txt; fi
       - name: Run tests
         if: ${{ inputs.test-command != '' }}
         run: ${{ inputs.test-command }}
