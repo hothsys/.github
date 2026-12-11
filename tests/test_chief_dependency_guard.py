@@ -2,6 +2,7 @@
 
 import pathlib
 import sys
+from unittest.mock import patch as mock_patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / ".github/scripts"))
 from chief import gate
@@ -42,7 +43,13 @@ review = {
 
 
 def decision(verified, reviews=(), files=("package.json",), **patch):
-    data = pr | {"_verified_dependency_head": verified} | patch
+    entries = [
+        {
+            "filename": "package.json",
+            "patch": '@@ -1 +1 @@\n-"fixture": "1.0.0"\n+"fixture": "1.0.1"',
+        }
+    ]
+    data = pr | {"_verified_dependency_head": verified, "_patches": entries} | patch
     return gate.decide(data, list(files), reviews, 0, ci, [], [], config)
 
 
@@ -54,4 +61,35 @@ assert decision(head, labels=[{"name": "risk:high"}])["action"] == "wait"
 assert decision(None, [review])["action"] == "wait_human"
 assert decision(None, [review | {"commit_id": previous}])["action"] == "wait"
 assert decision(None, [review | {"user": {"login": admiral}}])["action"] == "wait"
+assert (
+    gate.verified_dependency_head(pr, [commit | {"author": {"login": "reviewer-fixture"}}]) is None
+)
+assert (
+    gate.verified_dependency_head(pr, [commit | {"committer": {"login": "reviewer-fixture"}}])
+    is None
+)
+assert decision(head, _patches=[])["action"] == "wait"
+assert (
+    decision(
+        head,
+        _patches=[
+            {
+                "filename": "package.json",
+                "patch": '@@ -1 +1 @@\n-"fixture": "1.0.0"\n+"fixture": "2.0.0"',
+            }
+        ],
+    )["action"]
+    == "wait"
+)
+d = decision(head)
+with (
+    mock_patch.object(gate, "api", return_value=[]),
+    mock_patch.object(gate, "gh") as gh,
+    mock_patch.object(gate.time, "sleep"),
+    mock_patch.object(gate.subprocess, "run") as merge,
+):
+    merge.return_value.returncode = 0
+    gate.apply("fixture/shared", d, "2", False, config | {"label_policy": ([], set())})
+    assert gh.call_args.args[0][-1] == "commit_id=" + head
+    assert merge.call_args.args[0][-2:] == ["--match-head-commit", head]
 print("Dependency merge eligibility and review boundaries passed.")

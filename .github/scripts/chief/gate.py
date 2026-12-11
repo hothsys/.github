@@ -11,7 +11,7 @@ Then it (a) keeps ONE report comment up to date, (b) sets risk labels, and in st
 (c) sets the commit status "chief-of-staff" and (d) merges risk:low PRs that are fully green.
 Qualifying dependency-bot PRs may merge without peer approval when the checked head is
 low-risk, CI is passing, and the bump is patch or minor. Other bumps use normal review.
-The bump comes from the title ("from A to B"); for a grouped PR it is read from the manifest diff instead.
+The bump comes from the verified manifest diff; unclear changes use normal review.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
 BOT_LOGIN, ADVISORY (comma-separated exact check names treated as advisory, #459; unset means every check is required).
@@ -324,7 +324,7 @@ PIP_LINE = re.compile(
 
 def bump_from_patches(entries):
     """Bump type read from the manifest diffs (package.json, requirements*.txt) of a dependency PR, for
-    grouped PRs whose title carries no single "from A to B". The largest delta wins. Returns None, so a
+    verified dependency changes. The largest delta wins. Returns None, so a
     human merges, when anything is unclear: a file that is not a manifest or lockfile, a missing patch,
     a changed line that is not a plain dependency version, a dependency added or removed, or a downgrade."""
     rank = {"patch": 1, "minor": 2, "major": 3}
@@ -350,7 +350,10 @@ def bump_from_patches(entries):
             m = rx.match(line[1:])
             if not m:
                 return None
-            (old if line[0] == "-" else new)[m.group(1)] = m.group(2)
+            versions = old if line[0] == "-" else new
+            if m.group(1) in versions:
+                return None
+            versions[m.group(1)] = m.group(2)
         if not old or set(old) != set(new):
             return None
         for dep in old:
@@ -366,13 +369,10 @@ def bump_from_patches(entries):
 def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
     author = pr["user"]["login"]
     dep_bot = author in DEPENDENCY_BOTS
-    bump = parse_bump(pr.get("title")) if dep_bot else None
-    bump_src = "title"
-    if dep_bot and bump is None:
-        bump = bump_from_patches(pr.get("_patches"))
-        if bump:
-            bump_src = "diff"
     head = pr["head"]["sha"]
+    verified = dep_bot and pr.get("_verified_dependency_head") == head
+    bump = bump_from_patches(pr.get("_patches")) if verified else None
+    bump_src = "diff" if bump else None
     labels = [label["name"] for label in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
     risk, risk_reasons = risk_of(files, lines, labels, owner_globs)
@@ -388,7 +388,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
     dependency_exception = (
         dep_bot
-        and pr.get("_verified_dependency_head") == head
+        and verified
         and bool(files)
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
         and cfg["stage"] in ("2", "3")
@@ -800,7 +800,6 @@ def collect(repo, number, cfg):
             or latest.get("draft")
             or latest["head"]["sha"] != sha
             or latest["base"]["sha"] != pr["base"]["sha"]
-            or latest["title"] != pr["title"]
             or {label["name"] for label in latest.get("labels", [])}
             != {label["name"] for label in pr.get("labels", [])}
         ):
@@ -810,7 +809,7 @@ def collect(repo, number, cfg):
         [
             "gh",
             "api",
-            "repos/{}/contents/.github/CODEOWNERS?ref={}".format(repo, pr["base"]["ref"]),
+            "repos/{}/contents/.github/CODEOWNERS?ref={}".format(repo, pr["base"]["sha"]),
             "-H",
             "Accept: application/vnd.github.raw",
         ],
