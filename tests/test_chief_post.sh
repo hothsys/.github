@@ -22,6 +22,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (got '$2',
 post() { rm -f "$GH_POSTED"; printf '%s' "$1" > "$tmp/reply"; bash "$root/.github/scripts/chief-post.sh" 7 "$tmp/reply" >/dev/null 2>&1; }
 posted_kind() { if [ ! -f "$GH_POSTED" ]; then echo none; elif grep -q 'withheld' "$GH_POSTED"; then echo fixed; else echo reply; fi; }
 
+unset GITHUB_RUN_ID  # CI sets it; the "local" fallback only shows when it is gone
 post $'Goal: fix the thing.\n\n## Action Items\n- [ ] @mindfazer: start'
 check "clean reply is posted as is" "$(posted_kind)" reply
 check "posted reply opens with the run marker" "$(head -1 "$GH_POSTED")" '<!-- chief-post:run=local -->'
