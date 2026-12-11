@@ -1,5 +1,5 @@
 # The shared workflows, the dispatch worker and the lint configs are the most
 # leveraged files in the org; both engineers review changes to them.
-/.github/** @hgosalia @VetchTheSpy
-/worker/** @hgosalia @VetchTheSpy
-/configs/** @hgosalia @VetchTheSpy
+/.github/** @hgosalia @VetchTheSpy @mindfazer
+/worker/** @hgosalia @VetchTheSpy @mindfazer
+/configs/** @hgosalia @VetchTheSpy @mindfazer
