@@ -3,6 +3,7 @@
 import importlib.util
 import pathlib
 import sys
+from unittest.mock import patch
 
 root = pathlib.Path(__file__).resolve().parent.parent
 
@@ -90,6 +91,48 @@ check(
     ),
     "cooldown",
 )
+
+# #521: the real push entry point shares the owner-unblock rule, with no cache.
+project = "operations"
+move = {"createdAt": "2026-12-11T17:28:46Z", "project": {"id": project},
+        "actor": {"login": "hgosalia", "__typename": "User"},
+        "previousStatus": "Blocked", "status": "Ready"}
+item = issue(assignees=1, body="## Action Items\n- @hgosalia: choose required or advisory",
+             comments=("Advisory only",))
+item["id"] = "issue-373"
+item["comments"]["nodes"][0]["createdAt"] = "2026-12-11T17:28:38Z"
+status = {"name": "Ready", "updatedAt": move["createdAt"]}
+
+def push_result(events, final_status=status):
+    writes = []
+    def fake_gql(query, **variables):
+        if query == bi.ISSUE:
+            return {"repository": {"refs": {"nodes": [{"name": "fix/issue-7-test"}]},
+                                   "issue": item, "issues": {"nodes": []},
+                                   "pullRequests": {"nodes": []}}}
+        if query == bi.board.PROJ:
+            return {"organization": {"projectV2": {"id": project, "field": {"id": "status",
+                      "options": [{"name": "In Progress", "id": "progress"}]}}}}
+        if query == bi.board.OWNER_HISTORY:
+            return {"node": {"timelineItems": {"nodes": events, "pageInfo": {"hasPreviousPage": False}}}}
+        if query == bi.board.STATUS_NOW:
+            return {"node": {"status": final_status}}
+        if query == bi.board.SET:
+            writes.append(variables["o"])
+            return {}
+        raise AssertionError("unexpected query")
+    with (patch.object(bi.board, "gql", fake_gql),
+          patch.object(bi.board, "paged", return_value=[{"id": "item", "status": status,
+                     "content": {"id": item["id"]}}]),
+          patch.object(bi.board, "load_state", return_value=({"cards": {}, "flags": []}, True)),
+          patch.object(bi.board, "save_state"),
+          patch.object(sys, "argv", ["board-item", "--repo", "hothsys/.github", "--issue", "7"])):
+        bi.main()
+    return writes
+
+check("push progresses through the owner unblock", push_result([move]), ["progress"])
+check("push cannot re-block an ordinary issue", push_result([]), [])
+check("push cannot overwrite a concurrent lane change", push_result([move], {"name": "Blocked", "updatedAt": "later"}), [])
 
 if fails:
     sys.exit(1)

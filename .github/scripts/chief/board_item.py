@@ -29,7 +29,7 @@ spec.loader.exec_module(board)
 
 ISSUE = """query($org:String!,$name:String!,$n:Int!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issue(number:$n){id number state body comments(last:20){nodes{body author{login}}} assignees{totalCount}
+ issue(number:$n){id number state body author{login} comments(last:20){nodes{body createdAt author{login}}} assignees(first:10){totalCount nodes{login}}
   labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}
  issues(states:OPEN,first:100){nodes{number}}
@@ -57,27 +57,26 @@ def main():
     open_nums = {i["number"] for i in d["issues"]["nodes"]} | {
         pr["number"] for pr in d["pullRequests"]["nodes"]
     }
-    lane = board.lane_for_issue(issue, branches, open_nums)
     label = f"{name}#{a.issue}"
-    if not applies_to(lane):
-        print(
-            f"{label}: lane is {lane}; the 15-minute pass owns every lane but"
-            " In Progress. Nothing to do."
-        )
-        return
-    ev = board.issue_evidence(issue, lane, branches)
     p = board.gql(board.PROJ, org=owner, n=num)["organization"]["projectV2"]
     pid, fid = p["id"], p["field"]["id"]
     opts = {o["name"]: o["id"] for o in p["field"]["options"]}
-    if lane not in opts:
-        sys.exit(f"::error::Status option missing: {lane}")
     item = None
     cur = None
+    observed = None
     for it in board.paged(board.ITEMS, ["organization", "projectV2", "items"], org=owner, n=num):
         c = it.get("content") or {}
         if c.get("id") == issue["id"]:
-            item, cur = it["id"], (it.get("status") or {}).get("name")
+            observed = it.get("status")
+            item, cur = it["id"], (observed or {}).get("name")
             break
+    lane = board.owner_aware_lane(issue, branches, open_nums, pid, cur, label)
+    if not applies_to(lane):
+        print(f"{label}: lane is {lane}; the push path only advances to In Progress")
+        return
+    ev = board.issue_evidence(issue, lane, branches)
+    if lane not in opts:
+        sys.exit(f"::error::Status option missing: {lane}")
     state, reset = board.load_state()
     now = int(time.time())
     if reset:
@@ -116,6 +115,8 @@ def main():
                 print(f"FLAG flip-cap {label}: 3 moves in 24 hours, holding {cur}")
                 state["flags"].append({"at": now, "kind": "flip-cap", "card": label})
         else:
+            if item is not None and not a.dry_run and board.status_changed(item, observed, label):
+                return
             print(f"{'add' if item is None else 'move'} {label}: {cur} -> {lane}")
             st = state["cards"].get(issue["id"])
             flips = (
