@@ -103,8 +103,7 @@ def main():
         st = state["cards"].get(issue["id"])
         if board.manual_hold(st, cur, ev):
             print(
-                f"hold {label}: manual lane move to {cur} wins"
-                " while the card's state is unchanged"
+                f"hold {label}: manual lane move to {cur} wins while the card's state is unchanged"
             )
             if not a.dry_run:
                 board.save_state(state)
