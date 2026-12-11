@@ -27,6 +27,10 @@ spec = importlib.util.spec_from_file_location(
 board = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(board)
 
+REPO_VISIBILITY = (
+    """query($org:String!,$name:String!){repository(owner:$org,name:$name){visibility}}"""
+)
+
 ISSUE = """query($org:String!,$name:String!,$n:Int!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
  issue(number:$n){id number state body author{login} comments(last:20){nodes{body createdAt author{login}}} assignees(first:10){totalCount nodes{login}}
@@ -49,6 +53,10 @@ def main():
     a = ap.parse_args()
     owner, name = a.repo.split("/", 1)
     num = int(os.environ.get("PROJECT_NUMBER", "2"))
+    repository = board.gql(REPO_VISIBILITY, org=owner, name=name).get("repository") or {}
+    if repository.get("visibility") != "PUBLIC":
+        print("Skipping board sync: repository is not confirmed public.")
+        return
     d = board.gql(ISSUE, org=owner, name=name, n=a.issue)["repository"]
     issue = d["issue"]
     if issue is None:

@@ -106,6 +106,8 @@ status = {"name": "Ready", "updatedAt": move["createdAt"]}
 def push_result(events, final_status=status):
     writes = []
     def fake_gql(query, **variables):
+        if query == bi.REPO_VISIBILITY:
+            return {"repository": {"visibility": "PUBLIC"}}
         if query == bi.ISSUE:
             return {"repository": {"refs": {"nodes": [{"name": "fix/issue-7-test"}]},
                                    "issue": item, "issues": {"nodes": []},
