@@ -47,7 +47,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-board-item-sync.yml
-    secrets: inherit
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
     with:
       repo: ${{ github.repository }}
       issue: ${{ fromJSON(needs.parse.outputs.issue) }}

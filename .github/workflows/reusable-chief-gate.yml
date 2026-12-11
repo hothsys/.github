@@ -32,6 +32,12 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-checks: write
+          permission-actions: write
       # Run the script from THIS repo at the commit the caller pinned (v2 tag),
       # never from the PR's own code. job.workflow_sha is that commit.
       - uses: actions/checkout@v6
