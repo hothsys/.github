@@ -2,52 +2,12 @@ name: Chief script tests
 on:
   pull_request:
     paths:
-      - .github/scripts/chief-post.sh
-      - .github/scripts/chief-final-text.sh
-      - .github/scripts/chief-patterns.sh
-      - .github/scripts/chief-scrub.sh
-      - .github/scripts/chief-triage-apply.sh
-      - .github/workflows/test-chief-scripts.yml
-      - tests/test_chief_post.sh
-      - tests/test_chief_triage_apply.sh
-      - tests/test_chief_model_loop.sh
-      - .github/workflows/reusable-chief-sweep.yml
-      - .github/workflows/reusable-chief-triage.yml
-      - tests/test_chief_digest.py
-      - tests/test_chief_close_trackers.py
-      - tests/test_chief_board.py
-      - tests/test_chief_react.py
-      - tests/test_chief_priority.py
-      - tests/test_chief_board_item.py
-      - .github/workflows/board-item-sync.yml
-      - .github/workflows/reusable-board-item-sync.yml
-      - .github/scripts/chief.py
-      - .github/scripts/chief/**
-      - tests/test_chief_cli.py
-      - tests/test_chief_nudge.py
-      - tests/test_chief_gate_bump.py
-      - tests/test_chief_gate_owners.py
-      - tests/test_chief_gate_how_to_test.py
-      - tests/test_chief_gate_label_actor.py
-      - tests/test_chief_gate_stage3.py
-      - tests/test_chief_gate_advisory.py
-      - tests/test_chief_gate_status_text.py
-      - tests/test_chief_policy.py
-      - tests/test_chief_unblock.py
-      - .github/workflows/reusable-chief-digest.yml
-      - .github/workflows/reusable-chief-policy.yml
-      - .github/workflows/chief-policy.yml
+      - .github/scripts/**
+      - .github/workflows/**
       - .github/chief-policy.json
-      - tests/test_chief_close_old_digests.sh
-      - .github/scripts/move-tag.sh
-      - tests/test_move_tag.sh
-      - tests/test_chief_conflicts.py
-      - .github/scripts/chief-is-epic.sh
-      - tests/test_chief_is_epic.sh
-      - .github/scripts/chief-release-lookup.sh
-      - tests/test_chief_release_lookup.sh
-      - .github/scripts/chief-models.py
-      - tests/test_chief_models.py
+      - bin/**
+      - tests/**
+      - configs/**
   workflow_dispatch:
 jobs:
   test:
@@ -56,29 +16,16 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: bash tests/test_chief_post.sh
-      - run: bash tests/test_chief_triage_apply.sh
-      - run: bash tests/test_chief_model_loop.sh
-      - run: python3 tests/test_chief_digest.py
-      - run: python3 tests/test_chief_close_trackers.py
-      - run: python3 tests/test_chief_board.py
-      - run: python3 tests/test_chief_react.py
-      - run: python3 tests/test_chief_priority.py
-      - run: python3 tests/test_chief_board_item.py
-      - run: python3 tests/test_chief_cli.py
-      - run: python3 tests/test_chief_nudge.py
-      - run: python3 tests/test_chief_gate_bump.py
-      - run: python3 tests/test_chief_gate_owners.py
-      - run: python3 tests/test_chief_gate_how_to_test.py
-      - run: python3 tests/test_chief_gate_label_actor.py
-      - run: python3 tests/test_chief_gate_stage3.py
-      - run: python3 tests/test_chief_gate_advisory.py
-      - run: python3 tests/test_chief_gate_status_text.py
-      - run: python3 tests/test_chief_policy.py
-      - run: python3 tests/test_chief_unblock.py
-      - run: bash tests/test_chief_close_old_digests.sh
-      - run: bash tests/test_move_tag.sh
-      - run: python3 tests/test_chief_conflicts.py
-      - run: bash tests/test_chief_is_epic.sh
-      - run: bash tests/test_chief_release_lookup.sh
-      - run: python3 tests/test_chief_models.py
+      - name: Run every test and report all failures
+        shell: bash
+        run: |
+          fails=0
+          for t in tests/test_*.py; do
+            echo "=== $t"
+            python3 "$t" || fails=1
+          done
+          for t in tests/test_*.sh; do
+            echo "=== $t"
+            bash "$t" || fails=1
+          done
+          exit "$fails"
