@@ -5,8 +5,18 @@ Anti-flip (#403): a state file (CHIEF_BOARD_STATE, kept in the Actions cache) re
 card its lane, the lane before, when it last moved, an evidence hash and the day's moves.
 A card re-moves only when its evidence changed; a move back to the previous lane also needs
 a 60-minute cooldown; at 3 moves in 24 hours the card holds its lane and is flagged for the
-digest. Moves into Blocked are never suppressed: a needs-human escalation always lands.
+digest. Moves into Blocked are never suppressed by the cap or cooldown: a needs-human
+escalation always lands.
 A missing state file (cache eviction) prints the reset flag so the digest shows it.
+
+Human lane moves win (#485): when a card's board lane differs from the lane this script last
+set while its evidence hash is unchanged, a person moved the card by hand. The pass holds
+the card (logs "manual hold") until the issue state actually changes; no computed lane,
+Blocked included, overrides a human move. A person can also force a lane explicitly by
+commenting "@admiral-worlock lane <Lane>" on the issue: the latest human directive wins, and
+"@admiral-worlock lane auto" (or "clear") hands the card back to the automation. Bot
+comments and nudges never direct. After a state-file reset the first pass rewrites lanes
+once, since no recorded lane exists to compare a human move against.
 
 Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
@@ -92,10 +102,18 @@ def issue_evidence(issue, lane, branches):
     ).hexdigest()
 
 
+def manual_hold(st, cur, ev):
+    """True when the board shows a lane this script did not set while the card's evidence is
+    unchanged: a person moved the card by hand, and the human wins until the state actually
+    changes (#485). Checked before should_move, so even a Blocked verdict yields."""
+    return st is not None and cur != st.get("lane") and st.get("evidence") == ev
+
+
 def should_move(st, cur, target, h, now):
     """(verdict) for a card whose board lane differs from the computed one.
     Blocked moves always land: the cap and cooldown never suppress a needs-human
-    escalation, only lane churn."""
+    escalation, only lane churn. A manual hold (manual_hold) is checked before this and
+    still wins."""
     if st is None:
         return "move"
     if target == "Blocked":
@@ -111,6 +129,36 @@ def should_move(st, cur, target, h, now):
 
 
 NUDGE_MARK = "admiral-worlock-nudge"
+
+LANE_OVERRIDE_RE = re.compile(
+    r"(?i)@admiral-worlock\s+lane[:\s]+"
+    r"(backlog|ready|blocked|done|in[ -]progress|in[ -]review|auto|clear)\b"
+)
+LANE_BY_WORD = {
+    "backlog": "Backlog",
+    "ready": "Ready",
+    "blocked": "Blocked",
+    "done": "Done",
+    "in progress": "In Progress",
+    "in-progress": "In Progress",
+    "in review": "In Review",
+    "in-review": "In Review",
+}
+
+
+def lane_override(comments):
+    """The lane a human last forced with '@admiral-worlock lane <Lane>', or None when the
+    latest directive is 'auto'/'clear' or there is none (#485). Bot comments and nudges
+    never direct."""
+    forced = None
+    for c in comments:
+        login = (c.get("author") or {}).get("login") or ""
+        body = c.get("body") or ""
+        if not login or login.endswith("[bot]") or NUDGE_MARK in body:
+            continue
+        for m in LANE_OVERRIDE_RE.finditer(body):
+            forced = LANE_BY_WORD.get(m.group(1).lower())
+    return forced
 
 
 def action_block(body):
@@ -190,6 +238,9 @@ def lane_for_issue(issue, branches, open_nums=frozenset()):
     if issue["state"] != "OPEN":
         return "Done"
     bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
+    override = lane_override(issue["comments"]["nodes"])
+    if override:
+        return override
     names = {lbl["name"] for lbl in issue["labels"]["nodes"]}
     if "digest" not in names and ("needs-human" in names or boss_has_action_item(bodies)):
         return "Blocked"
@@ -329,6 +380,13 @@ def main():
                         "evidence": ev,
                         "flips": [],
                     }
+                continue
+            if manual_hold(st, cur, ev):
+                held += 1
+                print(
+                    f"hold {label}: manual lane move to {cur} wins"
+                    " while the card's state is unchanged"
+                )
                 continue
             verdict = should_move(st, cur, lane, ev, now)
             if verdict != "move":

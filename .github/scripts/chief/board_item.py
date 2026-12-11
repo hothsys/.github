@@ -6,9 +6,9 @@ v1 scope: the only signal a branch push carries is "a type/issue-N branch now
 exists", so this path can only newly qualify a card for In Progress. Every other
 lane stays with the 15-minute full pass (chief-board.py). This is never a
 force-move: the lane decision (chief_board.lane_for_issue), the evidence hash
-(chief_board.issue_evidence) and the anti-flip verdict (chief_board.should_move)
-are the same functions the full pass calls, against the same state file, so the
-two writers cannot drift.
+(chief_board.issue_evidence), the anti-flip verdict (chief_board.should_move) and the
+manual-hold check (chief_board.manual_hold) are the same functions the full pass calls,
+against the same state file, so the two writers cannot drift.
 
 Environment: GH_TOKEN (App token, Organization Projects: read and write),
 ORG (hothsys), PROJECT_NUMBER (2), CHIEF_BOARD_STATE. Flag: --dry-run
@@ -29,7 +29,7 @@ spec.loader.exec_module(board)
 
 ISSUE = """query($org:String!,$name:String!,$n:Int!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issue(number:$n){id number state body comments(last:20){nodes{body}} assignees{totalCount}
+ issue(number:$n){id number state body comments(last:20){nodes{body author{login}}} assignees{totalCount}
   labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}
  issues(states:OPEN,first:100){nodes{number}}
@@ -100,7 +100,16 @@ def main():
                 "flips": [],
             }
     else:
-        verdict = board.should_move(state["cards"].get(issue["id"]), cur, lane, ev, now)
+        st = state["cards"].get(issue["id"])
+        if board.manual_hold(st, cur, ev):
+            print(
+                f"hold {label}: manual lane move to {cur} wins while the card's state is unchanged"
+            )
+            if not a.dry_run:
+                board.save_state(state)
+            print(f"board item sync done for {label}" + (" (dry run)" if a.dry_run else ""))
+            return
+        verdict = board.should_move(st, cur, lane, ev, now)
         if verdict != "move":
             print(f"hold {label}: {cur} -> {lane} ({verdict})")
             if verdict == "flip-cap":
