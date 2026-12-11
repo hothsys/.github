@@ -7,10 +7,8 @@ on:
   pull_request_review:
     types: [submitted, dismissed]
   workflow_run:
-    workflows: ["Tests", "Lint", "Chief script tests"]
+    workflows: ["Chief script tests"]
     types: [completed]
-  schedule:
-    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 concurrency:

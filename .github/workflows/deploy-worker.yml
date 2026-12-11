@@ -30,11 +30,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           for i in $(seq 1 20); do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '.state')
-            echo "attempt $i: combined status is $state"
-            [ "$state" = "success" ] && exit 0
-            [ "$state" = "failure" ] || [ "$state" = "error" ] && { echo "Checks failed on $GITHUB_SHA; not deploying."; exit 1; }
+            # Check runs, not the combined-status endpoint: that endpoint never includes
+            # Actions check runs, so it read pending forever. This workflow's own "deploy"
+            # check run is in progress, so it is excluded.
+            counts=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --jq '[.check_runs[] | select(.name != "deploy")] | "\([.[] | select(.status != "completed")] | length) \([.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")] | length) \(length)"')
+            read -r pending failed total <<< "$counts"
+            echo "attempt $i: $total checks, $pending pending, $failed failed"
+            [ "$failed" -gt 0 ] && { echo "Checks failed on $GITHUB_SHA; not deploying."; exit 1; }
+            [ "$total" -gt 0 ] && [ "$pending" -eq 0 ] && exit 0
             sleep 30
           done
           echo "Checks still pending after 10 minutes; not deploying."
