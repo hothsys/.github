@@ -33,7 +33,7 @@ jobs:
           client-id: "${{ vars.APP_CLIENT_ID }}"
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
           owner: hothsys
-          permission-contents: read
+          permission-contents: write
           permission-issues: write
           permission-pull-requests: read
 
@@ -67,6 +67,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           REPO: ${{ github.repository }}
           BOT_LOGIN: admiral-worlock[bot]
+          AGENT_LOGINS: ${{ vars.INSTINCT_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief.py conflicts
 
       - name: Tell assignees when their blockers are done
