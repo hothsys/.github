@@ -13,6 +13,8 @@ jobs:
       (contains(github.event.issue.labels.*.name, 'digest') || endsWith(github.event.issue.title, 'Factory Digest')) &&
       contains(fromJSON(vars.AGENT_ACTORS || '["VetchTheSpy","mindfazer"]'), github.actor)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
