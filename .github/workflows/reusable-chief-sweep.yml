@@ -144,10 +144,18 @@ jobs:
         with:
           path: ~/.opencode/bin
           key: opencode-${{ runner.os }}-${{ runner.arch }}-1.19.6
-      - name: Install opencode (pinned; skips the latest-release lookup)
+      - name: Install opencode (pinned and checksummed)
         if: steps.opencode-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
+          case "$(uname -m)" in
+            x86_64) asset=opencode-linux-x64.tar.gz; sha=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057 ;;
+            aarch64|arm64) asset=opencode-linux-arm64.tar.gz; sha=5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac ;;
+            *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/opencode.tar.gz "https://github.com/sst/opencode/releases/download/v1.19.6/$asset"
+          echo "$sha  /tmp/opencode.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.opencode/bin"
+          tar -xzf /tmp/opencode.tar.gz -C "$HOME/.opencode/bin"
       - name: Put opencode on PATH (cache restores skip the install step)
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
       # Failed backlog attempts are remembered for 6 hours in a small cache file
