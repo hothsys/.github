@@ -6,7 +6,6 @@ on:
 
 jobs:
   sweep:
-    timeout-minutes: 10
     uses: hothsys/.github/.github/workflows/reusable-chief-sweep.yml@v2
     secrets: inherit
     permissions:

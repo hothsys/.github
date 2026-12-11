@@ -40,7 +40,6 @@ jobs:
             echo "issue=" >> "$GITHUB_OUTPUT"
           fi
   sync:
-    timeout-minutes: 10
     needs: parse
     if: needs.parse.outputs.issue != '' && vars.FACTORY_PAUSED != 'true'
     # The top-level permissions: {} zeroes every scope, and a called reusable job may
