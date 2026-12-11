@@ -22,21 +22,72 @@ def check(name, a, e):
         fails += 1
 
 
-def issue(n=7, state="OPEN", assignees=0, labels=(), prs=(), body="x", comments=()):
+def issue(
+    n=7,
+    state="OPEN",
+    assignees=0,
+    labels=(),
+    prs=(),
+    body="x",
+    comments=(),
+    author="VetchTheSpy",
+    commenters=(),
+):
+    logins = ["mindfazer"] * assignees if isinstance(assignees, int) else list(assignees)
+    nodes = []
+    for i, c in enumerate(comments):
+        login = commenters[i] if i < len(commenters) else "VetchTheSpy"
+        nodes.append({"body": c, "author": {"login": login}})
     return {
         "number": n,
         "state": state,
         "body": body,
-        "comments": {"nodes": [{"body": c} for c in comments]},
+        "author": {"login": author},
+        "comments": {"nodes": nodes},
         "labels": {"nodes": [{"name": lbl} for lbl in labels]},
-        "assignees": {"totalCount": assignees},
+        "assignees": {"totalCount": len(logins), "nodes": [{"login": lg} for lg in logins]},
         "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]},
     }
 
 
 check("closed is Done", b.lane_for_issue(issue(state="CLOSED"), set()), "Done")
 check("unassigned is Backlog", b.lane_for_issue(issue(), set()), "Backlog")
-check("assigned is Ready", b.lane_for_issue(issue(assignees=1), set()), "Ready")
+check(
+    "assigned without a spec signal stays Backlog",
+    b.lane_for_issue(issue(assignees=1), set()),
+    "Backlog",
+)
+check(
+    "owner-filed and assigned is Ready",
+    b.lane_for_issue(issue(assignees=1, author="hgosalia"), set()),
+    "Ready",
+)
+check(
+    "assigned with a human non-assignee comment is Ready",
+    b.lane_for_issue(issue(assignees=1, comments=["looks good"]), set()),
+    "Ready",
+)
+check(
+    "assigned with only an Admiral bot comment stays Backlog",
+    b.lane_for_issue(
+        issue(assignees=1, comments=["triaged"], commenters=["admiral-worlock[bot]"]), set()
+    ),
+    "Backlog",
+)
+check(
+    "assigned with only a nudge stays Backlog",
+    b.lane_for_issue(
+        issue(assignees=1, comments=["<!-- admiral-worlock-nudge -->\nNo activity"]), set()
+    ),
+    "Backlog",
+)
+check(
+    "assigned with only the assignee's own comment stays Backlog",
+    b.lane_for_issue(
+        issue(assignees=1, comments=["starting"], commenters=["mindfazer"]), set()
+    ),
+    "Backlog",
+)
 check(
     "assigned with a pushed branch is In Progress",
     b.lane_for_issue(issue(assignees=1), {7}),
@@ -156,20 +207,28 @@ check(
 PRIO = "Why\n\n## Action Items\n- The Boss (@hgosalia): priority call."
 check(
     "bare priority call does not block",
-    b.lane_for_issue(issue(assignees=1, body=PRIO), set()),
+    b.lane_for_issue(issue(assignees=1, body=PRIO, comments=["noted"]), set()),
     "Ready",
 )
 check(
     "set priority line does not block",
     b.lane_for_issue(
-        issue(assignees=1, body="x\n\n## Action Items\n- [ ] @hgosalia: set priority"), set()
+        issue(
+            assignees=1, body="x\n\n## Action Items\n- [ ] @hgosalia: set priority", comments=["noted"]
+        ),
+        set(),
     ),
     "Ready",
 )
 check(
     "Boss (@hgosalia): priority call does not block",
     b.lane_for_issue(
-        issue(assignees=1, body="x\n\n## Action Items\n- Boss (@hgosalia): priority call"), set()
+        issue(
+            assignees=1,
+            body="x\n\n## Action Items\n- Boss (@hgosalia): priority call",
+            comments=["noted"],
+        ),
+        set(),
     ),
     "Ready",
 )
@@ -229,7 +288,12 @@ check(
 check(
     "our own nudge text is ignored",
     b.lane_for_issue(
-        issue(assignees=1, comments=["<!-- admiral-worlock-nudge -->\nblocked by #90"]), set(), {90}
+        issue(
+            assignees=1,
+            comments=["<!-- admiral-worlock-nudge -->\nblocked by #90", "looks right"],
+        ),
+        set(),
+        {90},
     ),
     "Ready",
 )
