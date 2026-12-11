@@ -31,13 +31,17 @@ def check(name, a, e):
 
 
 def issue(n=7, state="OPEN", assignees=1, labels=(), prs=(), body="x", comments=()):
+    logins = ["mindfazer"] * assignees if isinstance(assignees, int) else list(assignees)
     return {
         "number": n,
         "state": state,
         "body": body,
-        "comments": {"nodes": [{"body": c} for c in comments]},
+        "author": {"login": "VetchTheSpy"},
+        "comments": {
+            "nodes": [{"body": c, "author": {"login": "VetchTheSpy"}} for c in comments]
+        },
         "labels": {"nodes": [{"name": lbl} for lbl in labels]},
-        "assignees": {"totalCount": assignees},
+        "assignees": {"totalCount": len(logins), "nodes": [{"login": lg} for lg in logins]},
         "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]},
     }
 
@@ -54,8 +58,8 @@ check(
     "In Progress",
 )
 check(
-    "same issue without the branch stays Ready",
-    bi.board.lane_for_issue(issue(), set()),
+    "same issue without the branch, with a spec signal, stays Ready",
+    bi.board.lane_for_issue(issue(comments=("noted",)), set()),
     "Ready",
 )
 check(
