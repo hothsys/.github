@@ -16,9 +16,9 @@ on:
         type: string
         default: '3.12'
       artifact-name:
-        description: 'Name of the uploaded artifact, e.g. frayme-web'
+        description: 'Name of the uploaded artifact, e.g. frayme-web. Empty skips the upload (pull requests that only want tests).'
         type: string
-        required: true
+        default: ''
       artifact-path:
         description: 'App paths to upload, one per line (multiline string)'
         type: string
@@ -57,6 +57,7 @@ jobs:
         if: ${{ inputs.build-command != '' }}
         run: ${{ inputs.build-command }}
       - uses: actions/upload-artifact@v7
+        if: ${{ inputs.artifact-name != '' }}
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ inputs.artifact-path }}
