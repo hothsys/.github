@@ -99,7 +99,9 @@ def check_triggers(repo, n, base, head):
         base_text = file_text(repo, path, base)
         if carries_schedule(base_text):
             continue
-        findings.append(f"{path} adds a schedule: trigger; callers must not carry one (triggers knob)")
+        findings.append(
+            f"{path} adds a schedule: trigger; callers must not carry one (triggers knob)"
+        )
     return findings
 
 
@@ -107,12 +109,15 @@ def check_policy_edit(repo, n, base, head, owner):
     """Policy file edited without an approving owner review. Returns findings."""
     policy_path = os.environ.get("POLICY_REL", ".github/chief-policy.json")
     files = api(f"repos/{repo}/pulls/{n}/files?per_page=100", paginate=True) or []
-    touched = any(f.get("filename") == policy_path and f.get("status") != "unchanged" for f in files)
+    touched = any(
+        f.get("filename") == policy_path and f.get("status") != "unchanged" for f in files
+    )
     if not touched:
         return []
     reviews = api(f"repos/{repo}/pulls/{n}/reviews?per_page=100", paginate=True) or []
     approved = any(
-        (r.get("user") or {}).get("login") == owner and r.get("state") == "APPROVED" for r in reviews
+        (r.get("user") or {}).get("login") == owner and r.get("state") == "APPROVED"
+        for r in reviews
     )
     if approved:
         return []
@@ -159,11 +164,7 @@ def audit(repo, policy, dry):
         "App permissions listed above, or say the policy should change."
     )
     issues = api(f"repos/{repo}/issues?state=open&per_page=100", paginate=True) or []
-    mine = [
-        i
-        for i in issues
-        if AUDIT_MARK in (i.get("body") or "") and "pull_request" not in i
-    ]
+    mine = [i for i in issues if AUDIT_MARK in (i.get("body") or "") and "pull_request" not in i]
     if mine:
         api(f"repos/{repo}/issues/{mine[0]['number']}", method="PATCH", fields={"body": body})
         print(f"audit: updated issue #{mine[0]['number']}")

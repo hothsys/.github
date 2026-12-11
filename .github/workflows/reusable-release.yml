@@ -62,6 +62,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # sha is set via GITHUB_ENV in the previous step
+          # shellcheck disable=SC2154
           gh run list --commit "$sha" --workflow build.yml --status success --limit 20 \
             --json databaseId,headSha \
             | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-run "$sha" > run_id
@@ -82,7 +84,8 @@ jobs:
           BUILD_COMMAND: ${{ inputs.build-command }}
         run: |
           if [ -z "$BUILD_COMMAND" ]; then
-            echo "::error::no successful build run for $sha and this repo sets no build-command; nothing releasable"
+            # shellcheck disable=SC2154
+          echo "::error::no successful build run for $sha and this repo sets no build-command; nothing releasable"
             exit 1
           fi
           echo "::warning::no tested artifact for $sha; rebuilding on the tag, this is not the CI-tested build"

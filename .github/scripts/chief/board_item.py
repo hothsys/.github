@@ -53,9 +53,7 @@ def main():
     issue = d["issue"]
     if issue is None:
         sys.exit(f"::error::issue #{a.issue} not found in {a.repo}")
-    branches = {
-        int(m.group(1)) for b in d["refs"]["nodes"] if (m := board.BRANCH.match(b["name"]))
-    }
+    branches = {int(m.group(1)) for b in d["refs"]["nodes"] if (m := board.BRANCH.match(b["name"]))}
     open_nums = {i["number"] for i in d["issues"]["nodes"]} | {
         pr["number"] for pr in d["pullRequests"]["nodes"]
     }

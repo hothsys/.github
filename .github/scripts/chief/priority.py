@@ -138,7 +138,15 @@ def main():
     if a.issue and a.priority:
         d = gql(ISSUE, org=org, name=repo, n=a.issue)["repository"]["issue"]
         if d and d["state"] == "OPEN":
-            set_if_empty(fid, opts, current_priority(d), d["id"], f"{a.repo}#{a.issue}", a.priority, a.dry_run)
+            set_if_empty(
+                fid,
+                opts,
+                current_priority(d),
+                d["id"],
+                f"{a.repo}#{a.issue}",
+                a.priority,
+                a.dry_run,
+            )
         return
     if a.auto_low:
         cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
@@ -164,7 +172,9 @@ def main():
                     f"skip {a.repo}#{i['number']}: an open Boss item is more than a priority call"
                 )
                 continue
-            set_if_empty(fid, opts, current_priority(i), i["id"], f"{a.repo}#{i['number']}", "low", a.dry_run)
+            set_if_empty(
+                fid, opts, current_priority(i), i["id"], f"{a.repo}#{i['number']}", "low", a.dry_run
+            )
         return
     ap.error("give --issue with --priority, or --auto-low")
 

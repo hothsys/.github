@@ -15,6 +15,7 @@ hours after a 404 or "no endpoint". A repeat save of the same key fails
 harmlessly. When the account's remaining free daily requests (GET
 $CHIEF_OPENROUTER_BASE/key, OPENROUTER_API_KEY) is zero, the list is empty and the run skips.
 """
+
 import json
 import os
 import re
@@ -82,10 +83,14 @@ def list_cache_keys(repo):
         try:
             out = subprocess.run(
                 ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
-                capture_output=True, text=True, check=True,
+                capture_output=True,
+                text=True,
+                check=True,
             ).stdout
         except subprocess.CalledProcessError:
-            print("::warning::could not list the Actions cache (token lacks actions:read?); cooldowns not consulted")
+            print(
+                "::warning::could not list the Actions cache (token lacks actions:read?); cooldowns not consulted"
+            )
             return keys
         payload = json.loads(out)
         rows = payload.get("actions_caches", [])
@@ -116,9 +121,12 @@ def fetch_free_models():
 def order_models(models, preferred):
     by_id = dict(models)
     ordered = [m for m in preferred if m in by_id]
-    ordered += [m for m, _ in sorted(
-        ((m, c) for m, c in models if m not in preferred),
-        key=lambda t: t[1], reverse=True)]
+    ordered += [
+        m
+        for m, _ in sorted(
+            ((m, c) for m, c in models if m not in preferred), key=lambda t: t[1], reverse=True
+        )
+    ]
     return ordered
 
 
@@ -136,14 +144,20 @@ def remaining_free_requests():
             d = json.load(r)["data"]
     except Exception:
         return None
+
     def num(v):
         return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
     usage = num(d.get("usage_daily")) or num(d.get("usage")) or 0
     limit = num(d.get("free_model_daily_requests")) or num(d.get("limit"))
     if limit is None:
         # #463: the live /key payload can carry non-numeric fields (a dict on limit);
         # degrade to "cannot read" instead of crashing the caller's job.
-        print("::warning::OpenRouter /key payload had no numeric free-request limit (keys: {}); quota check skipped".format(", ".join(sorted(d.keys()))))
+        print(
+            "::warning::OpenRouter /key payload had no numeric free-request limit (keys: {}); quota check skipped".format(
+                ", ".join(sorted(d.keys()))
+            )
+        )
         return None
     return max(0, limit - usage)
 
@@ -156,13 +170,15 @@ def save_cache(key):
         print(f"::warning::no cache service in this environment; cooldown for {key} not recorded")
         return False
     import hashlib
+
     version = hashlib.sha256((key + "chief-models-v1").encode()).hexdigest()
     auth = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     try:
         req = urllib.request.Request(
             cache_url + "_apis/artifactcache/caches",
             data=json.dumps({"key": key, "version": version}).encode(),
-            headers=auth, method="POST",
+            headers=auth,
+            method="POST",
         )
         with urllib.request.urlopen(req, timeout=30) as r:
             cache_id = json.load(r)["cacheId"]
@@ -170,15 +186,19 @@ def save_cache(key):
         req = urllib.request.Request(
             cache_url + f"_apis/artifactcache/caches/{cache_id}",
             data=body,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream",
-                     "Content-Range": f"bytes 0-{len(body)-1}/*"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/octet-stream",
+                "Content-Range": f"bytes 0-{len(body) - 1}/*",
+            },
             method="PATCH",
         )
         urllib.request.urlopen(req, timeout=30).read()
         req = urllib.request.Request(
             cache_url + f"_apis/artifactcache/caches/{cache_id}",
             data=json.dumps({"size": len(body)}).encode(),
-            headers=auth, method="POST",
+            headers=auth,
+            method="POST",
         )
         urllib.request.urlopen(req, timeout=30).read()
         return True
@@ -221,7 +241,11 @@ def main():
     cooled = parse_cooled(list_cache_keys(repo), now) if repo else set()
     # CHIEF_MODEL_PREFERRED wins; unset, today's static list is the preference,
     # so the proven models lead until someone pins a list.
-    preferred = [m.strip().removeprefix("openrouter/") for m in os.environ.get("CHIEF_MODEL_PREFERRED", "").split(",") if m.strip()]
+    preferred = [
+        m.strip().removeprefix("openrouter/")
+        for m in os.environ.get("CHIEF_MODEL_PREFERRED", "").split(",")
+        if m.strip()
+    ]
     if not preferred:
         preferred = static_models()
     try:
