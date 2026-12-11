@@ -18,3 +18,16 @@
 /.github/workflows/reusable-chief-gate.yml @hgosalia
 /.github/workflows/move-tag.yml @hgosalia
 /.github/scripts/move-tag.sh @hgosalia
+
+# The definitions and tooling for these checks are part of the review controls.
+/.github/workflows/test-chief-scripts.yml @hgosalia
+/.github/workflows/lint.yml @hgosalia
+/.github/workflows/reusable-lint.yml @hgosalia
+/.github/workflows/shell-lint.yml @hgosalia
+/.github/workflows/reusable-shell-lint.yml @hgosalia
+/bin/shellcheck.py @hgosalia
+/configs/biome.json @hgosalia
+/configs/ruff.toml @hgosalia
+/ruff.toml @hgosalia
+/DEVELOPMENT.md @hgosalia
+/tests/** @hgosalia @VetchTheSpy @mindfazer
