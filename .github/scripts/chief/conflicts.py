@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
-"""Admiral Worlock conflict notice: tells a PR's author when it has merge conflicts. NO AI.
+"""Admiral Worlock conflict handler: rebases agent-authored conflicted PRs, notices the rest. NO AI.
 
 An open PR from a branch in the same repo, not a draft and not labeled no-chief or needs-human, is conflicted
 when GitHub reports mergeable_state "dirty". GitHub computes that lazily: a null mergeable means "not known yet",
 so the PR is skipped this run and looked at again on the next one.
-The notice mentions the PR author and is posted once per head commit, decided in code from the marker in our own
-earlier comments. A PR that keeps conflicting on the same head is not commented on again; a push that still
-conflicts gets one new notice.
+A conflicted PR authored by an agent login (AGENT_LOGINS) gets one rebase attempt per head commit: rebase the
+head branch on the base ref, force-push with --force-with-lease, and comment that it happened. A rebase that
+does not apply cleanly falls back to the notice, with the conflicting files listed. Every other conflicted PR
+gets the notice, unchanged. Either comment carries the head marker, so a push that still conflicts gets one new
+attempt and a PR that keeps conflicting on the same head is left alone.
 
-Environment: GH_TOKEN, REPO, optional BOT_LOGIN, MAX_NOTICES (5). Flag: --dry-run
+Environment: GH_TOKEN, REPO, optional BOT_LOGIN, AGENT_LOGINS (comma-separated, default "mindfazer"),
+MAX_NOTICES (5). Flag: --dry-run
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 MARK = "<!-- admiral-worlock-conflict head=%s -->"
 SKIP_LABELS = ("no-chief", "needs-human")
+DEFAULT_AGENTS = "mindfazer"
 
 
 def already_noticed(comments, head, bot):
@@ -38,16 +44,93 @@ def wants_notice(pr, detail):
     return detail.get("mergeable") is False and detail.get("mergeable_state") == "dirty"
 
 
-def notice_text(author, head, base):
+def notice_text(author, head, base, conflict_files=()):
+    lines = [
+        MARK % head,
+        f"This PR has merge conflicts with `{base}`. @{author}, please rebase or merge `{base}` and push.",
+    ]
+    if conflict_files:
+        lines += ["", "Conflicting files:"] + [f"- `{f}`" for f in conflict_files]
+    lines += [
+        "",
+        "## Action Items",
+        f"- [ ] @{author}: resolve the conflicts.",
+    ]
+    return "\n".join(lines)
+
+
+def rebase_text(author, branch, head, base):
     return "\n".join(
         [
             MARK % head,
-            f"This PR has merge conflicts with `{base}`. @{author}, please rebase or merge `{base}` and push.",
+            f"This PR had merge conflicts with `{base}`. I rebased `{branch}` on `{base}` and force-pushed; "
+            "the conflicts are resolved.",
             "",
             "## Action Items",
-            f"- [ ] @{author}: resolve the conflicts.",
+            "None",
         ]
     )
+
+
+def git(args, cwd=None):
+    """One git call; the token stays in the remote URL and is never printed."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, env=env)
+
+
+def try_rebase(repo, branch, base, head_sha, run=git):
+    """Rebase origin/branch onto origin/base and force-push with lease.
+
+    Returns (True, []) when the branch was rebased and pushed, (False, [conflicting files]) otherwise.
+    `run` is injectable for tests.
+    """
+    token = os.environ["GH_TOKEN"]
+    tmp = tempfile.mkdtemp(prefix="admiral-rebase-")
+    try:
+        url = f"https://x-access-token:{token}@github.com/{repo}.git"
+        r = run(["clone", "--no-checkout", "--quiet", url, tmp])
+        if r.returncode != 0:
+            return False, []
+        steps = [
+            ["fetch", "--quiet", "origin", base, branch],
+            ["checkout", "--quiet", branch],
+            [
+                "-c",
+                "user.name=admiral-worlock[bot]",
+                "-c",
+                "user.email=admiral-worlock[bot]@users.noreply.github.com",
+                "rebase",
+                "--quiet",
+                f"origin/{base}",
+            ],
+        ]
+        for args in steps:
+            r = run(args, cwd=tmp)
+            if r.returncode != 0:
+                if args[-2] == "rebase" or "rebase" in args:
+                    files = [
+                        line.strip()
+                        for line in run(
+                            ["diff", "--name-only", "--diff-filter=U"], cwd=tmp
+                        ).stdout.splitlines()
+                        if line.strip()
+                    ]
+                    run(["rebase", "--abort"], cwd=tmp)
+                    return False, files
+                return False, []
+        r = run(
+            [
+                "push",
+                "--quiet",
+                f"--force-with-lease=refs/heads/{branch}:{head_sha}",
+                "origin",
+                branch,
+            ],
+            cwd=tmp,
+        )
+        return (r.returncode == 0), []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------- GitHub I/O ----------
@@ -76,6 +159,9 @@ def main():
     dry = "--dry-run" in sys.argv
     repo = os.environ["REPO"]
     bot = os.environ.get("BOT_LOGIN", "admiral-worlock[bot]")
+    agents = {
+        a.strip() for a in os.environ.get("AGENT_LOGINS", DEFAULT_AGENTS).split(",") if a.strip()
+    }
     cap = int(os.environ.get("MAX_NOTICES", "5"))
     sent = 0
     for pr in api_list(f"repos/{repo}/pulls?state=open&per_page=100"):
@@ -92,8 +178,22 @@ def main():
             comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
             if already_noticed(comments, head, bot):
                 continue
-            body = notice_text(pr["user"]["login"], head, pr["base"]["ref"])
-            print(f"#{n:d}: conflict notice for @{pr['user']['login']} on {head[:7]}")
+            author = pr["user"]["login"]
+            branch = pr["head"]["ref"]
+            base = pr["base"]["ref"]
+            if author in agents:
+                ok, files = try_rebase(repo, branch, base, head)
+                if ok:
+                    body = rebase_text(author, branch, head, base)
+                    print(f"#{n:d}: rebased {branch} on {base} for @{author} on {head[:7]}")
+                else:
+                    body = notice_text(author, head, base, files)
+                    print(
+                        f"#{n:d}: rebase failed, notice for @{author} on {head[:7]} ({len(files)} conflicting file(s))"
+                    )
+            else:
+                body = notice_text(author, head, base)
+                print(f"#{n:d}: conflict notice for @{author} on {head[:7]}")
             if not dry:
                 gh(
                     [
