@@ -59,6 +59,7 @@ jobs:
         if: steps.epic.outputs.skip != 'true'
         with:
           token: ${{ steps.chief.outputs.token }}
+          persist-credentials: false
       # The root checkout above empties the workspace, so pin the scripts again.
       - uses: actions/checkout@v6
         if: steps.epic.outputs.skip != 'true'

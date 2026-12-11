@@ -130,6 +130,7 @@ jobs:
         if: steps.guard.outputs.ok == 'true'
         with:
           token: ${{ steps.chief.outputs.token }}
+          persist-credentials: false
 
       # The scripts come from THIS repo at the commit the caller pinned, never from
       # the caller's working tree. This checkout must come after the root one, which
