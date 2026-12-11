@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "labels": {
+    "chief_only": ["risk:*", "needs-human"],
+    "chief_actors": ["admiral-worlock[bot]", "hgosalia"],
+    "dropped": ["agent:*", "status:*"]
+  },
+  "tags": {
+    "movable": ["v2"],
+    "mover": "move-tag.yml in hothsys/.github, after a merge that touches the pinned reusables"
+  },
+  "triggers": {
+    "rule": "caller workflows must not carry schedule:",
+    "allowed": ["workflow_dispatch", "event triggers"]
+  },
+  "app_permissions": {
+    "actions": "write",
+    "contents": "write",
+    "issues": "write",
+    "pull_requests": "write",
+    "statuses": "write"
+  },
+  "merge": {
+    "merger": "hgosalia",
+    "gate_auto_merge": "risk:low dependabot PRs at stage 2"
+  }
+}
