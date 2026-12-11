@@ -5,6 +5,9 @@
 
 target-version = "py311"
 line-length = 100
+# tests/ keeps its established one-liner style and stays out of lint until a
+# dedicated pass brings it under the org rules.
+exclude = ["tests/**"]
 
 [lint]
 select = [
