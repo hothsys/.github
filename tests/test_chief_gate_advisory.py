@@ -72,5 +72,13 @@ d = g.decide(pr, ["README.md"], reviews, 0, [GREEN_RUN],
 check("advisory status context is advisory", d["state"], "success")
 check("advisory status named", d["advisory_failures"], ["ci/old"])
 
+# 7. NEVER_ADVISORY (#492): the two guard suites stay required even when the variable names them.
+GUARD_RUN = {"name": "Screenshot core tests", "status": "completed", "conclusion": "failure",
+             "started_at": "2026-12-10T00:00:00Z", "completed_at": "2026-12-10T00:01:00Z",
+             "head_sha": HEAD, "html_url": "https://x/guard"}
+d = approved_pr([GUARD_RUN], {"Screenshot core tests"})
+check("a named guard suite is never advisory", d["state"], "failure")
+check("a named guard suite is a required failure", d["advisory_only"], False)
+
 print("FAILURES:", fails)
 sys.exit(1 if fails else 0)
