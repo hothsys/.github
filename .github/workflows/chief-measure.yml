@@ -25,7 +25,7 @@ jobs:
       - name: Restore the board state (lane flips, flags)
         uses: actions/cache/restore@v6
         with:
-          path: .chief-board-state.json
+          path: /tmp/chief-board-state.json
           key: board-state-
           restore-keys: board-state-
 
@@ -34,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           ORG: hothsys
           BOSS_LOGIN: hgosalia
-          CHIEF_BOARD_STATE: .chief-board-state.json
+          CHIEF_BOARD_STATE: /tmp/chief-board-state.json
         run: |
           set -e
           # Attach to today's digest, else the most recent open one; skip if neither.
