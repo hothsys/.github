@@ -15,7 +15,6 @@ on:
 
 jobs:
   policy:
-    timeout-minutes: 10
     uses: hothsys/.github/.github/workflows/reusable-chief-policy.yml@v2
     with:
       mode: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pr' }}
