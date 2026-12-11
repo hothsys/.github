@@ -31,30 +31,34 @@ jobs:
             echo "::error::DEPENDABOT_SYNC_PAT resolved empty. Check that the org secret exists and its visibility includes hothsys/.github."
             exit 1
           fi
-          repos=$(gh repo list hothsys --limit 100 --json name --jq '.[].name')
+          repos=$(gh api --paginate 'orgs/hothsys/repos?per_page=100' --jq '.[].name')
           for repo in $repos; do
             [ "$repo" = ".github" ] && continue
             work=$(mktemp -d)
             git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/hothsys/${repo}.git" "$work"
-            mkdir -p "$work/.github"
-            rendered="$work/.github/dependabot.yml"
-            if python3 scripts/render-dependabot.py configs/dependabot.template.yml "$work" > "$rendered.new" && [ -s "$rendered.new" ]; then
-              if ! cmp -s "$rendered" "$rendered.new" 2>/dev/null; then
-                mv "$rendered.new" "$rendered"
-                cd "$work"
-                git config user.name "hothsys-bot"; git config user.email "bot@hothsys.local"
-                git checkout -q -b "chore/dependabot-sync"
+            cd "$work"
+            git config user.name "hothsys-bot"; git config user.email "bot@hothsys.local"
+            # Base on the remote sync branch when it exists so the push is a fast-forward, never a force.
+            if git fetch -q --depth 1 origin chore/dependabot-sync 2>/dev/null; then
+              git checkout -q -B "chore/dependabot-sync" FETCH_HEAD
+            else
+              git checkout -q -b "chore/dependabot-sync"
+            fi
+            mkdir -p .github
+            if python3 "$GITHUB_WORKSPACE/scripts/render-dependabot.py" "$GITHUB_WORKSPACE/configs/dependabot.template.yml" "$work" > .github/dependabot.yml.new && [ -s .github/dependabot.yml.new ]; then
+              if ! cmp -s .github/dependabot.yml .github/dependabot.yml.new 2>/dev/null; then
+                mv .github/dependabot.yml.new .github/dependabot.yml
                 git add .github/dependabot.yml
                 git commit -q -m "chore: sync dependabot config from org template"
-                git push -q -f origin "chore/dependabot-sync"
+                git push -q origin "chore/dependabot-sync"
                 gh pr create --repo "hothsys/${repo}" --base main --head "chore/dependabot-sync" \
                   --title "chore: sync dependabot config from org template" \
                   --body "Regenerated from [configs/dependabot.template.yml](https://github.com/hothsys/.github/blob/main/configs/dependabot.template.yml), filtered to the ecosystems present in this repo." \
                   || echo "PR already exists for $repo"
-                cd - >/dev/null
               fi
             else
               echo "No applicable ecosystems in $repo; skipping"
             fi
+            cd - >/dev/null
             rm -rf "$work"
           done
