@@ -42,6 +42,9 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
       # Run the script and the policy file from THIS repo at the pinned commit.
       - uses: actions/checkout@v6
         with:

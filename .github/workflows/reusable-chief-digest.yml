@@ -20,7 +20,13 @@ jobs:
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
-        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
+        with:
+          client-id: "${{ vars.APP_CLIENT_ID }}"
+          private-key: "${{ secrets.APP_PRIVATE_KEY }}"
+          owner: hothsys
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
 
       - name: Did anything happen in the last 24 hours?
         id: quiet
