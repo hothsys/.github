@@ -196,13 +196,14 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
+          TRUSTED_ACTORS: ${{ vars.TRUSTED_ACTORS }}
           MODELS: ${{ steps.models.outputs.models }}
         run: |
           # One model call per issue. The script picks the issue and puts its number,
           # title and body in the prompt, so the model never holds several issues at
           # once and cannot post one issue's spec on another (#128).
-          gh issue list --state open --limit 100 --json number,title,labels,assignees,createdAt \
-            --jq '[.[] | select(.title | endswith("Factory Digest") | not) | select(([.labels[].name] | index("digest")) == null) | select((.assignees | length) == 0) | select(([.labels[].name] | index("needs-human")) == null)] | sort_by(.createdAt) | .[0:10] | .[].number' > /tmp/backlog-all.txt
+          gh api "repos/$GITHUB_REPOSITORY/issues?state=open&sort=created&direction=desc&per_page=100" \
+            | bash .chief-src/.github/scripts/chief-backlog-eligible.sh > /tmp/backlog-all.txt
           # Skip issues whose last failed attempt is under 6 hours old; keep at most 3.
           touch /tmp/backlog-attempts
           now=$(date +%s)
@@ -224,13 +225,6 @@ jobs:
                     # PROMPT is text passed quoted to opencode, not a command
           # shellcheck disable=SC2089,SC2090
           PROMPT="You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage exactly ONE issue: #$num, titled \"$title\". Run gh commands for #$num only, never for any other issue number, and write the spec only from the issue text below. Skip nothing else and do not list other issues.
-          0. Before you answer, reason about this issue against the open backlog:
-             run gh issue list --state open --limit 100 --json number,title and read
-             the titles and numbers only (never fetch another issue's body, and skip
-             any issue titled \"Factory Digest\" and this issue itself). Weigh this
-             issue's priority against that backlog, flag likely duplicates by number
-             with a link, and name related issues by number so the assignee starts
-             with context.
           1. Choose ONE assignee: mindfazer for quick, iterative work or VetchTheSpy for larger self-contained tasks that end in one PR. Never choose a risk or type label: the workflow sets the type from the issue title, and the gate decides risk on the PR from the changed files.
           2. Choose ONE priority: high, normal or low. The owner's explicit asks first, then bugs, security and CI unblocks over features, then work that unblocks other issues over standalone work, everything else normal, and old untouched backlog low. The workflow writes it to the board only when the field is empty; a value the owner set always wins.
           3. You cannot edit labels, assign or comment: your token is read-only. The workflow applies the assignee you choose. No comment is posted for a normal triage, so your final reply is just the two lines below.
@@ -338,6 +332,7 @@ jobs:
           path: /tmp/chief-in
       - name: Apply the labels and post each checked reply
         env:
+          TRUSTED_ACTORS: ${{ vars.TRUSTED_ACTORS }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
         run: |
@@ -345,6 +340,14 @@ jobs:
           for f in /tmp/chief-in/reply-*.md; do
             [ -f "$f" ] || continue
             num="${f##*/reply-}"; num="${num%.md}"
+            [[ "$num" =~ ^[0-9]+$ ]] || continue
+            if ! current=$(gh api "repos/$GITHUB_REPOSITORY/issues/$num" \
+              | bash .chief-src/.github/scripts/chief-backlog-eligible.sh); then
+              echo "::warning::Could not verify backlog eligibility; skipping reply."
+              status=1
+              continue
+            fi
+            [ "$current" = "$num" ] || continue
             # A triage fallback left a one-line note marked triage-reasoning-skipped on
             # this issue: delete it so the issue ends with exactly one bot comment.
             gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments?per_page=100" \

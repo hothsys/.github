@@ -44,7 +44,7 @@ STUB
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  "issue list"*) echo 5 ;;
+  "api repos/o/r/issues?"*) printf '%s\n' '[{"number":5,"state":"open","title":"Fixture","labels":[],"assignees":[],"user":{"login":"maintainer-fixture"},"author_association":"MEMBER","created_at":"2026-01-01"}]' ;;
   "issue view"*"--json title"*) echo "Some title" ;;
   "issue view"*) echo "Some body" ;;
   "api"*) echo 0 ;;
