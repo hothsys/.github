@@ -264,9 +264,11 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: bash .chief-src/.github/scripts/chief-scrub.sh "${{ github.event.issue.number }}" "${{ needs.triage.result == 'success' && '0' || '1' }}"
       - name: Leave exactly one bot comment on the event issue
-        # The reply is posted by chief-post.sh, once per model that succeeds. This
-        # step is the backstop for the one-comment rule: delete this run's failure
-        # dumps and every earlier bot duplicate, keeping only the newest.
+        # The reply is posted by chief-post.sh, once per model that succeeds, marked
+        # <!-- chief-post:run=<run-id> -->. This step is the backstop for the
+        # one-comment rule: delete every marked bot comment but the newest. Deletion
+        # is by marker, never by message text (#489): a reply that quotes an error
+        # keeps its place.
         if: always() && needs.triage.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
@@ -274,10 +276,8 @@ jobs:
           N=${{ github.event.issue.number }}
           since=$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
           gh api "repos/${{ github.repository }}/issues/$N/comments?per_page=100&since=$since" \
-            --jq '([.[] | select(.user.login == "admiral-worlock[bot]")] | sort_by(.created_at)) as $b
-              | ($b | map(select(.body | test("APIError|AI_APICallError|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]")) | .id)) as $fail
-              | ($b | map(select(.body | test("APIError|AI_APICallError|Author identity unknown|Model not found|rate-limited upstream|Process completed with exit code|Traceback \\(most recent call last\\)|##\\[error\\]") | not) | .id)) as $ok
-              | ($fail + ($ok[:-1])) | .[]' \
+            --jq '([.[] | select(.user.login == "admiral-worlock[bot]" and (.body | contains("<!-- chief-post:run=")))] | sort_by(.created_at)) as $b
+              | ($b[:-1] | map(.id)) | .[]' \
             | while read -r id; do
                 echo "Deleting extra bot comment $id from issue #$N"
                 gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"

@@ -24,7 +24,15 @@ posted_kind() { if [ ! -f "$GH_POSTED" ]; then echo none; elif grep -q 'withheld
 
 post $'Goal: fix the thing.\n\n## Action Items\n- [ ] @mindfazer: start'
 check "clean reply is posted as is" "$(posted_kind)" reply
-check "clean reply text is unchanged" "$(cat "$GH_POSTED")" $'Goal: fix the thing.\n\n## Action Items\n- [ ] @mindfazer: start'
+check "posted reply opens with the run marker" "$(head -1 "$GH_POSTED")" '<!-- chief-post:run=local -->'
+check "clean reply text is unchanged after the marker" "$(tail -n +2 "$GH_POSTED")" $'Goal: fix the thing.\n\n## Action Items\n- [ ] @mindfazer: start'
+export GITHUB_RUN_ID=4242
+post $'Goal: fix the thing.\n\n## Action Items\n- [ ] @mindfazer: start'
+check "the marker carries the real run id" "$(head -1 "$GH_POSTED")" '<!-- chief-post:run=4242 -->'
+unset GITHUB_RUN_ID
+rm -f "$GH_POSTED"; printf 'bad' > "$tmp/reply"; GITHUB_RUN_ID=77 bash "$root/.github/scripts/chief-post.sh" 7 "$tmp/reply" >/dev/null 2>&1
+check "the fixed line carries the marker too" "$(head -1 "$GH_POSTED")" '<!-- chief-post:run=77 -->'
+rm -f "$GH_POSTED"
 
 post "token is ghs_$(printf 'a%.0s' $(seq 1 30))"
 check "app token is withheld" "$(posted_kind)" fixed
