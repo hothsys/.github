@@ -17,5 +17,6 @@ concurrency:
 
 jobs:
   gate:
+    timeout-minutes: 10
     uses: hothsys/.github/.github/workflows/reusable-chief-gate.yml@v2
     secrets: inherit

@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   respond:
+    timeout-minutes: 10
     uses: hothsys/.github/.github/workflows/reusable-chief-respond.yml@v2
     secrets: inherit
     permissions:

@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   lint:
+    timeout-minutes: 10
     uses: ./.github/workflows/reusable-lint.yml
     with:
       python_paths: "scripts .github/scripts bin"

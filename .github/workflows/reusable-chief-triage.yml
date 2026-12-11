@@ -15,6 +15,7 @@ on:
 
 jobs:
   triage:
+    timeout-minutes: 30
     name: admiral-worlock-triage
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
@@ -218,6 +219,7 @@ jobs:
           retention-days: 1
 
   post:
+    timeout-minutes: 10
     name: admiral-worlock-triage-post
     needs: triage
     if: always() && needs.triage.result != 'skipped' && needs.triage.result != 'cancelled' && needs.triage.outputs.skip != 'true'
