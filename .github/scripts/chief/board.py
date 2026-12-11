@@ -19,7 +19,7 @@ commenting "@admiral-worlock lane <Lane>" on the issue: the latest human directi
 comments and nudges never direct. After a state-file reset the first pass rewrites lanes
 once, since no recorded lane exists to compare a human move against.
 
-Adds a card for every open issue and PR in every non-archived org repo, then sets Status from state only:
+Adds a card for every open issue and PR in every non-archived public org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
   Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue labelled needs-human, or an open issue whose latest
               non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped), or an assigned open issue that says
@@ -429,9 +429,9 @@ PROJ = """query($org:String!,$n:Int!){organization(login:$org){projectV2(number:
 ITEMS = """query($org:String!,$n:Int!,$after:String){organization(login:$org){projectV2(number:$n){
  items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id
  status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
- content{__typename ... on Issue{id state} ... on PullRequest{id state}}}}}}}"""
-REPOS = """query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
- pageInfo{hasNextPage endCursor} nodes{name}}}}"""
+ content{__typename ... on Issue{id state repository{visibility}} ... on PullRequest{id state repository{visibility}}}}}}}}"""
+REPOS = """query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false,privacy:PUBLIC){
+ pageInfo{hasNextPage endCursor} nodes{name visibility}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
  issues(states:OPEN,first:100){nodes{id number state url body author{login} comments(last:20){nodes{url body createdAt author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
@@ -477,13 +477,13 @@ def main():
     observed = {}
     for it in paged(ITEMS, ["organization", "projectV2", "items"], org=org, n=num):
         c = it.get("content") or {}
-        if c.get("id"):
+        if c.get("id") and (c.get("repository") or {}).get("visibility") == "PUBLIC":
             observed[c["id"]] = it["status"]
             cards[c["id"]] = (it["id"], (it["status"] or {}).get("name"), c["state"])
     want = {}  # content id -> (label, lane)
     skip = set(os.environ.get("SKIP_REPOS", "demo-repository,starter-template").split(","))
     for r in paged(REPOS, ["organization", "repositories"], org=org):
-        if r["name"] in skip:
+        if r.get("visibility") != "PUBLIC" or r["name"] in skip:
             continue
         d = gql(REPO, org=org, name=r["name"])["repository"]
         branches = {int(m.group(1)) for b in d["refs"]["nodes"] if (m := BRANCH.match(b["name"]))}

@@ -555,8 +555,8 @@ def board_writes(events, final_status=current):
         raise AssertionError("unexpected query")
     def paged(query, *_args, **_kwargs):
         if query == b.ITEMS:
-            return [{"id": "card", "status": current, "content": {"id": item["id"], "state": "OPEN"}}]
-        return [{"name": ".github"}]
+            return [{"id": "card", "status": current, "content": {"id": item["id"], "state": "OPEN", "repository": {"visibility": "PUBLIC"}}}]
+        return [{"name": ".github", "visibility": "PUBLIC"}]
     with (patch.object(b, "gql", gql), patch.object(b, "paged", paged),
           patch.object(b, "load_state", return_value=({"cards": {}, "flags": []}, True)),
           patch.object(b, "save_state")):

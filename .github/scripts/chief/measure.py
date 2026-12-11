@@ -66,7 +66,9 @@ def main(dry):
     week_ago = (NOW - dt.timedelta(days=7)).isoformat().replace("+00:00", "Z")
     day_ago = NOW - dt.timedelta(hours=24)
     repos = [
-        r["name"] for r in api(f"orgs/{ORG}/repos?per_page=100", paginate=True) if not r["archived"]
+        r["name"]
+        for r in api(f"orgs/{ORG}/repos?type=public&per_page=100", paginate=True)
+        if r.get("visibility") == "public" and not r["archived"]
     ]
     skip = set(os.environ.get("SKIP_REPOS", "demo-repository,starter-template").split(","))
     repos = [r for r in repos if r not in skip]
@@ -114,23 +116,30 @@ def main(dry):
 
     # owner-queue depth: Blocked cards on the org board
     q = """query($org:String!){organization(login:$org){projectV2(number:2){items(first:100){
-      nodes{status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}"""
+      nodes{status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+        content{... on Issue{id repository{visibility}} ... on PullRequest{id repository{visibility}}}}}}}}"""
     r = subprocess.run(
         ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"org={ORG}"],
         capture_output=True,
         text=True,
     )
-    depth = 0
+    public_cards = {}
     if r.returncode == 0 and not json.loads(r.stdout).get("errors"):
         items = json.loads(r.stdout)["data"]["organization"]["projectV2"]["items"]["nodes"]
-        depth = sum(1 for it in items if (it.get("status") or {}).get("name") == "Blocked")
+        for item in items:
+            content = item.get("content") or {}
+            if (content.get("repository") or {}).get("visibility") == "PUBLIC":
+                public_cards[content["id"]] = (item.get("status") or {}).get("name")
+    depth = sum(status == "Blocked" for status in public_cards.values())
 
     # lane flips in 24h, from the board state file
     flips, flags = {}, []
     try:
         with open(STATE) as fh:
             state = json.load(fh)
-        for st in state.get("cards", {}).values():
+        for cid, st in state.get("cards", {}).items():
+            if cid not in public_cards:
+                continue
             recent = [t for t in st.get("flips", []) if NOW.timestamp() - t < 86400]
             if recent:
                 flips[len(recent)] = flips.get(len(recent), 0) + 1
@@ -172,10 +181,15 @@ def main(dry):
         "- Lane flips in 24h: "
         + (", ".join(f"{n} cards at {c}" for n, c in sorted(flips.items(), reverse=True)) or "none")
     )
-    for f in flags:
-        lines.append(
-            f"- Board flag: {f.get('kind')}{' ' + f.get('card', '') if f.get('card') else ''}"
-        )
+    # Historical cache flags can contain identifiers from earlier board runs.
+    for kind in sorted(
+        {
+            f["kind"]
+            for f in flags
+            if f.get("kind") in {"flip-cap", "board-state-reset", "board-state-missing-at-measure"}
+        }
+    ):
+        lines.append(f"- Board flag: {kind}")
     lines.append(f"- Admiral AI calls: about {per_day:.0f}/day this week (ceiling 1000/day)")
     body = "\n".join(lines)
     if dry:

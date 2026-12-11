@@ -90,12 +90,11 @@ export default {
 						await gh(token, "/installation/repositories?per_page=100")
 					).json()
 				).repositories;
-				const skipped = all
-					.filter((r) => r.private || r.archived)
-					.map((r) => r.name)
-					.sort();
+				const skipped = all.filter(
+					(r) => r.private !== false || r.archived,
+				).length;
 				const repos = all
-					.filter((r) => !r.private && !r.archived)
+					.filter((r) => r.private === false && !r.archived)
 					.map((r) => r.name)
 					.sort();
 				const unslotted = repos.slice(SLOTS.length);
@@ -105,7 +104,7 @@ export default {
 					);
 				if (digest) {
 					console.log(
-						`digest: excluded from sweeps (private or archived): ${skipped.join(", ") || "none"}`,
+						`digest: excluded from sweeps (private or archived): ${skipped}`,
 					);
 					console.log(
 						`digest: no hourly sweep slot: ${unslotted.join(", ") || "none"}`,
