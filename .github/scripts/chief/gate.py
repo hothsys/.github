@@ -14,7 +14,8 @@ when CI is passing, the bump is patch or minor, and risk is not high; majors sta
 The bump comes from the title ("from A to B"); for a grouped PR it is read from the manifest diff instead.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
-BOT_LOGIN. Optional flag: --dry-run (print decisions, change nothing).
+BOT_LOGIN, ADVISORY (comma-separated exact check names treated as advisory, #459; unset means every check is required).
+Optional flag: --dry-run (print decisions, change nothing).
 """
 import fnmatch
 import json
@@ -321,12 +322,20 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     n_changes = len([r for r in counted if r["state"] == "CHANGES_REQUESTED"])
     ci = ci_state(check_runs, statuses)
     held = "needs-human" in labels
+    # #459: a configured list of advisory check names (CHIEF_GATE_ADVISORY, exact check names,
+    # not job ids). Unset means every check is required. An approved PR whose only red checks
+    # are advisory is awaiting a human merge, not "waiting", and gets no red-CI nudge.
+    failing_all = _failing_names(check_runs, statuses)
+    advisory = cfg.get("advisory") or set()
+    advisory_failures = sorted({n for n in failing_all if n in advisory})
+    required_failures = [n for n in failing_all if n not in advisory]
+    advisory_only = ci == "failing" and bool(failing_all) and not required_failures
 
     if pr.get("mergeable_state") == "dirty":
         state, why = "failure", "merge conflicts: the author rebases on main"
     elif changes:
         state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
-    elif ci == "failing":
+    elif ci == "failing" and not advisory_only:
         state, why = "failure", "CI is failing"
     elif not approved_now and not dep_bot:
         state = "pending"
@@ -339,7 +348,14 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         state = "success"
         why = ("dependency bump ({}{}), no peer approval needed".format(bump, ", read from the diff" if bump_src == "diff" else "")) if bump else "dependency bump, but the version delta could not be parsed"
     else:
-        state, why = "success", "peer-approved on the latest commit, no open threads" + (", CI passing" if ci == "passing" else ", but no CI checks found")
+        why = "peer-approved on the latest commit, no open threads"
+        if advisory_only:
+            why += ", only advisory checks failing: " + ", ".join(advisory_failures)
+        elif ci == "passing":
+            why += ", CI passing"
+        else:
+            why += ", but no CI checks found"
+        state = "success"
 
     # A real stalemate: one reviewer approved the latest commit while another asked for changes
     # on that same commit, or the review count is very high. Each fixed round of change requests is normal.
@@ -377,6 +393,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     return {"number": pr["number"], "head": head, "author": author, "state": state, "why": why, "risk": risk, "risk_reasons": risk_reasons,
             "no_how_to_test": no_how_to_test,
             "auto3": auto3,
+            "advisory_only": advisory_only, "advisory_failures": advisory_failures,
             "dep_bot": dep_bot, "bump": bump, "bump_src": bump_src, "actions_bump": actions_bump,
             "action": action, "ci": ci, "unresolved": unresolved, "approved_by": sorted(approved_now), "changes_by": sorted(changes),
             "n_reviews": n_reviews, "n_changes": n_changes, "files": len(files), "lines": lines, "held": held, "labels": labels,
@@ -431,7 +448,9 @@ def ci_red_body(d, failing, agents):
                       " ".join("@" + w for w in who) + ", CI is failing on this PR (commit {}){}. Please take a look.".format(
                           d["head"][:7], (": " + ", ".join(failing)) if failing else "")])
 
-def failing_checks(check_runs, statuses):
+def _failing_names(check_runs, statuses):
+    """Every failing check name, uncapped: the advisory split in decide() needs the full list
+    so a required failure can never hide past the display cap (#459)."""
     names = []
     for c in check_runs or []:
         if OWN_CHECK_PREFIX in (c.get("name") or "").lower():
@@ -441,7 +460,10 @@ def failing_checks(check_runs, statuses):
     for s in statuses or []:
         if s.get("context") != OWN_STATUS and s.get("state") in ("failure", "error"):
             names.append(s.get("context") or "status")
-    return sorted(set(names))[:5]
+    return names
+
+def failing_checks(check_runs, statuses):
+    return sorted(set(_failing_names(check_runs, statuses)))[:5]
 
 def escalation(d):
     """One line on why a human is needed, and the Action Items line that names who must act."""
@@ -466,7 +488,7 @@ def report_body(d, stage):
              "**" + d["why"][:1].upper() + d["why"][1:] + ".**", "",
              f"- Risk: {d['risk']} ({d['files']:d} files, {d['lines']:d} lines){': ' + '; '.join(d['risk_reasons']) if d['risk_reasons'] else ''}",
              f"- Approved: {approval}",
-             "- CI: {}".format({"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]]),
+             "- CI: {}".format("failing (advisory only: {})".format(", ".join(d["advisory_failures"])) if d.get("advisory_only") else {"passing": "passing", "pending": "running", "failing": "failing", "none": "no checks"}[d["ci"]]),
              *(["- Warning: an open Action Item names {}, who is not the assignee ({}).".format(", ".join(d["owner_mismatch"]), ", ".join(d["assignees"]))] if d.get("owner_mismatch") else []),
              *(["- Note: this PR changes behavior but has no How to test section; add the numbered steps when you can (guidance, not a gate)."] if d.get("no_how_to_test") else []),
              *(["- Stage 3: the Admiral auto-approved this risk:low dependency bump ({}).".format(d["bump"])] if d.get("auto3") else []),
@@ -573,7 +595,7 @@ def apply(repo, d, stage, dry, cfg):
     comments = api(f"repos/{repo}/issues/{n:d}/comments?per_page=100", paginate=True) or []
     body = report_body(d, stage)
     mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
-    red = ci_red_body(d, d.get("failing", []), cfg["agents"]) if d["ci"] == "failing" else None
+    red = ci_red_body(d, d.get("failing", []), cfg["agents"]) if d["ci"] == "failing" and not d.get("advisory_only") else None
     have_red = any(MARK_CI_RED + sha + " " in (c.get("body") or "") for c in comments)
     if dry:
         print(body)
@@ -634,6 +656,7 @@ def main():
     repo = os.environ["REPO"]
     cfg = {"stage": os.environ.get("STAGE", "1"), "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
            "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")),
+           "advisory": {x.strip() for x in (os.environ.get("ADVISORY") or "").split(",") if x.strip()},
            "agents": {x for x in (os.environ.get("INSTINCT_LOGIN"), os.environ.get("MUSE_LOGIN")) if x}}
     cfg["label_policy"] = load_label_policy()  # raises, loudly, on an unknown policy version (#126)
     for n in pr_numbers(repo):
