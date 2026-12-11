@@ -85,18 +85,32 @@ export default {
 			(async () => {
 				const digest = event.cron === "0 12 * * *";
 				const token = await installationToken(env);
-				const repos = (
+				const all = (
 					await (
 						await gh(token, "/installation/repositories?per_page=100")
 					).json()
-				).repositories
+				).repositories;
+				const skipped = all
+					.filter((r) => r.private || r.archived)
+					.map((r) => r.name)
+					.sort();
+				const repos = all
 					.filter((r) => !r.private && !r.archived)
 					.map((r) => r.name)
 					.sort();
-				if (repos.length > SLOTS.length)
+				const unslotted = repos.slice(SLOTS.length);
+				if (unslotted.length)
 					console.log(
 						`warning: ${repos.length} repos, only ${SLOTS.length} hourly slots`,
 					);
+				if (digest) {
+					console.log(
+						`digest: excluded from sweeps (private or archived): ${skipped.join(", ") || "none"}`,
+					);
+					console.log(
+						`digest: no hourly sweep slot: ${unslotted.join(", ") || "none"}`,
+					);
+				}
 				const minute = new Date(event.scheduledTime).getUTCMinutes();
 				if (!digest && BOARD_MINUTES.has(minute)) {
 					// One org-wide run covers every repo, so it lives only in hothsys/.github.
