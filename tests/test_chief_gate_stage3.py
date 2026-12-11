@@ -1,6 +1,5 @@
 """Stage-3 tests (#440): the risk:low dependency-bot auto-approve path. Exercises decide()
-directly with in-memory PR data; no network. Stage 3 keeps every stage-2 behavior and adds
-the explicit auto-approval for dependabot/renovate PRs whose diff is manifests/lockfiles only."""
+directly with in-memory PR data; no network. Both stages require a verified low-risk dependency head."""
 import importlib.util, pathlib, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -19,7 +18,7 @@ GREEN_RUNS = [{"name": "test", "status": "completed", "conclusion": "success"}]
 
 def dep_pr(files, stage, title="bump urllib3 from 1.26.12 to 1.26.20", labels=None, patches=None):
     pr = {"number": 42, "title": title, "body": "", "labels": labels or [],
-          "user": {"login": "dependabot[bot]"}, "mergeable_state": "clean", "head": {"sha": "f" * 40},
+          "user": {"login": "dependabot[bot]"}, "mergeable_state": "clean", "head": {"sha": "f" * 40}, "_verified_dependency_head": "f" * 40,
           "additions": 2, "deletions": 2, "requested_reviewers": [], "assignees": []}
     if patches is not None: pr["_patches"] = patches
     return g.decide(pr, files, [], 0, GREEN_RUNS, [], [], {"stage": stage, "bot": "admiral-worlock[bot]", "approvers": [], "how_to_test": "off"})
@@ -35,23 +34,23 @@ check("bot-low classification", d["risk"], "low")
 
 # 2. A major stays human at stage 3.
 d = dep_pr(PKG, "3", title="bump urllib3 from 1.26.12 to 2.0.0")
-check("stage3 major waits human", d["action"], "wait_human")
+check("stage3 major waits human", d["action"], "wait")
 check("major sets no auto3", d["auto3"], False)
 
 # 3. Manifest plus a source file: normal classification, not the bot-low rule.
 d = dep_pr(PKG + ["src/app.js"], "3")
 check("mixed diff not auto3", d["auto3"], False)
-check("mixed diff waits human at stage 3", d["action"], "wait_human")
+check("mixed diff waits human at stage 3", d["action"], "wait")
 
 # 4. Unparseable bump: no merge at stage 3.
 d = dep_pr(PKG, "3", title="chore(deps): bump the api group", patches=PKG_PATCHES)
-check("unparseable bump waits human", d["action"], "wait_human")
+check("unparseable bump waits human", d["action"], "wait")
 
 # 5. Held (needs-human): no merge at stage 3.
 d = dep_pr(PKG, "3", labels=[{"name": "needs-human"}])
 check("held waits human", d["action"], "wait_human")
 
-# 6. Stage 2 is untouched: the same manifest patch still merges through the old path, no auto3.
+# 6. Stage 2 keeps verified low-risk patch updates automatic.
 d = dep_pr(PKG, "2")
 check("stage2 manifest patch merges", d["action"], "merge")
 check("stage2 sets no auto3", d["auto3"], False)
@@ -72,11 +71,11 @@ d = g.decide(pr, ["README.md"], reviews, 0, GREEN_RUNS, [], [], {"stage": "3", "
 check("stage3 human low merges", d["action"], "merge")
 check("human low sets no auto3", d["auto3"], False)
 
-# 9. Actions major at stage 3 still merges through the existing carve-out.
+# 9. A workflow major needs independent review.
 WF = [".github/workflows/deploy.yml"]
 d = dep_pr(WF, "3", title="bump actions/checkout from 4 to 5")
-check("actions major merges at stage 3", d["action"], "merge")
-check("actions major flags auto3", d["auto3"], True)
+check("actions major waits for review", d["action"], "wait")
+check("actions major sets no auto3", d["auto3"], False)
 
 print("FAILURES:", fails)
 sys.exit(1 if fails else 0)
