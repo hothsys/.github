@@ -21,6 +21,7 @@ on:
 
 jobs:
   detect:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,6 +40,7 @@ jobs:
           { echo "python=$py"; echo "js=$js"; echo "java=$jv"; } >> "$GITHUB_OUTPUT"
 
   ruff:
+    timeout-minutes: 10
     needs: detect
     if: needs.detect.outputs.python != ''
     runs-on: ubuntu-latest
@@ -53,6 +55,7 @@ jobs:
       - run: ruff format --check ${{ needs.detect.outputs.python }}
 
   biome:
+    timeout-minutes: 10
     needs: detect
     if: needs.detect.outputs.js != ''
     runs-on: ubuntu-latest
@@ -67,6 +70,7 @@ jobs:
       - run: biome ci ${{ needs.detect.outputs.js }}
 
   java:
+    timeout-minutes: 10
     needs: detect
     if: needs.detect.outputs.java != ''
     runs-on: ubuntu-latest

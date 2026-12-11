@@ -8,6 +8,7 @@ on:
 
 jobs:
   guard:
+    timeout-minutes: 10
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
       (contains(github.event.issue.labels.*.name, 'digest') || endsWith(github.event.issue.title, 'Factory Digest')) &&

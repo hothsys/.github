@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   parse:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     outputs:
       issue: ${{ steps.parse.outputs.issue }}

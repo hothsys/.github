@@ -11,6 +11,7 @@ on:
 
 jobs:
   measure:
+    timeout-minutes: 10
     name: admiral-worlock-measure
     if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest

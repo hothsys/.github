@@ -27,6 +27,7 @@ on:
 
 jobs:
   policy:
+    timeout-minutes: 10
     name: chief-policy
     if: >-
       vars.FACTORY_PAUSED != 'true' &&

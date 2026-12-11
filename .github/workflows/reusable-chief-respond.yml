@@ -14,6 +14,7 @@ on:
 
 jobs:
   ping:
+    timeout-minutes: 10
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
@@ -48,6 +49,7 @@ jobs:
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n## Action Items\nNone' "$reply")"
 
   recheck:
+    timeout-minutes: 10
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
@@ -85,6 +87,7 @@ jobs:
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking this PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
 
   respond:
+    timeout-minutes: 30
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
@@ -234,6 +237,7 @@ jobs:
           retention-days: 1
 
   respond-post:
+    timeout-minutes: 10
     needs: respond
     if: always() && needs.respond.result != 'skipped' && needs.respond.result != 'cancelled'
     runs-on: ubuntu-latest
