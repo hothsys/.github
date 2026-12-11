@@ -372,4 +372,97 @@ check(
     ),
     "move",
 )
+
+
+# human lane moves win (#485): manual_hold
+def cm(body, login="hgosalia"):
+    return {"body": body, "author": {"login": login}}
+
+
+check("no state yet: not a manual hold", b.manual_hold(None, "Ready", "h1"), False)
+check(
+    "board matches the recorded lane: not a manual hold",
+    b.manual_hold(st(lane="Blocked"), "Blocked", "h1"),
+    False,
+)
+check(
+    "board differs from the recorded lane, evidence unchanged: manual hold",
+    b.manual_hold(st(lane="Blocked"), "Ready", "h1"),
+    True,
+)
+check(
+    "changed evidence releases the hold",
+    b.manual_hold(st(lane="Blocked"), "Ready", "h2"),
+    False,
+)
+
+# lane_override: '@admiral-worlock lane <Lane>'
+check("no directive: None", b.lane_override([cm("looks good")]), None)
+check(
+    "a human directive forces the lane",
+    b.lane_override([cm("@admiral-worlock lane Ready")]),
+    "Ready",
+)
+check(
+    "case and a colon do not matter",
+    b.lane_override([cm("@Admiral-Worlock lane: blocked")]),
+    "Blocked",
+)
+check(
+    "two-word lanes work, hyphen or space",
+    b.lane_override([cm("@admiral-worlock lane in review"), cm("@admiral-worlock lane in-progress")]),
+    "In Progress",
+)
+check("the latest directive wins", b.lane_override([cm("@admiral-worlock lane Ready"), cm("@admiral-worlock lane Blocked")]), "Blocked")
+check(
+    "'lane auto' hands the card back",
+    b.lane_override([cm("@admiral-worlock lane Ready"), cm("@admiral-worlock lane auto")]),
+    None,
+)
+check(
+    "'lane clear' hands the card back",
+    b.lane_override([cm("@admiral-worlock lane Ready"), cm("@admiral-worlock lane clear")]),
+    None,
+)
+check(
+    "a bot directive never directs",
+    b.lane_override([cm("@admiral-worlock lane Ready", "admiral-worlock[bot]")]),
+    None,
+)
+check(
+    "a nudge never directs",
+    b.lane_override([cm("<!-- admiral-worlock-nudge -->\n@admiral-worlock lane Ready")]),
+    None,
+)
+check(
+    "a forced lane beats the computed one",
+    b.lane_for_issue(
+        issue(
+            assignees=1,
+            body=BOSS,
+            comments=["@admiral-worlock lane Ready"],
+        ),
+        set(),
+    ),
+    "Ready",
+)
+check(
+    "a forced lane never resurrects a closed issue",
+    b.lane_for_issue(
+        issue(state="CLOSED", comments=["@admiral-worlock lane Ready"]), set()
+    ),
+    "Done",
+)
+check(
+    "a cleared directive leaves the computed lane",
+    b.lane_for_issue(
+        issue(
+            assignees=1,
+            body=BOSS,
+            comments=["@admiral-worlock lane Ready", "@admiral-worlock lane auto"],
+        ),
+        set(),
+    ),
+    "Blocked",
+)
 sys.exit(1 if fails else 0)
