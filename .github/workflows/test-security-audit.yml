@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 jobs:
   test:
+    name: Security audit regression tests
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

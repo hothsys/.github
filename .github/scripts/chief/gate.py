@@ -420,7 +420,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     # not job ids). Unset means every check is required. An approved PR whose only red checks
     # are advisory is awaiting a human merge, not "waiting", and gets no red-CI nudge.
     failing_all = _failing_names(check_runs, statuses)
-    advisory = cfg.get("advisory") or set()
+    advisory = (cfg.get("advisory") or set()) - NEVER_ADVISORY
     advisory_failures = sorted({n for n in failing_all if n in advisory})
     required_failures = [n for n in failing_all if n not in advisory]
     advisory_only = ci == "failing" and bool(failing_all) and not required_failures
@@ -632,6 +632,10 @@ def ci_red_body(d, failing, agents):
             ),
         ]
     )
+
+
+# #492: the two guard suites are always required, even when CHIEF_GATE_ADVISORY names them.
+NEVER_ADVISORY = {"Screenshot core tests", "Security audit regression tests"}
 
 
 def _failing_names(check_runs, statuses):

@@ -178,14 +178,28 @@ def failing_checks(repo):
         )[0]
     except Exception:
         return [f"could not read the run status for {repo.split('/')[-1]}"]
-    seen, out = set(), []
+    runs_by_name = {}
     for r in sorted(page.get("workflow_runs", []), key=lambda r: r["created_at"], reverse=True):
         name = r["name"]
-        if name in seen or name.startswith("admiral-worlock") or name in SKIP_RUNS:
+        if name.startswith("admiral-worlock") or name in SKIP_RUNS:
             continue
-        seen.add(name)
-        if r["conclusion"] in FAIL_CONCLUSIONS:
-            out.append((f"{name} failed on {default} {r['created_at'][:10]}", r["html_url"]))
+        runs_by_name.setdefault(name, []).append(r)
+    out = []
+    for name, runs in runs_by_name.items():
+        latest = runs[0]
+        if latest["conclusion"] not in FAIL_CONCLUSIONS:
+            continue
+        streak = next(
+            (i for i, r in enumerate(runs) if r["conclusion"] not in FAIL_CONCLUSIONS),
+            len(runs),
+        )
+        label = f"{name} failed on {default} {latest['created_at'][:10]}"
+        if streak >= 2:
+            # #492: a repeat failure is an alert, not a line among many.
+            label = (
+                f"{name} failed {streak} runs in a row on {default}, repeated failure, needs a look"
+            )
+        out.append((label, latest["html_url"]))
     return out
 
 
