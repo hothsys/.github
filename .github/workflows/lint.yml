@@ -1,0 +1,19 @@
+name: Lint
+# Thin caller: the job body lives in this repo (reusable-lint.yml). Covers the
+# python under scripts/, .github/scripts/ and bin/ plus the JS under worker/;
+# tests/ keeps its established style and stays out until a dedicated pass.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    uses: ./.github/workflows/reusable-lint.yml
+    with:
+      python_paths: "scripts .github/scripts bin"
+      js_paths: "worker"

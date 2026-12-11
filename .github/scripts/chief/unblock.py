@@ -12,6 +12,7 @@ which reads the last comment) moves the card out of Blocked.
 
 Environment: GH_TOKEN, REPO, optional BOT_LOGIN, MAX_NOTICES (5). Flag: --dry-run
 """
+
 import json
 import os
 import re
@@ -22,6 +23,7 @@ MARK = "<!-- admiral-worlock-unblock blockers=%s -->"
 LINE = re.compile(r"^[ \t>*-]*blocked by\s*:\s*(.+)$", re.I | re.M)
 REF = re.compile(r"(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)")
 
+
 def parse_refs(text, repo):
     """Blockers named by the newest `Blocked by:` line in text, as sorted 'owner/repo#N' strings. [] when none or malformed."""
     lines = LINE.findall(text or "")
@@ -29,6 +31,7 @@ def parse_refs(text, repo):
         return []
     refs = {f"{m.group(1) or repo}#{m.group(2)}" for m in REF.finditer(lines[-1])}
     return sorted(refs)
+
 
 def declared_refs(issue, comments, repo):
     """The newest `Blocked by:` line among the issue body and the assignees' comments."""
@@ -41,12 +44,18 @@ def declared_refs(issue, comments, repo):
                 found = refs
     return found
 
+
 def blocker_key(refs):
     return ",".join(sorted(set(refs)))
 
+
 def already_noticed(comments, key, bot):
     needle = MARK % key
-    return any((c.get("user") or {}).get("login") == bot and needle in (c.get("body") or "") for c in comments)
+    return any(
+        (c.get("user") or {}).get("login") == bot and needle in (c.get("body") or "")
+        for c in comments
+    )
+
 
 def wants_notice(issue):
     """Open issue, not a PR, has an assignee, not a digest."""
@@ -56,14 +65,22 @@ def wants_notice(issue):
         return False
     return "digest" not in {label["name"] for label in issue.get("labels", [])}
 
+
 def notice_text(repo, number, assignees, done):
     """done: list of (ref, 'merged'|'closed')."""
     who = ", ".join("@" + a for a in assignees)
     names = " and ".join(r for r, _ in done)
     what = done[0][1] if len(done) == 1 else "are done"
-    return "\n".join([MARK % blocker_key([r for r, _ in done]),
-                      f"{names} {what}, {repo}#{number:d} is unblocked, {who}.", "",
-                      "## Action Items", f"- [ ] {who}: continue {repo}#{number:d}."])
+    return "\n".join(
+        [
+            MARK % blocker_key([r for r, _ in done]),
+            f"{names} {what}, {repo}#{number:d} is unblocked, {who}.",
+            "",
+            "## Action Items",
+            f"- [ ] {who}: continue {repo}#{number:d}.",
+        ]
+    )
+
 
 def blocker_status(ref, get):
     """('open'|'merged'|'closed'|'unknown') for owner/repo#N. get(path) returns parsed JSON or None."""
@@ -77,6 +94,7 @@ def blocker_status(ref, get):
         pr = get(f"repos/{repo}/pulls/{num}")
         return "merged" if pr and pr.get("merged") else "closed"
     return "closed"
+
 
 def evaluate(repo, issue, comments, relation_refs, get, bot):
     """Return (key, done) when a notice is due, else None."""
@@ -94,12 +112,16 @@ def evaluate(repo, issue, comments, relation_refs, get, bot):
         return None
     return key, done
 
+
 # ---------- GitHub I/O ----------
 def gh(args, check=True):
     r = subprocess.run(["gh", *args], capture_output=True, text=True)
     if check and r.returncode != 0:
-        raise RuntimeError("gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+        raise RuntimeError(
+            "gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300])
+        )
     return r.stdout
+
 
 def get_json(path):
     r = gh(["api", path], check=False)
@@ -107,6 +129,7 @@ def get_json(path):
         return json.loads(r)
     except ValueError:
         return None
+
 
 def api_list(path):
     out, dec, i = [], json.JSONDecoder(), 0
@@ -119,12 +142,17 @@ def api_list(path):
         out += obj if isinstance(obj, list) else [obj]
     return out
 
+
 def relation_refs(repo, number):
     """Blockers from GitHub's "blocked by" relationship; [] when the endpoint says nothing or fails."""
     data = get_json(f"repos/{repo}/issues/{number:d}/dependencies/blocked_by")
     if not isinstance(data, list):
         return []
-    return [f"{d['repository']['full_name'] if d.get('repository') else repo}#{d['number']:d}" for d in data]
+    return [
+        f"{d['repository']['full_name'] if d.get('repository') else repo}#{d['number']:d}"
+        for d in data
+    ]
+
 
 def main():
     dry = "--dry-run" in sys.argv
@@ -147,11 +175,21 @@ def main():
             body = notice_text(repo, n, [a["login"] for a in issue["assignees"]], done)
             print(f"#{n:d}: unblock notice ({key})")
             if not dry:
-                gh(["api", "-X", "POST", f"repos/{repo}/issues/{n:d}/comments", "-f", "body=" + body])
+                gh(
+                    [
+                        "api",
+                        "-X",
+                        "POST",
+                        f"repos/{repo}/issues/{n:d}/comments",
+                        "-f",
+                        "body=" + body,
+                    ]
+                )
             sent += 1
         except Exception as e:
             print(f"#{n:d}: error: {e}")
     print(f"done, {sent:d} notice(s){' (dry run)' if dry else ''}")
+
 
 def run():
     return main()

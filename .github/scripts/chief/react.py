@@ -141,9 +141,7 @@ def main():
     for pr in prs:
         if actions >= MAX_ACTIONS:
             break
-        hits = new_reactions(
-            api(f"repos/{REPO}/issues/{pr['number']}/reactions"), MERGE, seen
-        )
+        hits = new_reactions(api(f"repos/{REPO}/issues/{pr['number']}/reactions"), MERGE, seen)
         for r in hits:
             print(f"PR #{pr['number']}: Boss rocket -> merge when green")
             pending[str(pr["number"])] = {"reaction_id": r["id"], "at": now}
@@ -170,8 +168,17 @@ def main():
         print(f"PR #{n}: rocket merge landing ({why})")
         if not DRY:
             r = subprocess.run(
-                ["gh", "pr", "merge", str(n), "--repo", REPO, "--squash",
-                 "--match-head-commit", sha],
+                [
+                    "gh",
+                    "pr",
+                    "merge",
+                    str(n),
+                    "--repo",
+                    REPO,
+                    "--squash",
+                    "--match-head-commit",
+                    sha,
+                ],
                 capture_output=True,
                 text=True,
             )
@@ -185,8 +192,10 @@ def main():
     state["seen"] = dict(list(seen.items())[-500:])
     if not DRY:
         save_state(state)
-    print(f"reaction pass done: {actions} actions, {len(pending)} merges pending"
-          + (" (dry run)" if DRY else ""))
+    print(
+        f"reaction pass done: {actions} actions, {len(pending)} merges pending"
+        + (" (dry run)" if DRY else "")
+    )
 
 
 def run():
