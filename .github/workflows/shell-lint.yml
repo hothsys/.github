@@ -12,4 +12,5 @@ permissions:
 
 jobs:
   shellcheck:
+    timeout-minutes: 10
     uses: ./.github/workflows/reusable-shell-lint.yml

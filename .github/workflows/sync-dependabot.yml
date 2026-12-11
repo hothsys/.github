@@ -15,6 +15,7 @@ on:
 
 jobs:
   sync:
+    timeout-minutes: 10
     if: vars.DEPENDABOT_SYNC_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:

@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   board:
+    timeout-minutes: 10
     if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
     permissions:

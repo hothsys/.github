@@ -18,6 +18,7 @@ on:
 
 jobs:
   rerun:
+    timeout-minutes: 10
     name: ci-rerun
     if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest

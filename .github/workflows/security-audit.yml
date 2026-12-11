@@ -12,6 +12,7 @@ on:
       - .github/workflows/**
 jobs:
   audit:
+    timeout-minutes: 10
     uses: hothsys/.github/.github/workflows/reusable-security-audit.yml@v2
     permissions:
       contents: read

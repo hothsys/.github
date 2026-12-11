@@ -7,6 +7,7 @@ on:
 
 jobs:
   digest:
+    timeout-minutes: 10
     uses: hothsys/.github/.github/workflows/reusable-chief-digest.yml@v2
     secrets: inherit
     permissions:
