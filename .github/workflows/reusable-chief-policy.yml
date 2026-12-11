@@ -1,0 +1,61 @@
+name: admiral-worlock-policy (reusable)
+# Enforces the knob rules in .github/chief-policy.json (#126). Each repo calls
+# this from a thin .github/workflows/chief-policy.yml caller on pull_request and
+# workflow_dispatch, and the repo's branch protection lists the "chief-policy"
+# check as required. The policy script runs from THIS repo at the commit the
+# caller pinned (v2 tag), so policy, code and workflow versions never drift.
+# MODE=audit (workflow_dispatch input on the caller) runs the daily App
+# permission audit instead of the PR checks; the Cloudflare worker dispatches it.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: pr
+      pr_number:
+        type: number
+        default: 0
+      base_sha:
+        type: string
+        default: ""
+      head_sha:
+        type: string
+        default: ""
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  policy:
+    name: chief-policy
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      # Run the script and the policy file from THIS repo at the pinned commit.
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+
+      - name: Run the policy check
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          OWNER_LOGIN: hgosalia
+        run: python3 .chief-src/.github/scripts/chief.py policy
