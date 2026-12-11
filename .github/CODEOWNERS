@@ -1,2 +1,5 @@
-# The knob-rule policy file (#126) may only change with the owner's review.
-/.github/chief-policy.json @hgosalia
+# The shared workflows, the dispatch worker and the lint configs are the most
+# leveraged files in the org; all three of us review changes to them.
+/.github/** @hgosalia @VetchTheSpy @mindfazer
+/worker/** @hgosalia @VetchTheSpy @mindfazer
+/configs/** @hgosalia @VetchTheSpy @mindfazer
