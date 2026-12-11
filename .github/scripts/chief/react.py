@@ -38,6 +38,8 @@ MERGE = "rocket"  # rocket on a PR body = merge when green
 
 def api(path, method="GET", payload=None):
     cmd = ["gh", "api", "-X", method, path]
+    if payload is not None:
+        cmd.extend(["--input", "-"])
     r = subprocess.run(
         cmd,
         input=json.dumps(payload) if payload is not None else None,
