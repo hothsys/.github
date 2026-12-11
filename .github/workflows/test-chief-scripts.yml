@@ -30,6 +30,7 @@ on:
       - tests/test_chief_gate_how_to_test.py
       - tests/test_chief_gate_label_actor.py
       - tests/test_chief_gate_stage3.py
+      - tests/test_chief_gate_advisory.py
       - tests/test_chief_gate_status_text.py
       - tests/test_chief_policy.py
       - tests/test_chief_unblock.py
@@ -71,6 +72,7 @@ jobs:
       - run: python3 tests/test_chief_gate_how_to_test.py
       - run: python3 tests/test_chief_gate_label_actor.py
       - run: python3 tests/test_chief_gate_stage3.py
+      - run: python3 tests/test_chief_gate_advisory.py
       - run: python3 tests/test_chief_gate_status_text.py
       - run: python3 tests/test_chief_policy.py
       - run: python3 tests/test_chief_unblock.py
