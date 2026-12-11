@@ -80,12 +80,9 @@ def issue_evidence(issue, lane, branches):
                 "lane": lane,
                 "state": issue["state"],
                 "labels": sorted(lbl["name"] for lbl in issue["labels"]["nodes"]),
-                "bodies": [issue.get("body")]
-                + [c.get("body") for c in issue["comments"]["nodes"]],
+                "bodies": [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]],
                 "assignees": issue["assignees"]["totalCount"],
-                "prs": sorted(
-                    p["state"] for p in issue["closedByPullRequestsReferences"]["nodes"]
-                ),
+                "prs": sorted(p["state"] for p in issue["closedByPullRequestsReferences"]["nodes"]),
                 "branch": issue["number"] in branches,
             },
             sort_keys=True,

@@ -10,6 +10,7 @@ conflicts gets one new notice.
 
 Environment: GH_TOKEN, REPO, optional BOT_LOGIN, MAX_NOTICES (5). Flag: --dry-run
 """
+
 import json
 import os
 import subprocess
@@ -18,10 +19,15 @@ import sys
 MARK = "<!-- admiral-worlock-conflict head=%s -->"
 SKIP_LABELS = ("no-chief", "needs-human")
 
+
 def already_noticed(comments, head, bot):
     """True when we already posted a conflict notice for this head commit."""
     needle = MARK % head
-    return any((c.get("user") or {}).get("login") == bot and needle in (c.get("body") or "") for c in comments)
+    return any(
+        (c.get("user") or {}).get("login") == bot and needle in (c.get("body") or "")
+        for c in comments
+    )
+
 
 def wants_notice(pr, detail):
     """True when the PR is open, non-draft, same-repo, not opted out, and known to conflict."""
@@ -31,17 +37,28 @@ def wants_notice(pr, detail):
         return False
     return detail.get("mergeable") is False and detail.get("mergeable_state") == "dirty"
 
+
 def notice_text(author, head, base):
-    return "\n".join([MARK % head,
-                      f"This PR has merge conflicts with `{base}`. @{author}, please rebase or merge `{base}` and push.", "",
-                      "## Action Items", f"- [ ] @{author}: resolve the conflicts."])
+    return "\n".join(
+        [
+            MARK % head,
+            f"This PR has merge conflicts with `{base}`. @{author}, please rebase or merge `{base}` and push.",
+            "",
+            "## Action Items",
+            f"- [ ] @{author}: resolve the conflicts.",
+        ]
+    )
+
 
 # ---------- GitHub I/O ----------
 def gh(args, check=True):
     r = subprocess.run(["gh", *args], capture_output=True, text=True)
     if check and r.returncode != 0:
-        raise RuntimeError("gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300]))
+        raise RuntimeError(
+            "gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300])
+        )
     return r.stdout
+
 
 def api_list(path):
     out, dec, i = [], json.JSONDecoder(), 0
@@ -53,6 +70,7 @@ def api_list(path):
             i += 1
         out += obj if isinstance(obj, list) else [obj]
     return out
+
 
 def main():
     dry = "--dry-run" in sys.argv
@@ -77,11 +95,21 @@ def main():
             body = notice_text(pr["user"]["login"], head, pr["base"]["ref"])
             print(f"#{n:d}: conflict notice for @{pr['user']['login']} on {head[:7]}")
             if not dry:
-                gh(["api", "-X", "POST", f"repos/{repo}/issues/{n:d}/comments", "-f", "body=" + body])
+                gh(
+                    [
+                        "api",
+                        "-X",
+                        "POST",
+                        f"repos/{repo}/issues/{n:d}/comments",
+                        "-f",
+                        "body=" + body,
+                    ]
+                )
             sent += 1
         except Exception as e:
             print(f"#{n:d}: error: {e}")
     print(f"done, {sent:d} notice(s){' (dry run)' if dry else ''}")
+
 
 def run():
     return main()

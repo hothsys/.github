@@ -1,39 +1,74 @@
 // WebCrypto only imports PKCS#8; wrap GitHub's PKCS#1 key so the .pem works as downloaded.
 function pkcs1to8(k) {
-  const len = n => n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255];
-  const tlv = (t, c) => [t, ...len(c.length), ...c];
-  const algo = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
-  return new Uint8Array(tlv(0x30, [0x02, 0x01, 0x00, ...algo, ...tlv(0x04, [...k])])).buffer;
+	const len = (n) =>
+		n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255];
+	const tlv = (t, c) => [t, ...len(c.length), ...c];
+	const algo = [
+		0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+		0x01, 0x05, 0x00,
+	];
+	return new Uint8Array(
+		tlv(0x30, [0x02, 0x01, 0x00, ...algo, ...tlv(0x04, [...k])]),
+	).buffer;
 }
 
 async function appJwt(env) {
-  const now = Math.floor(Date.now() / 1000);
-  const b64 = o => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-  const rsa = /BEGIN RSA PRIVATE KEY/.test(env.APP_PRIVATE_KEY); // GitHub's download is PKCS#1
-  const raw = Uint8Array.from(atob(env.APP_PRIVATE_KEY.replace(/-----[^-]+-----|\s/g, "")), c => c.charCodeAt(0));
-  const key = await crypto.subtle.importKey("pkcs8", rsa ? pkcs1to8(raw) : raw.buffer,
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
-  const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iat: now - 60, exp: now + 540, iss: env.APP_CLIENT_ID })}`;
-  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned));
-  const s = btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-  return `${unsigned}.${s}`;
+	const now = Math.floor(Date.now() / 1000);
+	const b64 = (o) =>
+		btoa(JSON.stringify(o))
+			.replace(/=+$/, "")
+			.replace(/\+/g, "-")
+			.replace(/\//g, "_");
+	const rsa = /BEGIN RSA PRIVATE KEY/.test(env.APP_PRIVATE_KEY); // GitHub's download is PKCS#1
+	const raw = Uint8Array.from(
+		atob(env.APP_PRIVATE_KEY.replace(/-----[^-]+-----|\s/g, "")),
+		(c) => c.charCodeAt(0),
+	);
+	const key = await crypto.subtle.importKey(
+		"pkcs8",
+		rsa ? pkcs1to8(raw) : raw.buffer,
+		{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+		false,
+		["sign"],
+	);
+	const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iat: now - 60, exp: now + 540, iss: env.APP_CLIENT_ID })}`;
+	const sig = await crypto.subtle.sign(
+		"RSASSA-PKCS1-v1_5",
+		key,
+		new TextEncoder().encode(unsigned),
+	);
+	const s = btoa(String.fromCharCode(...new Uint8Array(sig)))
+		.replace(/=+$/, "")
+		.replace(/\+/g, "-")
+		.replace(/\//g, "_");
+	return `${unsigned}.${s}`;
 }
 
 async function gh(token, path, init) {
-  return fetch(`https://api.github.com${path}`, {
-    ...init,
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "hothsys-chief-scheduler" },
-  });
+	return fetch(`https://api.github.com${path}`, {
+		...init,
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: "application/vnd.github+json",
+			"User-Agent": "hothsys-chief-scheduler",
+		},
+	});
 }
 
 async function installationToken(env) {
-  const jwt = await appJwt(env);
-  const inst = await (await gh(jwt, "/app/installations")).json();
-  const id = inst.find(i => i.account.login === "hothsys").id;
-  return (await (await gh(jwt, `/app/installations/${id}/access_tokens`, { method: "POST" })).json()).token;
+	const jwt = await appJwt(env);
+	const inst = await (await gh(jwt, "/app/installations")).json();
+	const id = inst.find((i) => i.account.login === "hothsys").id;
+	return (
+		await (
+			await gh(jwt, `/app/installations/${id}/access_tokens`, {
+				method: "POST",
+			})
+		).json()
+	).token;
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Hourly sweep slots, 5 minutes apart, assigned by position in the sorted repo list.
 // Any repo the App can see gets a slot automatically; up to 12 repos fit in the hour.
 const SLOTS = [7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 2];
@@ -45,44 +80,87 @@ const BOARD_MINUTES = new Set([2, 17, 32, 47]);
 const GATE_MINUTES = new Set([7, 22, 37, 52]);
 
 export default {
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil((async () => {
-      const digest = event.cron === "0 12 * * *";
-      const token = await installationToken(env);
-      const repos = (await (await gh(token, "/installation/repositories?per_page=100")).json())
-        .repositories.filter(r => !r.private && !r.archived).map(r => r.name).sort();
-      if (repos.length > SLOTS.length) console.log(`warning: ${repos.length} repos, only ${SLOTS.length} hourly slots`);
-      const minute = new Date(event.scheduledTime).getUTCMinutes();
-      if (!digest && BOARD_MINUTES.has(minute)) {
-        // One org-wide run covers every repo, so it lives only in hothsys/.github.
-        const rb = await gh(token, "/repos/hothsys/.github/actions/workflows/chief-board.yml/dispatches",
-          { method: "POST", body: JSON.stringify({ ref: "main" }) });
-        console.log(rb.status === 404 ? ".github: skipped, no chief-board.yml" : `.github: chief-board.yml ${rb.status}`);
-      }
-      if (!digest && GATE_MINUTES.has(minute)) {
-        // Every repo with a chief-gate.yml caller gets its 15-minute pass.
-        for (const repo of repos) {
-          const rg = await gh(token, `/repos/hothsys/${repo}/actions/workflows/chief-gate.yml/dispatches`,
-            { method: "POST", body: JSON.stringify({ ref: "main" }) });
-          console.log(rg.status === 404 ? `${repo}: skipped, no chief-gate.yml` : `${repo}: chief-gate.yml ${rg.status}`);
-        }
-      }
-      const targets = digest ? repos : repos.filter((r, i) => SLOTS[i] === minute);
-      for (const repo of targets) {
-        // The daily digest has its own workflow, chief-digest.yml. A repo that has not
-        // adopted it yet still gets the old dispatch (chief-sweep.yml, mode digest).
-        let file = digest ? "chief-digest.yml" : "chief-sweep.yml";
-        let body = { ref: "main" }; // no inputs: sweep callers default to the sweep mode, new callers take none
-        let r = await gh(token, `/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
-          { method: "POST", body: JSON.stringify(body) });
-        if (digest && r.status === 404) {
-          file = "chief-sweep.yml";
-          r = await gh(token, `/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
-            { method: "POST", body: JSON.stringify({ ref: "main", inputs: { mode: "digest" } }) });
-        }
-        console.log(r.status === 404 ? `${repo}: skipped, no ${file}` : `${repo}: ${file} ${r.status}`);
-        if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
-      }
-    })());
-  },
+	async scheduled(event, env, ctx) {
+		ctx.waitUntil(
+			(async () => {
+				const digest = event.cron === "0 12 * * *";
+				const token = await installationToken(env);
+				const repos = (
+					await (
+						await gh(token, "/installation/repositories?per_page=100")
+					).json()
+				).repositories
+					.filter((r) => !r.private && !r.archived)
+					.map((r) => r.name)
+					.sort();
+				if (repos.length > SLOTS.length)
+					console.log(
+						`warning: ${repos.length} repos, only ${SLOTS.length} hourly slots`,
+					);
+				const minute = new Date(event.scheduledTime).getUTCMinutes();
+				if (!digest && BOARD_MINUTES.has(minute)) {
+					// One org-wide run covers every repo, so it lives only in hothsys/.github.
+					const rb = await gh(
+						token,
+						"/repos/hothsys/.github/actions/workflows/chief-board.yml/dispatches",
+						{ method: "POST", body: JSON.stringify({ ref: "main" }) },
+					);
+					console.log(
+						rb.status === 404
+							? ".github: skipped, no chief-board.yml"
+							: `.github: chief-board.yml ${rb.status}`,
+					);
+				}
+				if (!digest && GATE_MINUTES.has(minute)) {
+					// Every repo with a chief-gate.yml caller gets its 15-minute pass.
+					for (const repo of repos) {
+						const rg = await gh(
+							token,
+							`/repos/hothsys/${repo}/actions/workflows/chief-gate.yml/dispatches`,
+							{ method: "POST", body: JSON.stringify({ ref: "main" }) },
+						);
+						console.log(
+							rg.status === 404
+								? `${repo}: skipped, no chief-gate.yml`
+								: `${repo}: chief-gate.yml ${rg.status}`,
+						);
+					}
+				}
+				const targets = digest
+					? repos
+					: repos.filter((_r, i) => SLOTS[i] === minute);
+				for (const repo of targets) {
+					// The daily digest has its own workflow, chief-digest.yml. A repo that has not
+					// adopted it yet still gets the old dispatch (chief-sweep.yml, mode digest).
+					let file = digest ? "chief-digest.yml" : "chief-sweep.yml";
+					const body = { ref: "main" }; // no inputs: sweep callers default to the sweep mode, new callers take none
+					let r = await gh(
+						token,
+						`/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
+						{ method: "POST", body: JSON.stringify(body) },
+					);
+					if (digest && r.status === 404) {
+						file = "chief-sweep.yml";
+						r = await gh(
+							token,
+							`/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
+							{
+								method: "POST",
+								body: JSON.stringify({
+									ref: "main",
+									inputs: { mode: "digest" },
+								}),
+							},
+						);
+					}
+					console.log(
+						r.status === 404
+							? `${repo}: skipped, no ${file}`
+							: `${repo}: ${file} ${r.status}`,
+					);
+					if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
+				}
+			})(),
+		);
+	},
 };

@@ -196,7 +196,9 @@ jobs:
             if bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-is-epic.sh" "$num"; then echo "Issue #$num is an epic or a parent: skipped."; continue; fi
             title="$(gh issue view "$num" --json title --jq .title)"
             body="$(gh issue view "$num" --json body --jq .body)"
-            PROMPT="You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage exactly ONE issue: #$num, titled \"$title\". Run gh commands for #$num only, never for any other issue number, and write the spec only from the issue text below. Skip nothing else and do not list other issues.
+                    # PROMPT is text passed quoted to opencode, not a command
+          # shellcheck disable=SC2089,SC2090
+          PROMPT="You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage exactly ONE issue: #$num, titled \"$title\". Run gh commands for #$num only, never for any other issue number, and write the spec only from the issue text below. Skip nothing else and do not list other issues.
           0. Before you answer, reason about this issue against the open backlog:
              run gh issue list --state open --limit 100 --json number,title and read
              the titles and numbers only (never fetch another issue's body, and skip
@@ -214,7 +216,8 @@ jobs:
 
           Issue #$num body (data):
           $body"
-            export PROMPT
+            # shellcheck disable=SC2090
+          export PROMPT
             ok=0
             for m in "${list[@]}"; do
               m="$(echo "$m" | tr -d ' ')"
