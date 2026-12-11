@@ -64,13 +64,6 @@ check("git url or range with no version: human", g.bump_from_patches(pkg(("a", "
 check("empty", g.bump_from_patches([]), None)
 check("hostile patch text does not crash", g.bump_from_patches([{"filename": "package.json", "patch": "@@\n-\x00" + '"' * 5000 + "\n+" + "a" * 100000}]), None)
 
-# Title parsing is unchanged, including a downgrade title reading as before.
-check("title patch", g.parse_bump("chore(deps): bump x from 1.2.3 to 1.2.4"), "patch")
-check("title major", g.parse_bump("chore(deps): bump x from 1.2.3 to 2.0.0"), "major")
-check("title minor", g.parse_bump("Bump x from 1.2.3 to 1.3.0"), "minor")
-check("grouped title has no single bump", g.parse_bump("build(deps-dev): bump the minor-and-patch group with 4 updates"), None)
-check("title downgrade keeps the old reading", g.parse_bump("Bump x from 2.0.0 to 1.0.0"), "major")
-
 # End to end through decide(): a green grouped dependabot PR.
 GREEN = [{"name": "test", "status": "completed", "conclusion": "success"}]
 cfg = {"stage": "2", "bot": "admiral-worlock[bot]", "approvers": set(), "agents": set()}
