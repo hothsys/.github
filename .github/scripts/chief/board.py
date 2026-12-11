@@ -7,6 +7,7 @@ A card re-moves only when its evidence changed; a move back to the previous lane
 a 60-minute cooldown; at 3 moves in 24 hours the card holds its lane and is flagged for the
 digest. Moves into Blocked are never suppressed by the cap or cooldown: a needs-human
 escalation always lands.
+An explicit owner unblock supersedes the Blocked calculation below.
 A missing state file (cache eviction) prints the reset flag so the digest shows it.
 
 Human lane moves win (#485): when a card's board lane differs from the lane this script last
@@ -28,6 +29,9 @@ Adds a card for every open issue and PR in every non-archived org repo, then set
   Ready       open issue with an assignee and a spec signal (#444): opened by the owner, or a human
               other than the assignee has commented (bot comments and nudges excluded)
   Backlog     any other open issue
+An owner move from Blocked to Ready is read from the project timeline (#521).
+It clears old blocking evidence, allows forward progress and flags new blockers
+without re-blocking. It does not require a particular comment or reaction.
 Writes only when a card differs. It never edits labels, issues or PRs.
 Environment: GH_TOKEN (App token, Organization Projects: read and write), ORG (hothsys),
 PROJECT_NUMBER (2), SKIP_REPOS (demo-repository,starter-template). Flag: --dry-run
@@ -63,6 +67,8 @@ STATE = os.environ.get("CHIEF_BOARD_STATE", "/tmp/chief-board-state.json")
 COOLDOWN = 3600  # a move back to the previous lane waits this long
 FLIP_CAP = 3  # lane moves per 24h before the card holds its lane
 FLIP_WINDOW = 86400
+# Begin with the incident this rule is meant to cover, not historical drags.
+OWNER_UNBLOCK_SINCE = "2026-12-11T17:28:46Z"
 
 
 def load_state():
@@ -205,17 +211,75 @@ def boss_has_action_item(bodies):
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
 
 
+def blocker_refs(body):
+    if not body or NUDGE_MARK in body:
+        return set()
+    return {int(m.group(1) or m.group(2)) for m in BLOCKED_BY_RE.finditer(body)}
+
+
 def open_blockers(issue, open_nums):
     """Numbers named by 'blocked by #N' or 'depends on #N' (same repo) that are still open as an issue or PR."""
-    found = set()
-    for body in [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]:
-        if not body or NUDGE_MARK in body:
+    bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
+    return set().union(*(blocker_refs(body) for body in bodies)) & open_nums - {issue["number"]}
+
+
+def owner_unblock(events, project, comments):
+    """Return the owner unblock time for this board, unless the owner superseded it."""
+    moves = [
+        e
+        for e in events
+        if (e.get("project") or {}).get("id") == project
+        and (e.get("actor") or {}).get("__typename") == "User"
+        and (e.get("actor") or {}).get("login") == BOSS
+        and e["createdAt"] >= OWNER_UNBLOCK_SINCE
+    ]
+    if not moves:
+        return None
+    last = moves[0]  # GitHub timeline read newest-first, including same-second moves.
+    if (last["previousStatus"], last["status"]) != ("Blocked", "Ready"):
+        return None
+    at = last["createdAt"]
+    if any(
+        (c.get("author") or {}).get("login") == BOSS
+        and (c.get("createdAt") or "") >= at
+        and LANE_OVERRIDE_RE.search(c.get("body") or "")
+        for c in comments
+    ):
+        return None
+    return at
+
+
+def later_blocker(issue, open_nums, at):
+    """Identify new human requests and new dependency references, not repeats of old blockers."""
+    previous = [{"body": issue.get("body")}]
+    later = []
+    for c in issue["comments"]["nodes"]:
+        (later if (c.get("createdAt") or "") > at else previous).append(c)
+    old_refs = set().union(*(blocker_refs(c.get("body")) for c in previous))
+    old_asks = {
+        " ".join(line.lower().split())
+        for c in previous
+        for line in (action_block(c["body"]) or "").splitlines()
+        if boss_line_is_open_item(line)
+    }
+    # Only the latest non-empty Action Items block can still be open.
+    has_new_ask = False
+    for c in reversed(later):
+        if NUDGE_MARK in (c["body"] or ""):
             continue
-        for m in BLOCKED_BY_RE.finditer(body):
-            n = int(m.group(1) or m.group(2))
-            if n != issue["number"] and n in open_nums:
-                found.add(n)
-    return found
+        block = action_block(c["body"])
+        if not block:
+            continue
+        login = (c.get("author") or {}).get("login") or ""
+        has_new_ask = bool(login and not login.endswith("[bot]")) and any(
+            boss_line_is_open_item(line) and " ".join(line.lower().split()) not in old_asks
+            for line in block.splitlines()
+        )
+        break
+    new_refs = set().union(*(blocker_refs(c.get("body")) for c in later)) - old_refs
+    reasons = ["new open Action Item for the owner"] if has_new_ask else []
+    reasons += [f"open dependency #{n}" for n in sorted(new_refs & open_nums - {issue["number"]})]
+    return reasons
 
 
 def has_spec_signal(issue):
@@ -234,17 +298,25 @@ def has_spec_signal(issue):
     return False
 
 
-def lane_for_issue(issue, branches, open_nums=frozenset()):
+def lane_for_issue(issue, branches, open_nums=frozenset(), *, ignore_blockers=False):
     if issue["state"] != "OPEN":
         return "Done"
     bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
     override = lane_override(issue["comments"]["nodes"])
-    if override:
+    if override and not (ignore_blockers and override == "Blocked"):
         return override
     names = {lbl["name"] for lbl in issue["labels"]["nodes"]}
-    if "digest" not in names and ("needs-human" in names or boss_has_action_item(bodies)):
+    if (
+        not ignore_blockers
+        and "digest" not in names
+        and ("needs-human" in names or boss_has_action_item(bodies))
+    ):
         return "Blocked"
-    if issue["assignees"]["totalCount"] > 0 and open_blockers(issue, open_nums):
+    if (
+        not ignore_blockers
+        and issue["assignees"]["totalCount"] > 0
+        and open_blockers(issue, open_nums)
+    ):
         return "Blocked"
     if any(p["state"] == "OPEN" for p in issue["closedByPullRequestsReferences"]["nodes"]):
         return "In Review"
@@ -277,17 +349,92 @@ def paged(query, path, **v):
         after = d["pageInfo"]["endCursor"]
 
 
+OWNER_HISTORY = """query($id:ID!,$before:String){node(id:$id){... on Issue{
+ timelineItems(last:30,before:$before,itemTypes:[PROJECT_V2_ITEM_STATUS_CHANGED_EVENT, REOPENED_EVENT]){
+ pageInfo{hasPreviousPage startCursor} nodes{__typename ... on ReopenedEvent{createdAt}
+ ... on ProjectV2ItemStatusChangedEvent{createdAt actor{login __typename} project{id} previousStatus status}}}}}}"""
+
+
+def owner_aware_lane(issue, branches, open_nums, project, current, label):
+    """Shared board decision; query timeline only for a potential re-block of an existing card."""
+    lane = lane_for_issue(issue, branches, open_nums)
+    if lane != "Blocked" or current is None or current == "Blocked":
+        return lane
+    comments = issue["comments"]["nodes"]
+    try:
+        before = None
+        while True:
+            d = gql(OWNER_HISTORY, id=issue["id"], **({"before": before} if before else {}))
+            timeline = d["node"]["timelineItems"]
+            events = []
+            done = False
+            for e in reversed(timeline["nodes"]):
+                if e["createdAt"] < OWNER_UNBLOCK_SINCE or e.get("__typename") == "ReopenedEvent":
+                    done = True
+                    break
+                events.append(e)
+            owner_moves = [
+                e
+                for e in events
+                if (e.get("project") or {}).get("id") == project
+                and (e.get("actor") or {}).get("login") == BOSS
+                and (e.get("actor") or {}).get("__typename") == "User"
+            ]
+            if owner_moves or done or not timeline["pageInfo"]["hasPreviousPage"]:
+                break
+            cursor = timeline["pageInfo"]["startCursor"]
+            if not cursor or cursor == before:
+                raise ValueError("owner history pagination did not advance")
+            before = cursor
+        at = owner_unblock(owner_moves, project, comments)
+    except (RuntimeError, KeyError, TypeError, ValueError):
+        print(f"::warning::{label}: held {current}; could not verify owner lane history")
+        return current
+    if not at:
+        return lane
+    if reasons := later_blocker(issue, open_nums, at):
+        message = (
+            f"{label}: new blocker after owner unblock ({', '.join(reasons)}); holding {current}"
+        )
+        print(f"::warning::{message}")
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a") as f:
+                print(f"- {message}", file=f)
+        return current
+    print(f"hold {label}: owner unblock supersedes the prior blocker")
+    forward = lane_for_issue(issue, branches, open_nums, ignore_blockers=True)
+    order = {"Backlog": 0, "Ready": 1, "In Progress": 2, "In Review": 3}
+    return max((current, "Ready", forward), key=lambda status: order.get(status, -1))
+
+
+STATUS_NOW = """query($id:ID!){node(id:$id){... on ProjectV2Item{
+ status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}}}}"""
+
+
+def status_changed(item, observed, label):
+    """Re-read before a write so work computed before a concurrent drag is discarded."""
+    try:
+        current = gql(STATUS_NOW, id=item)["node"]["status"]
+    except (RuntimeError, KeyError, TypeError, ValueError):
+        print(f"::warning::{label}: did not write Status; could not recheck the board")
+        return True
+    if current != observed:
+        print(f"hold {label}: Status changed during this pass; leave the newer move in place")
+        return True
+    return False
+
+
 PROJ = """query($org:String!,$n:Int!){organization(login:$org){projectV2(number:$n){id
  field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}"""
 ITEMS = """query($org:String!,$n:Int!,$after:String){organization(login:$org){projectV2(number:$n){
  items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id
- status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+ status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name updatedAt}}
  content{__typename ... on Issue{id state} ... on PullRequest{id state}}}}}}}"""
 REPOS = """query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
  pageInfo{hasNextPage endCursor} nodes{name}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issues(states:OPEN,first:100){nodes{id number state body author{login} comments(last:20){nodes{body author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state body author{login} comments(last:20){nodes{body createdAt author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
  pullRequests(states:OPEN,first:100){nodes{id number state isDraft latestReviews(first:10){nodes{state}}}}}}"""
 ADD = (
@@ -310,9 +457,11 @@ def main():
             "note: no Blocked status on the board, so items that need the Boss stay in their usual lane"
         )
     cards = {}  # content id -> (item id, current lane, content state)
+    observed = {}
     for it in paged(ITEMS, ["organization", "projectV2", "items"], org=org, n=num):
         c = it.get("content") or {}
         if c.get("id"):
+            observed[c["id"]] = it["status"]
             cards[c["id"]] = (it["id"], (it["status"] or {}).get("name"), c["state"])
     want = {}  # content id -> (label, lane)
     skip = set(os.environ.get("SKIP_REPOS", "demo-repository,starter-template").split(","))
@@ -325,9 +474,11 @@ def main():
             pr["number"] for pr in d["pullRequests"]["nodes"]
         }
         for i in d["issues"]["nodes"]:
-            lane = lane_for_issue(i, branches, open_nums)
+            label = f"{r['name']}#{i['number']}"
+            cur = cards.get(i["id"], (None, None, None))[1]
+            lane = owner_aware_lane(i, branches, open_nums, pid, cur, label)
             ev = issue_evidence(i, lane, branches)
-            want[i["id"]] = (f"{r['name']}#{i['number']}", lane, ev)
+            want[i["id"]] = (label, lane, ev)
         for pr in d["pullRequests"]["nodes"]:
             lane = lane_for_pr(pr)
             ev = hashlib.sha1(
@@ -395,6 +546,9 @@ def main():
                 if verdict == "flip-cap":
                     print(f"FLAG flip-cap {label}: 3 moves in 24 hours, holding {cur}")
                     state["flags"].append({"at": now, "kind": "flip-cap", "card": label})
+                continue
+            if not DRY and status_changed(item, observed[cid], label):
+                held += 1
                 continue
             action = f"move {label}: {cur} -> {lane}"
             prev = cur
