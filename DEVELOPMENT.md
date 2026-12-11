@@ -40,6 +40,8 @@ The HothSys Operations board mirrors GitHub state, with one exception: a human l
 
 When the owner moves an open issue from Blocked to Ready, the board treats that as an unblock. A plain reply and label removal are enough; no formatted Action Items, command or reaction is required. The 15-minute pass and branch-push path both honor the project event, allow forward progress, and flag newly detected blockers in the run summary without sending the card back to Blocked. Closure still takes the card to Done.
 
+An automatic move into Blocked requires a current explanation on the issue or PR that names the blocker and what clears it. The board reuses that explanation and logs its link; it leaves the lane unchanged if it cannot find a match. The board does not post comments.
+
 | Lane | An open card is here exactly when |
 | --- | --- |
 | Backlog | Issue with no assignee. |
