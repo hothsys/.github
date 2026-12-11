@@ -15,7 +15,8 @@ Adds a card for every open issue and PR in every non-archived org repo, then set
               "blocked by #N" or "depends on #N" while #N (same repo) is still an open issue or PR. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
-  Ready       open issue with an assignee
+  Ready       open issue with an assignee and a spec signal (#444): opened by the owner, or a human
+              other than the assignee has commented (bot comments and nudges excluded)
   Backlog     any other open issue
 Writes only when a card differs. It never edits labels, issues or PRs.
 Environment: GH_TOKEN (App token, Organization Projects: read and write), ORG (hothsys),
@@ -169,6 +170,22 @@ def open_blockers(issue, open_nums):
     return found
 
 
+def has_spec_signal(issue):
+    """Ready needs more than assignment (#444): the owner filed the issue, or at least one
+    human other than the assignee has commented. Bot comments and nudges do not count."""
+    if (issue.get("author") or {}).get("login") == BOSS:
+        return True
+    assignees = {a["login"] for a in issue["assignees"].get("nodes", [])}
+    for c in issue["comments"]["nodes"]:
+        login = (c.get("author") or {}).get("login") or ""
+        if not login or login.endswith("[bot]") or login in assignees:
+            continue
+        if NUDGE_MARK in (c.get("body") or ""):
+            continue
+        return True
+    return False
+
+
 def lane_for_issue(issue, branches, open_nums=frozenset()):
     if issue["state"] != "OPEN":
         return "Done"
@@ -184,7 +201,7 @@ def lane_for_issue(issue, branches, open_nums=frozenset()):
     if assigned and issue["number"] in branches:
         return "In Progress"
     if assigned:
-        return "Ready"
+        return "Ready" if has_spec_signal(issue) else "Backlog"
     return "Backlog"
 
 
@@ -219,7 +236,7 @@ REPOS = """query($org:String!,$after:String){organization(login:$org){repositori
  pageInfo{hasNextPage endCursor} nodes{name}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issues(states:OPEN,first:100){nodes{id number state body comments(last:20){nodes{body}} assignees{totalCount} labels(first:30){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state body author{login} comments(last:20){nodes{body author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
  pullRequests(states:OPEN,first:100){nodes{id number state isDraft latestReviews(first:10){nodes{state}}}}}}"""
 ADD = (

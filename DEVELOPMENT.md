@@ -49,7 +49,6 @@ The HothSys Operations board mirrors GitHub state. Nobody moves cards by hand. T
 
 Anti-flip protection: a card re-moves only when its evidence changed; a move back to the previous lane waits 60 minutes; at 3 moves in 24 hours the card holds and the digest flags it. Moves into Blocked always land.
 
-> The spec-signal part of the Ready rule is agreed today and ships with a companion change to the board script; until then the script treats assignment alone as Ready.
 
 ## 4. Design review before the PR
 
