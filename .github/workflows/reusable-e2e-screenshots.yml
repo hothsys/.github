@@ -53,6 +53,7 @@ on:
 
 jobs:
   e2e-screenshots:
+    timeout-minutes: 20
     runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read

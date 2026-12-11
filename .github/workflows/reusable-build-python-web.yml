@@ -34,6 +34,7 @@ on:
 
 jobs:
   build:
+    timeout-minutes: 20
     runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read

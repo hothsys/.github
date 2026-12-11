@@ -21,6 +21,7 @@ on:
 
 jobs:
   sweep:
+    timeout-minutes: 30
     name: admiral-worlock-sweep
     if: inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
@@ -115,6 +116,7 @@ jobs:
         run: python3 .chief-src/.github/scripts/chief.py priority --repo "$GITHUB_REPOSITORY" --auto-low || echo "::warning::auto-low pass failed; skipped, not blocking the sweep"
 
   backlog:
+    timeout-minutes: 30
     name: admiral-worlock-backlog
     if: inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
@@ -292,6 +294,7 @@ jobs:
           retention-days: 1
 
   backlog-post:
+    timeout-minutes: 10
     name: admiral-worlock-backlog-post
     needs: backlog
     if: always() && needs.backlog.result != 'skipped' && needs.backlog.result != 'cancelled'

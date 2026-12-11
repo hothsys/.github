@@ -19,6 +19,7 @@ env:
 
 jobs:
   move-tag:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: write

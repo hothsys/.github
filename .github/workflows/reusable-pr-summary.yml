@@ -35,6 +35,7 @@ on:
         required: true
 jobs:
   summary:
+    timeout-minutes: 10
     # Skip fork PRs: they get no secrets and a read-only token, so the run
     # would only fail. Summarize them by hand through workflow_dispatch.
     #
