@@ -36,6 +36,7 @@ jobs:
           permission-contents: write
           permission-issues: write
           permission-pull-requests: read
+          permission-actions: write
 
       # opencode needs a git repo at the workspace root. Check out the caller repo
       # FIRST: this checkout empties the workspace, so it must come before the
@@ -69,6 +70,13 @@ jobs:
           BOT_LOGIN: admiral-worlock[bot]
           AGENT_LOGINS: ${{ vars.INSTINCT_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief.py conflicts
+
+      - name: Re-dispatch gate runs that failed on infrastructure
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          REPO: ${{ github.repository }}
+          BOT_LOGIN: admiral-worlock[bot]
+        run: python3 .chief-src/.github/scripts/chief.py gatewatch
 
       - name: Tell assignees when their blockers are done
         env:
