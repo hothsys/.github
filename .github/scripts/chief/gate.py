@@ -9,8 +9,8 @@ For each open pull request it checks, with plain GitHub data:
   - are the reviewers going back and forth too long?
 Then it (a) keeps ONE report comment up to date, (b) sets risk labels, and in stage 2
 (c) sets the commit status "chief-of-staff" and (d) merges risk:low PRs that are fully green.
-Dependency-bot PRs (dependabot, renovate) need no peer approval: at stage 2 they merge
-when CI is passing, the bump is patch or minor, and risk is not high; majors stay human.
+Qualifying dependency-bot PRs may merge without peer approval when the checked head is
+low-risk, CI is passing, and the bump is patch or minor. Other bumps use normal review.
 The bump comes from the title ("from A to B"); for a grouped PR it is read from the manifest diff instead.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
@@ -67,7 +67,7 @@ LOW_GLOBS = [
     "**/.gitignore",
 ]
 DOCS_GLOBS = ["docs/**", "**/docs/**", "**/*.md"]  # docs-only PRs may merge with no CI checks
-# Stage 3 (#440): dependency manifests and lockfiles for the bot-low rule. A new
+# Dependency manifests and lockfiles for the bot-low rule. A new
 # ecosystem needs adding here or its bumps never classify low.
 DEP_MANIFEST_GLOBS = [
     "**/package.json",
@@ -375,22 +375,26 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     head = pr["head"]["sha"]
     labels = [label["name"] for label in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
-    actions_bump = (
-        dep_bot and bool(files) and all(f.startswith(".github/workflows/") for f in files)
-    )
-    globs = [g for g in HIGH_GLOBS if g != ".github/**"] if actions_bump else HIGH_GLOBS
-    risk, risk_reasons = risk_of(files, lines, labels, owner_globs, globs)
-    if actions_bump:
-        risk_reasons.append("dependabot actions bump, touches only .github/workflows")
+    risk, risk_reasons = risk_of(files, lines, labels, owner_globs)
     if (
-        cfg["stage"] == "3"
-        and dep_bot
+        dep_bot
+        and risk == "medium"
+        and "labeled risk:medium" not in risk_reasons
         and files
+        and len(files) <= LOW_MAX_FILES
+        and lines <= LOW_MAX_LINES
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
     ):
-        # #440 point 5: a bot diff limited to manifests/lockfiles is low; this feeds the
-        # normal condition list below (no bypass), so the bump-parse gate still applies.
-        risk, risk_reasons = "low", ["dependency manifests/lockfiles only (stage-3 bot rule)"]
+        risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
+    dependency_exception = (
+        dep_bot
+        and pr.get("_verified_dependency_head") == head
+        and bool(files)
+        and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
+        and cfg["stage"] in ("2", "3")
+        and risk == "low"
+        and bump in ("patch", "minor")
+    )
     latest = latest_reviews(reviews, author, cfg["bot"], cfg["approvers"])
     approved_now = [
         login
@@ -431,7 +435,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         state, why = "failure", "changes requested by " + ", ".join(sorted(changes))
     elif ci == "failing" and not advisory_only:
         state, why = "failure", "CI is failing"
-    elif not approved_now and not dep_bot:
+    elif not approved_now and not dependency_exception:
         state = "pending"
         why = "waiting for a peer approval on the latest commit" + (
             " (the approval is for an older commit)" if approved_old else ""
@@ -440,7 +444,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         state, why = "pending", f"{unresolved:d} unresolved review thread(s)"
     elif ci == "pending":
         state, why = "pending", "CI is still running"
-    elif dep_bot:
+    elif dependency_exception:
         state = "success"
         why = (
             (
@@ -475,30 +479,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     if escalate:
         action = "escalate"
     elif state == "success" and dep_bot:
-        if (
-            cfg["stage"] == "2"
-            and (bump in ("patch", "minor") or (bump == "major" and actions_bump))
-            and risk != "high"
-            and ci == "passing"
-            and not held
-        ):
-            action = "merge"
-        elif (
-            cfg["stage"] == "3"
-            and (
-                (risk == "low" and bump in ("patch", "minor"))
-                or (bump == "major" and actions_bump and risk != "high")
-            )
-            and ci == "passing"
-            and not held
-        ):
-            # Stage 3 (#440): explicit auto-approve + merge, scoped dependabot/renovate + risk:low.
-            # Reaching success means no changes requested and no unresolved threads. Majors stay
-            # human except the existing Actions-major carve-out.
-            action = "merge"
-            auto3 = True
-        else:
-            action = "wait_human"
+        action = "merge" if dependency_exception and ci == "passing" and not held else "wait_human"
+        auto3 = action == "merge" and cfg["stage"] == "3"
     elif state == "success":
         docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
         if (
@@ -530,9 +512,9 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         "advisory_only": advisory_only,
         "advisory_failures": advisory_failures,
         "dep_bot": dep_bot,
+        "dependency_exception": dependency_exception,
         "bump": bump,
         "bump_src": bump_src,
-        "actions_bump": actions_bump,
         "action": action,
         "ci": ci,
         "unresolved": unresolved,
@@ -588,13 +570,20 @@ def next_step_text(d, stage):
     if d["action"] == "merge":
         return "Admiral Worlock will merge this one (risk:low, everything green)."
     if d["action"] == "wait_human" and d.get("dep_bot"):
-        if d["bump"] == "major" and not d.get("actions_bump"):
+        if d["bump"] == "major":
             return "Major version bump: a human merges."
         if d["bump"] is None and d["ci"] == "passing":
             return "The version bump could not be parsed: a human merges."
         if d["ci"] != "passing":
             return "Waiting on green CI before this dependency bump can merge."
         return "Ready for a human to press Merge."
+    if (
+        d.get("dep_bot")
+        and d["state"] == "pending"
+        and not d["dependency_exception"]
+        and not d["approved_by"]
+    ):
+        return "Waiting for independent approval on the latest commit."
     if d["action"] == "escalate":
         return (
             "The reviewers disagree on the latest commit."
@@ -691,7 +680,7 @@ def report_body(d, stage):
     approval = (
         ("yes, by " + ", ".join(d["approved_by"]))
         if d["approved_by"]
-        else ("not needed (dependency bot)" if d.get("dep_bot") else "not yet")
+        else ("not needed (dependency bot)" if d.get("dependency_exception") else "not yet")
     )
     lines = [
         MARK_REPORT,
@@ -748,6 +737,22 @@ def report_body(d, stage):
 
 
 # ---------- talking to GitHub ----------
+def verified_dependency_head(pr, commits):
+    """Require the checked head and GitHub-linked identities, not git display names."""
+    login = pr["user"]["login"]
+    head = pr["head"]["sha"]
+    if not commits or len(commits) != pr.get("commits") or commits[-1].get("sha") != head:
+        return None
+    if all(
+        (c.get("author") or {}).get("login") == login
+        and (c.get("committer") or {}).get("login") in (login, "web-flow")
+        and ((c.get("commit") or {}).get("verification") or {}).get("verified") is True
+        for c in commits
+    ):
+        return head
+    return None
+
+
 def collect(repo, number, cfg):
     pr = api(f"repos/{repo}/pulls/{number:d}")
     if pr["state"] != "open" or pr.get("draft"):
@@ -760,6 +765,10 @@ def collect(repo, number, cfg):
     files = [f["filename"] for f in entries]
     if pr["user"]["login"] in DEPENDENCY_BOTS:
         pr["_patches"] = [{"filename": f["filename"], "patch": f.get("patch")} for f in entries]
+        commits = api(f"repos/{repo}/pulls/{number:d}/commits?per_page=100", paginate=True)
+        pr["_verified_dependency_head"] = verified_dependency_head(pr, commits)
+        if len(files) != pr.get("changed_files"):
+            pr["_verified_dependency_head"] = None
     reviews = api(f"repos/{repo}/pulls/{number:d}/reviews?per_page=100", paginate=True)
     owner, name = repo.split("/")
     q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}"
@@ -784,6 +793,18 @@ def collect(repo, number, cfg):
     sha = pr["head"]["sha"]
     check_runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True)
     statuses = api(f"repos/{repo}/commits/{sha}/status?per_page=100", paginate=True)
+    if pr["user"]["login"] in DEPENDENCY_BOTS:
+        latest = api(f"repos/{repo}/pulls/{number:d}")
+        if (
+            latest["state"] != "open"
+            or latest.get("draft")
+            or latest["head"]["sha"] != sha
+            or latest["base"]["sha"] != pr["base"]["sha"]
+            or latest["title"] != pr["title"]
+            or {label["name"] for label in latest.get("labels", [])}
+            != {label["name"] for label in pr.get("labels", [])}
+        ):
+            return None, "dependency PR changed while checking; wait for a fresh run"
     owners_txt = ""
     r = subprocess.run(
         [
@@ -946,7 +967,7 @@ def apply(repo, d, stage, dry, cfg):
         )
         if d["action"] == "merge":
             time.sleep(3)
-            if d.get("dep_bot"):
+            if d.get("dependency_exception"):
                 try:
                     done = (
                         api(f"repos/{repo}/pulls/{n:d}/reviews?per_page=100", paginate=True) or []
@@ -971,6 +992,7 @@ def apply(repo, d, stage, dry, cfg):
                         )
                 except RuntimeError as e:
                     print(f"approve PR #{n:d}: not approved: {e}")
+                    return
             r = subprocess.run(
                 [
                     "gh",

@@ -75,23 +75,23 @@ check("title downgrade keeps the old reading", g.parse_bump("Bump x from 2.0.0 t
 GREEN = [{"name": "test", "status": "completed", "conclusion": "success"}]
 cfg = {"stage": "2", "bot": "admiral-worlock[bot]", "approvers": set(), "agents": set()}
 def decide(title, entries, ci=GREEN, files=None):
-    pr = {"number": 75, "title": title, "user": {"login": "dependabot[bot]"}, "head": {"sha": "e88c490"}, "labels": [],
+    pr = {"number": 75, "title": title, "user": {"login": "dependabot[bot]"}, "head": {"sha": "e88c490"}, "_verified_dependency_head": "e88c490", "labels": [],
           "additions": 33, "deletions": 33, "mergeable_state": "clean", "_patches": entries}
     return g.decide(pr, files or [e["filename"] for e in entries], [], 0, ci, [], [], cfg)
 GROUP = "build(deps-dev): bump the minor-and-patch group with 4 updates"
 d = decide(GROUP, delta75)
-check("delta#75: merge", (d["action"], d["bump"], d["risk"]), ("merge", "minor", "medium"))
+check("delta#75: merge", (d["action"], d["bump"], d["risk"]), ("merge", "minor", "low"))
 check("delta#75: says it read the diff", "read from the diff" in d["why"], True)
 d = decide(GROUP, pkg(("a", "^1.0.0", "^2.0.0")))
-check("grouped with a major: human, as for any major", (d["action"], d["bump"]), ("wait_human", "major"))
-check("major message unchanged", g.next_step_text(d, "2"), "Major version bump: a human merges.")
+check("grouped with a major: human, as for any major", (d["action"], d["bump"]), ("wait", "major"))
+check("major message unchanged", g.next_step_text(d, "2"), "Waiting for independent approval on the latest commit.")
 d = decide(GROUP, [LOCK])
-check("grouped, unparseable: human", (d["action"], d["bump"]), ("wait_human", None))
-check("unparseable message unchanged", g.next_step_text(d, "2"), "The version bump could not be parsed: a human merges.")
+check("grouped, unparseable: human", (d["action"], d["bump"]), ("wait", None))
+check("unparseable message unchanged", g.next_step_text(d, "2"), "Waiting for independent approval on the latest commit.")
 d = decide(GROUP, delta75, ci=[{"name": "test", "status": "completed", "conclusion": "failure"}])
 check("grouped minor but CI failing: no merge", d["action"], "wait")
 d = decide(GROUP, delta75, files=[".github/workflows/x.yml", "package.json"])
-check("grouped minor touching a sensitive path: risk high, human", (d["risk"], d["action"]), ("high", "wait_human"))
+check("grouped minor touching a sensitive path: risk high, human", (d["risk"], d["action"]), ("high", "wait"))
 d = decide("chore(deps): update uv requirement from >=0.13.10 to >=0.13.12", pip)
 check("single bump still read from the title", (d["bump"], d["bump_src"], d["action"]), ("patch", "title", "merge"))
 
