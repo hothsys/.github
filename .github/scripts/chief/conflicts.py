@@ -182,6 +182,10 @@ def main():
             branch = pr["head"]["ref"]
             base = pr["base"]["ref"]
             if author in agents:
+                if dry:
+                    print(f"#{n:d}: would attempt rebase of {branch} on {base} for @{author}")
+                    sent += 1
+                    continue
                 ok, files = try_rebase(repo, branch, base, head)
                 if ok:
                     body = rebase_text(author, branch, head, base)

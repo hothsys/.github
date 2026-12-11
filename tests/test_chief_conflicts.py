@@ -100,7 +100,7 @@ check("a gh failure mid-run skips that PR and goes on", (len(posted), "#7: error
 
 # --- #515: agent-authored conflicted PRs get a rebase attempt, others a notice ---
 
-def run_main_with_rebase(prs, details, comments_by_issue, rebase_results):
+def run_main_with_rebase(prs, details, comments_by_issue, rebase_results, dry=False):
     posted = []
     calls = []
     def fake_gh(args, check=True):
@@ -119,7 +119,7 @@ def run_main_with_rebase(prs, details, comments_by_issue, rebase_results):
     buf = io.StringIO()
     try:
         c.gh, c.api_list, c.try_rebase = fake_gh, fake_api_list, fake_rebase
-        sys.argv = ["chief.py conflicts"]
+        sys.argv = ["chief.py conflicts"] + (["--dry-run"] if dry else [])
         os.environ["REPO"] = "o/r"
         os.environ["AGENT_LOGINS"] = "mindfazer"
         with redirect_stdout(buf):
@@ -131,6 +131,10 @@ def run_main_with_rebase(prs, details, comments_by_issue, rebase_results):
 
 agent_pr = pr(number=9, head="fedcba", author="mindfazer")
 human_pr = pr(number=10, head="111aaa", author="vetch")
+
+posted, out, calls = run_main_with_rebase([agent_pr], {9: DIRTY}, {}, {}, dry=True)
+check("dry run never rebases or posts", (calls, posted), ([], []))
+check("dry run reports the planned rebase", "would attempt rebase" in out, True)
 
 posted, out, calls = run_main_with_rebase([agent_pr], {9: DIRTY}, {}, {})
 check("agent-authored conflicted PR gets a rebase attempt", len(calls), 1)
