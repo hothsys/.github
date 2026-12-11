@@ -150,6 +150,8 @@ Multi-stack repos need nothing extra: the workflow runs each linter on the match
 
 ### Security audit
 
+The audit fires three ways only (#492): a twice-daily schedule staggered per repo, a push to main that touches the repo's dependency manifest (the caller's `paths:` list, for example requirements.txt or .github/workflows/** in this repo), and manual dispatch. Nothing else fires it, and a new repo's caller must follow the same three triggers.
+
 Every repo runs the org's shared CVE audit daily. It scans every dependency manifest and lockfile with [osv-scanner](https://google.github.io/osv-scanner/) against the OSV.dev database (PyPI, npm, Maven Central, GitHub Actions, ...), opens one `Security audit` issue when it finds known vulnerabilities, keeps that issue updated, and closes it when the repo scans clean.
 
 **Adding it to a repo** takes one workflow file at `.github/workflows/security-audit.yml`:
@@ -160,6 +162,10 @@ on:
   schedule:
     - cron: 'MM HH * * *'  # daily; stagger the time per repo
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - requirements.txt  # the repo's dependency manifest
 jobs:
   audit:
     uses: hothsys/.github/.github/workflows/reusable-security-audit.yml@v2

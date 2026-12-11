@@ -110,9 +110,16 @@ jobs:
               owner, repo, pull_number: prNumber, per_page: 100,
             });
 
+            if (pr.changed_files > files.length) {
+              core.warning(`PR changes ${pr.changed_files} files but only the first ${files.length} were fetched; the summary covers a subset.`);
+            }
             const skipDirs = ['.github/', '.circleci/', '.gitlab/'];
             const appFiles = files.filter(f => !skipDirs.some(d => f.filename.startsWith(d)));
-            const diffParts = (appFiles.length ? appFiles : files).slice(0, 12).map(f => {
+            const diffPool = appFiles.length ? appFiles : files;
+            if (diffPool.length > 12) {
+              core.warning(`Diff truncated: ${diffPool.length} files qualify but only the first 12 reach the model.`);
+            }
+            const diffParts = diffPool.slice(0, 12).map(f => {
               const patch = (f.patch || '').slice(0, 1500);
               return `--- ${f.filename} (${f.status}, +${f.additions}/-${f.deletions})\n${patch}`;
             });

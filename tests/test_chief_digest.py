@@ -54,6 +54,15 @@ d.api = fake_api({"repos/o/r/actions/runs": [runs], "repos/o/r": [{"default_bran
 got = d.failing_checks("o/r")
 check("failing: newest run per workflow decides", sorted(g[0].split(" failed")[0] for g in got), ["Lint", "Security Audit"])
 check("failing: run link is kept", sorted(g[1] for g in got), ["https://x/run/1", "https://x/run/3"])
+runs2 = {"workflow_runs": [
+    {"name": "Build", "conclusion": "failure", "created_at": iso(3), "html_url": "https://x/run/10"},
+    {"name": "Build", "conclusion": "failure", "created_at": iso(27), "html_url": "https://x/run/9"},
+    {"name": "Build", "conclusion": "success", "created_at": iso(51), "html_url": "https://x/run/8"},
+]}
+d.api = fake_api({"repos/o/r/actions/runs": [runs2], "repos/o/r": [{"default_branch": "main"}]})
+got2 = d.failing_checks("o/r")
+check("failing: a repeat failure is an alert", "2 runs in a row" in got2[0][0] and "needs a look" in got2[0][0], True)
+check("failing: the alert keeps the newest link", got2[0][1], "https://x/run/10")
 d.api = fake_api({"repos/o/r": [{"default_branch": "main"}], "repos/o/r/actions/runs": [{"workflow_runs": []}]})
 check("failing: no runs means nothing failing", d.failing_checks("o/r"), [])
 d.api = fake_api({"repos/o/r": RuntimeError("boom")})
