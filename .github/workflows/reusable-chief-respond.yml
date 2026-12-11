@@ -32,6 +32,9 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
       - env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
@@ -63,6 +66,9 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
       # Run the gate script from THIS repo at the commit the caller pinned (v2 tag),
       # scoped to this one PR, like reusable-chief-gate.yml does for all open PRs.
       - uses: actions/checkout@v6
@@ -240,6 +246,9 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
       - name: Hand over to a human if the cap is hit
         if: needs.respond.outputs.guard_ok == 'false'
         env:

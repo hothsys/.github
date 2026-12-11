@@ -28,7 +28,13 @@ jobs:
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
-        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}", owner: hothsys }
+        with:
+          client-id: "${{ vars.APP_CLIENT_ID }}"
+          private-key: "${{ secrets.APP_PRIVATE_KEY }}"
+          owner: hothsys
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
 
       # opencode needs a git repo at the workspace root. Check out the caller repo
       # FIRST: this checkout empties the workspace, so it must come before the
@@ -294,7 +300,11 @@ jobs:
     steps:
       - id: chief
         uses: actions/create-github-app-token@v3
-        with: { client-id: "${{ vars.APP_CLIENT_ID }}", private-key: "${{ secrets.APP_PRIVATE_KEY }}" }
+        with:
+          client-id: "${{ vars.APP_CLIENT_ID }}"
+          private-key: "${{ secrets.APP_PRIVATE_KEY }}"
+          permission-contents: read
+          permission-issues: write
       # A fresh runner and a fresh checkout of the pinned scripts: nothing the model touched.
       - uses: actions/checkout@v6
         with:
