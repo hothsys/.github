@@ -296,17 +296,6 @@ def _classify(a, b, strict=False):
     return "patch"
 
 
-def parse_bump(title):
-    """Semver delta of a dependency-bot title ("... from A to B ..."). Returns
-    "major", "minor", "patch" or None when the versions cannot be parsed."""
-    m = re.search(
-        r"from\s+\D*([0-9][0-9A-Za-z.\-+]*)\s+to\s+\D*([0-9][0-9A-Za-z.\-+]*)", title or ""
-    )
-    if not m:
-        return None
-    return _classify(m.group(1), m.group(2))
-
-
 LOCKFILES = {
     "package-lock.json",
     "npm-shrinkwrap.json",
