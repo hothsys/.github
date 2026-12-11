@@ -32,10 +32,13 @@ check("runner death matches", g.matched_infra("The runner has received a shutdow
 check("a test failure does not match", g.matched_infra("FAILED tests/test_x.py::test_y - assert 1 == 2"), None)
 check("a review state does not match", g.matched_infra("changes requested by vetch"), None)
 
-# latest_failed_per_pr: newest per PR, PR-less runs dropped
+# latest_failed_per_pr: newest per PR, PR-less runs dropped, newer run wins
 runs = [run(30, pr=7), run(20, pr=7), run(25), run(10, pr=9)]
-by_pr = g.latest_failed_per_pr(runs)
+by_pr = g.latest_failed_per_pr(runs, runs)
 check("one run per PR, the newest", {k: v["id"] for k, v in by_pr.items()}, {7: 30, 9: 10})
+recovered = [run(31, pr=7, conclusion="success")]
+by_pr = g.latest_failed_per_pr(runs, recovered + runs)  # API order: newest first
+check("a newer successful run suppresses the re-dispatch", {k: v["id"] for k, v in by_pr.items()}, {9: 10})
 
 # already_handled: one re-dispatch per failed run
 marked = [{"user": {"login": BOT}, "body": g.MARK % 30 + "\n..."}]
@@ -60,7 +63,7 @@ def run_main(runs, logs, comments_by_issue):
             posted.append(args[-1]); return ""
         return ""
     def fake_api_list(path):
-        if "status=failure" in path: return runs
+        if "/runs?" in path: return runs
         return comments_by_issue.get(int(path.split("/")[4]), [])
     old = (g.gh, g.api_list, sys.argv, dict(os.environ))
     buf = io.StringIO()
