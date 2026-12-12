@@ -20,14 +20,24 @@ jobs:
     timeout-minutes: 10
     if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
+    environment: board-automation
     permissions:
       contents: read
     steps:
+      - name: Check board credential configuration
+        env:
+          BOARD_CREDENTIAL: ${{ secrets.BOARD_AUTOMATION_APP_KEY }}
+        shell: bash
+        run: |
+          if [[ -z "$BOARD_CREDENTIAL" ]]; then
+            echo '::error::Board credential is not configured in the board environment.'
+            exit 1
+          fi
       - id: chief
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.BOARD_AUTOMATION_APP_KEY }}
           owner: hothsys
           permission-organization-projects: write
           permission-issues: read
