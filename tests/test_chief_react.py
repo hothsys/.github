@@ -271,6 +271,37 @@ check(
     ["Merged on the Boss's rocket reaction.\n\n## Action Items\nNone"],
 )
 
+
+# Legacy pending entries queued before head recording fail closed.
+def run_pending_legacy():
+    fake = FakeAPI("ccc333")
+    state = {"seen": {"99": 1}, "pending_merges": {"9": {"reaction_id": 99, "at": 1}}}
+    out = io.StringIO()
+    with (
+        patch.object(cr, "api", side_effect=fake),
+        patch.object(
+            cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")
+        ) as cli,
+        patch.object(cr, "load_state", return_value=state),
+        patch.object(cr, "save_state", side_effect=lambda saved: state.update(saved)),
+        redirect_stdout(out),
+    ):
+        cr.run()
+    return state, fake, cli, out.getvalue()
+
+
+state, fake, cli, text = run_pending_legacy()
+check("legacy pending without a recorded head never calls merge", cli.call_count, 0)
+check("legacy pending entry is dropped", state["pending_merges"], {})
+check("legacy pending says why", "predates head recording" in text, True)
+check(
+    "legacy pending asks for a fresh decision",
+    fake.commented,
+    [
+        "This merge was queued before the reviewed head was recorded, so there is no commit on record to merge safely. React again on the current head to approve it.\n\n## Action Items\nNone"
+    ],
+)
+
 if fails:
     sys.exit(1)
 print("all react tests passed")
