@@ -1,0 +1,67 @@
+name: PR dependency audit (reusable)
+on:
+  workflow_call:
+
+jobs:
+  scan:
+    name: PR dependency audit (advisory)
+    if: github.event_name == 'pull_request' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install verified OSV-Scanner
+        id: install
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          scanner="$RUNNER_TEMP/osv-scanner"
+          curl -fsSL --max-time 60 https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$scanner"
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $scanner" | sha256sum -c -
+          chmod +x "$scanner"
+      - name: Report advisory result
+        env:
+          SCANNER_READY: ${{ steps.install.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/pr-osv-report.md"
+          echo '## PR dependency audit (advisory)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Known advisories in supported dependency files only. This run does not assess the application or change audit issues.' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SCANNER_READY" != success ]; then
+            echo '::warning::Dependency audit unavailable: scanner installation failed.'
+            echo 'Result: scanner unavailable. No clean result.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          code=0
+          # Only read the checkout as data: do not build or run PR code, or resolve new dependencies.
+          "$RUNNER_TEMP/osv-scanner" scan source --recursive --no-call-analysis=go --no-resolve \
+            --format markdown --output-file "$report" . > "$RUNNER_TEMP/pr-osv.log" 2>&1 || code=$?
+          case "$code" in
+            0) echo 'Result: no known advisories reported for supported dependencies.' >> "$GITHUB_STEP_SUMMARY" ;;
+            1)
+              echo '::warning::Known dependency advisories found. See the PR dependency audit job summary.'
+              echo 'Result: findings. Review the affected dependencies before merging.' >> "$GITHUB_STEP_SUMMARY"
+              printf '\n' >> "$GITHUB_STEP_SUMMARY"
+              if [ -s "$report" ]; then
+                # Avoid exceeding GitHub's job-summary size limit.
+                head -c 100000 "$report" >> "$GITHUB_STEP_SUMMARY"
+                printf '\n' >> "$GITHUB_STEP_SUMMARY"
+                if [ "$(wc -c < "$report")" -gt 100000 ]; then
+                  echo 'Report truncated at 100000 bytes.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+              else
+                echo 'The scanner did not produce report details.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+            128) echo 'Result: not applicable. No supported dependency packages detected; this is not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              echo "::warning::Dependency audit unavailable: scanner exited with code $code."
+              echo "Result: scanner error (exit $code). No clean result." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
