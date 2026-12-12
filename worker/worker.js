@@ -165,6 +165,7 @@ export default {
 			(async () => {
 				const digest = event.cron === "0 12 * * *";
 				const token = await installationToken(env);
+				ctx.waitUntil(dispatchBoardSweep(event, env, token));
 				const all = (
 					await (
 						await gh(token, "/installation/repositories?per_page=100")
@@ -253,7 +254,6 @@ export default {
 					);
 					if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
 				}
-				await dispatchBoardSweep(event, env, token);
 			})(),
 		);
 	},
