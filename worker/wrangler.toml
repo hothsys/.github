@@ -4,3 +4,11 @@ compatibility_date = "2026-12-01"
 
 [triggers]
 crons = ["2-57/5 * * * *", "0 12 * * *"]
+
+[[durable_objects.bindings]]
+name = "BOARD_SWEEP_CLAIM"
+class_name = "BoardSweepClaim"
+
+[[migrations]]
+tag = "board-sweep-claim-v1"
+new_sqlite_classes = ["BoardSweepClaim"]
