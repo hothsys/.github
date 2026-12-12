@@ -19,6 +19,7 @@ jobs:
       - name: Board activity sweep
         shell: bash
         env:
+          SWEEP_TOKEN: ${{ github.token }}
           SWEEP_SLOT: ${{ inputs.slot }}
         run: |
           python3 - <<'PY'
@@ -116,6 +117,10 @@ jobs:
               return result
 
           def main():
+              token = os.environ.pop('SWEEP_TOKEN', '')
+              if not token or not re.fullmatch(r'[A-Za-z0-9_]+', token):
+                  return {'state': 'failed', 'attempts': 0, 'items': [],
+                          'warnings': ['Missing or invalid workflow authentication']}
               slot = os.environ.get('SWEEP_SLOT', '')
               now = dt.datetime.now(dt.timezone.utc)
               cutoff = (now - dt.timedelta(hours=25)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -129,6 +134,7 @@ jobs:
                             else 'application/vnd.github+json')
                   req = urllib.request.Request('https://api.github.com' + path + '?' + params,
                           headers={'Accept': accept,
+                                   'Authorization': f'Bearer {token}',
                                    'User-Agent': 'hothsys-board-activity-sweep'})
                   with client.open(req, timeout=10) as res:
                       return json.load(res)
