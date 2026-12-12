@@ -12,6 +12,18 @@ A Cloudflare Worker that runs the chief sweep on a real clock. GitHub's `schedul
 - A repo without the workflow it needs returns 404 and is logged as skipped.
 - A 204 means GitHub accepted the dispatch, not that the run passed. The worker does not poll run status.
 
+## Board activity sweep
+
+The existing scheduler checks the `:12` UTC tick each hour and can dispatch `board-sweep.yml` on `main`. It does not depend on the ordinary repo sweep. Cloudflare only starts the job; GitHub Actions makes the authenticated public-only reads.
+
+- Leave `BOARD_SWEEP_MODE` unset to keep this dispatch off.
+- Set `BOARD_SWEEP_MODE=canary` with `BOARD_SWEEP_CANARY_SLOT=YYYY-MM-DDTHH` for one future UTC hour. The canary uses that hour's `:12` tick and skips deliveries five or more minutes late.
+- Set `BOARD_SWEEP_MODE=hourly` only after reviewing the canary. Unset the mode to stop new dispatches.
+
+The `BOARD_SWEEP_CLAIM` binding uses the SQLite-backed `BoardSweepClaim` Durable Object. Its migration creates the class. The claim is recorded before dispatch, so duplicate or older slots cannot dispatch again. An uncertain response is not retried.
+
+Deployment and activation are separate. Review and approve the protected deploy with the mode unset, then verify the migration and existing scheduler. Separately approve and set one canary slot, check that exactly one matching Actions run on `main` produced its expected summary, then clear the canary settings. Enable hourly mode only after a separate approval.
+
 ## Secrets
 
 Set with `wrangler secret put`, never in the code or this repo:

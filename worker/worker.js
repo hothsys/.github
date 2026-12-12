@@ -79,12 +79,93 @@ const BOARD_MINUTES = new Set([2, 17, 32, 47]);
 // cron is unreliable (issue #369). This replaces the schedule: lines in the callers.
 const GATE_MINUTES = new Set([7, 22, 37, 52]);
 
+// Use an existing tick, without changing any existing Cron Trigger.
+const BOARD_SWEEP_CRON = "2-57/5 * * * *";
+const BOARD_SWEEP_MINUTE = 12;
+
+async function dispatchBoardSweep(
+	event,
+	env,
+	token,
+	now = Date.now(),
+	request = gh,
+) {
+	if (event.cron !== BOARD_SWEEP_CRON || !Number.isFinite(event.scheduledTime))
+		return;
+	const tick = new Date(event.scheduledTime);
+	const age = now - event.scheduledTime;
+	if (tick.getUTCMinutes() !== BOARD_SWEEP_MINUTE || age < 0 || age >= 300_000)
+		return;
+	const hour = tick.toISOString().slice(0, 13);
+	const mode = env.BOARD_SWEEP_MODE;
+	if (
+		mode !== "hourly" &&
+		(mode !== "canary" || env.BOARD_SWEEP_CANARY_SLOT !== hour)
+	)
+		return;
+	// Do not dispatch until an approved, durable, atomic one-per-slot claim is available.
+	if (!env.BOARD_SWEEP_CLAIM) {
+		console.log("board-sweep: skipped; claim binding unavailable");
+		return;
+	}
+	try {
+		const claim = env.BOARD_SWEEP_CLAIM.getByName("board-sweep");
+		const claimed = await claim.fetch(`https://claim.internal/${hour}`, {
+			method: "POST",
+		});
+		if (claimed.status !== 201) return;
+		const response = await request(
+			token,
+			"/repos/hothsys/.github/actions/workflows/board-sweep.yml/dispatches",
+			{
+				method: "POST",
+				redirect: "error",
+				body: JSON.stringify({ ref: "main", inputs: { slot: hour } }),
+			},
+		);
+		console.log(`board-sweep: dispatch HTTP ${response.status}`);
+	} catch {
+		// A request may already have been accepted. Keep the claim; never retry the slot.
+		console.log("board-sweep: dispatch not confirmed; no retry");
+	}
+}
+
+// A single row keeps the highest accepted UTC hour across restarts and deploys.
+export class BoardSweepClaim {
+	constructor(ctx) {
+		this.sql = ctx.storage.sql;
+		this.sql.exec(
+			"CREATE TABLE IF NOT EXISTS sweep_slot (id INTEGER PRIMARY KEY, hour TEXT NOT NULL)",
+		);
+	}
+
+	async fetch(request) {
+		const hour = new URL(request.url).pathname.slice(1);
+		if (
+			request.method !== "POST" ||
+			!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3])$/.test(hour)
+		) {
+			return new Response(null, { status: 400 });
+		}
+		const rows = this.sql
+			.exec(
+				`INSERT INTO sweep_slot (id, hour) VALUES (1, ?)
+			 ON CONFLICT(id) DO UPDATE SET hour = excluded.hour
+			 WHERE excluded.hour > sweep_slot.hour RETURNING hour`,
+				hour,
+			)
+			.toArray();
+		return new Response(null, { status: rows.length === 1 ? 201 : 409 });
+	}
+}
+
 export default {
 	async scheduled(event, env, ctx) {
 		ctx.waitUntil(
 			(async () => {
 				const digest = event.cron === "0 12 * * *";
 				const token = await installationToken(env);
+				ctx.waitUntil(dispatchBoardSweep(event, env, token));
 				const all = (
 					await (
 						await gh(token, "/installation/repositories?per_page=100")
