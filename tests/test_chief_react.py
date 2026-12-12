@@ -118,6 +118,89 @@ with (patch.object(cr.subprocess, "run", side_effect=responses),
 check("rejected comment is a visible failing step", (code, "::error::" in out.getvalue(), "HTTP 422" in out.getvalue()), (1, True, True))
 check("rejected comment does not consume the reaction", (state["seen"], save.called), ({}, False))
 
+
+# A rocket records the exact head it approved, and a later head aborts safely.
+def pr_view(number, sha, state="open", draft=False, mergeable_state="clean"):
+    return {"number": number, "state": state, "draft": draft, "mergeable_state": mergeable_state, "head": {"sha": sha}}
+
+class FakeAPI:
+    def __init__(self, pr_head):
+        self.pr_head = pr_head
+        self.merged = []
+        self.commented = []
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/issues?state=open&per_page=100"):
+            return []
+        if path.endswith("/pulls?state=open&per_page=100"):
+            return [pr_view(9, self.pr_head)]
+        if path.endswith("/issues/9/reactions"):
+            return [rxn(99, "rocket", "hgosalia")]
+        if "/pulls/9" in path and method == "GET" and not path.endswith("/reviews?per_page=100"):
+            return pr_view(9, self.pr_head)
+        if "/pulls?state=open" in path:
+            return [pr_view(9, self.pr_head)]
+        if "/check-runs" in path:
+            return {"check_runs": ok}
+        if path.endswith("/pulls/9/reviews?per_page=100"):
+            return []
+        if path.endswith("/issues/9/comments") and method == "POST":
+            self.commented.append(payload["body"])
+            return {"id": 10}
+        raise AssertionError(path)
+
+def run_pending(reaction_head, latest_head):
+    fake = FakeAPI(latest_head)
+    state = {"seen": {"99": 1}, "pending_merges": {"9": {"reaction_id": 99, "at": 1, "sha": reaction_head}}}
+    out = io.StringIO()
+    with (patch.object(cr, "api", side_effect=fake),
+          patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+          patch.object(cr, "load_state", return_value=state),
+          patch.object(cr, "save_state", side_effect=lambda saved: state.update(saved)),
+          redirect_stdout(out)):
+        cr.run()
+    return state, fake, cli, out.getvalue()
+
+state, fake, cli, text = run_pending("aaa111", "aaa111")
+check("rocket merge needs no approval", fake.commented, ["Merged on the Boss's rocket reaction.\n\n## Action Items\nNone"])
+check("exact head merge matches the reviewed SHA", cli.call_args.args[0][-2:], ["--match-head-commit", "aaa111"])
+
+state, fake, cli, text = run_pending("aaa111", "bbb222")
+check("moved head drops the queued merge", state["pending_merges"], {})
+check("moved head never calls merge", cli.call_count, 0)
+check("moved head says why", "head moved since the rocket" in text, True)
+check("moved head asks for a fresh decision", fake.commented, ["The head changed after the Boss's rocket reaction, so the queued merge was dropped. React again on the current head to approve it.\n\n## Action Items\nNone"])
+
+# A fresh rocket on the new head records it and merges that exact SHA.
+class FreshAPI(FakeAPI):
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/issues/9/reactions"):
+            return [rxn(100, "rocket", "hgosalia")]
+        if path.endswith("/issues/9/comments") and method == "POST":
+            self.commented.append(payload["body"])
+            return {"id": 11}
+        return super().__call__(path, method, payload)
+
+class SecondPending:
+    def __init__(self):
+        self.value = {"seen": {}, "pending_merges": {"9": {"reaction_id": 99, "at": 1, "sha": "aaa111"}}}
+    def load(self):
+        return self.value
+    def save(self, saved):
+        self.value = saved
+
+second = SecondPending()
+fake = FreshAPI("bbb222")
+out = io.StringIO()
+with (patch.object(cr, "api", side_effect=fake),
+      patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+      patch.object(cr, "load_state", side_effect=second.load),
+      patch.object(cr, "save_state", side_effect=second.save),
+      redirect_stdout(out)):
+    cr.run()
+check("fresh rocket merges and clears the stale pending SHA", second.value["pending_merges"], {})
+check("fresh head merges the new reviewed SHA", cli.call_args.args[0][-2:], ["--match-head-commit", "bbb222"])
+check("fresh head merge still needs no approval", fake.commented, ["Merged on the Boss's rocket reaction.\n\n## Action Items\nNone"])
+
 if fails:
     sys.exit(1)
 print("all react tests passed")
