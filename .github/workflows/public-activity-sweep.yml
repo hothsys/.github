@@ -1,0 +1,127 @@
+name: Public activity sweep
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: UTC hour (YYYY-MM-DDTHH)
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: read-only-activity-summary
+  cancel-in-progress: false
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Write public activity summary
+        shell: bash
+        env:
+          SWEEP_SLOT: ${{ inputs.slot }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          def report(read, cutoff, slot, pace):
+              result = {'slot': slot, 'state': 'complete',
+                        'attempts': 0, 'items': [], 'warnings': []}
+              selectors = 'org:hothsys is:public'
+              allowed_urls = set()
+              pending = []
+              searches = [('review', 'is:open is:pr review-requested:mindfazer'),
+                          ('mention', f'is:open mentions:mindfazer updated:>={cutoff}')]
+              seen = {}
+              for kind, query in searches:
+                  try:
+                      if result['attempts']:
+                          pace()
+                      result['attempts'] += 1
+                      data = read('/search/issues', {'q': f'{selectors} {query}', 'per_page': 30})
+                      if data.get('incomplete_results') or data['total_count'] > len(data['items']):
+                          result['warnings'].append(f'{kind}: results incomplete or truncated')
+                      pending.extend((kind, item) for item in data['items'])
+                  except urllib.error.HTTPError as exc:
+                      result['warnings'].append(f'{kind}: HTTP {exc.code}; no retry')
+                      break
+                  except (OSError, ValueError, KeyError, TypeError):
+                      result['warnings'].append(f'{kind}: request or response failed; no retry')
+                      break
+              if pending and not any('no retry' in w for w in result['warnings']):
+                  try:
+                      pace()
+                      result['attempts'] += 1
+                      inventory = read('/orgs/hothsys/repos', {'type': 'public', 'per_page': 100})
+                      if len(inventory) >= 100:
+                          result['warnings'].append('Public repository inventory may be truncated')
+                      allowed_urls = {f"https://api.github.com/repos/{r['full_name']}"
+                                      for r in inventory if r.get('private') is False
+                                      and r.get('visibility') == 'public'
+                                      and r.get('full_name', '').lower() != 'hothsys/audit'
+                                      and re.fullmatch(r'hothsys/[A-Za-z0-9_.-]{1,100}', r.get('full_name', ''))}
+                  except (OSError, KeyError, TypeError, ValueError):
+                      result['warnings'].append('Could not verify public visibility; no item output')
+              for kind, item in pending:
+                  repo_url = item.get('repository_url')
+                  if repo_url not in allowed_urls:
+                      if not result['warnings'] or result['warnings'][-1] != 'One or more items failed public scope validation':
+                          result['warnings'].append('One or more items failed public scope validation')
+                      continue
+                  n = item.get('number')
+                  if type(n) is not int or n < 1 or (kind == 'review' and 'pull_request' not in item):
+                      result['warnings'].append(f'{kind}: invalid item metadata')
+                      continue
+                  repo = repo_url.rsplit('/', 1)[-1]
+                  resource = 'pull' if 'pull_request' in item else 'issues'
+                  key = (repo, n)
+                  row = seen.setdefault(key, {'url': f'https://github.com/hothsys/{repo}/{resource}/{n}',
+                      'signals': []})
+                  if kind not in row['signals']:
+                      row['signals'].append(kind)
+              result['items'] = [row for _, row in sorted(seen.items())]
+              if result['warnings']:
+                  result['state'] = 'partial'
+              return result
+
+          def main():
+              slot = os.environ.get('SWEEP_SLOT', '')
+              now = dt.datetime.now(dt.timezone.utc)
+              cutoff = (now - dt.timedelta(hours=25)).strftime('%Y-%m-%dT%H:%M:%SZ')
+              if slot != now.strftime('%Y-%m-%dT%H'):
+                  return {'state': 'failed', 'attempts': 0, 'items': [],
+                          'warnings': ['Invalid current UTC slot']}
+              client = urllib.request.build_opener(NoRedirect())
+              def read(path, params):
+                  params = urllib.parse.urlencode(params)
+                  req = urllib.request.Request('https://api.github.com' + path + '?' + params,
+                          headers={'Accept': 'application/vnd.github+json',
+                                   'User-Agent': 'hothsys-public-activity-sweep'})
+                  with client.open(req, timeout=10) as res:
+                      return json.load(res)
+              return report(read, cutoff, slot, lambda: time.sleep(30))
+
+          if __name__ == '__main__':
+              data = main()
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+                  f.write('### Public activity sweep\n\n')
+                  f.write(f"State: **{data['state']}**\n\n")
+                  if data['state'] == 'complete' and not data['items']:
+                      f.write('No matches in the completed searches.\n')
+                  for row in data['items']:
+                      labels = ', '.join('review request' if label == 'review' else 'mention' for label in row['signals'])
+                      f.write(f"- <{row['url']}>: {labels}\n")
+              sys.exit(0 if data['state'] == 'complete' else 1)
+          PY
