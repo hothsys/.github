@@ -355,7 +355,7 @@ def section(repo, data, prose, boss):
     sections.append(f"{n}. Dependabot: merged {merged}; waiting {waiting}")
     lines = [
         f"<!-- factory-digest:{name} -->",
-        f"**{name}** | {NOW.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()}",
+        f"**{name}**",
         "",
         *sections,
     ]
