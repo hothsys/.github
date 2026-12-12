@@ -1,4 +1,4 @@
-name: Public activity sweep
+name: Board activity sweep
 on:
   workflow_dispatch:
     inputs:
