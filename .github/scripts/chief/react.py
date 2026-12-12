@@ -166,7 +166,22 @@ def main():
         pr = api(f"repos/{REPO}/pulls/{n}")
         wanted = pending[num_str].get("sha")
         sha = pr["head"]["sha"]
-        if wanted and sha != wanted:
+        if not wanted:
+            # Queued before the rocket recorded the reviewed head: with no SHA on
+            # record, nothing proves the current head is what the Boss approved.
+            print(
+                f"PR #{n}: pending rocket predates head recording; dropping, needs a fresh rocket"
+            )
+            if not DRY:
+                comment(
+                    n,
+                    "This merge was queued before the reviewed head was recorded, so there "
+                    "is no commit on record to merge safely. React again on the current "
+                    "head to approve it.\n\n## Action Items\nNone",
+                )
+                del pending[num_str]
+            continue
+        if sha != wanted:
             print(
                 f"PR #{n}: head moved since the rocket ({wanted[:7]} -> {sha[:7]}); dropping the pending merge"
             )
