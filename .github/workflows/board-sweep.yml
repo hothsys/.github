@@ -129,7 +129,7 @@ jobs:
                             else 'application/vnd.github+json')
                   req = urllib.request.Request('https://api.github.com' + path + '?' + params,
                           headers={'Accept': accept,
-                                   'User-Agent': 'hothsys-public-activity-sweep'})
+                                   'User-Agent': 'hothsys-board-activity-sweep'})
                   with client.open(req, timeout=10) as res:
                       return json.load(res)
               return report(read, cutoff, slot, lambda: time.sleep(30))
@@ -137,7 +137,7 @@ jobs:
           if __name__ == '__main__':
               data = main()
               with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
-                  f.write('### Hourly sweep\n\n')
+                  f.write('### Board activity sweep\n\n')
                   if data['state'] == 'partial':
                       f.write('Sweep incomplete. The list may be missing items.\n\n')
                   elif data['state'] == 'failed':
