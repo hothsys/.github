@@ -93,27 +93,40 @@ async function dispatchBoardSweep(
 	if (event.cron !== BOARD_SWEEP_CRON || !Number.isFinite(event.scheduledTime))
 		return;
 	const tick = new Date(event.scheduledTime);
-	const age = now - event.scheduledTime;
-	if (tick.getUTCMinutes() !== BOARD_SWEEP_MINUTE || age < 0 || age >= 300_000)
-		return;
-	const hour = tick.toISOString().slice(0, 13);
+	if (tick.getUTCMinutes() !== BOARD_SWEEP_MINUTE) return;
 	const mode = env.BOARD_SWEEP_MODE;
-	if (
-		mode !== "hourly" &&
-		(mode !== "canary" || env.BOARD_SWEEP_CANARY_SLOT !== hour)
-	)
-		return;
-	// Do not dispatch until an approved, durable, atomic one-per-slot claim is available.
-	if (!env.BOARD_SWEEP_CLAIM) {
-		console.log("board-sweep: skipped; claim binding unavailable");
+	if (mode !== "hourly" && mode !== "canary") return;
+	const hour = tick.toISOString().slice(0, 13);
+	const outcome = (result, status) => {
+		console.log(
+			JSON.stringify({ event: "board-sweep", slot: hour, result, status }),
+		);
+	};
+	const age = now - event.scheduledTime;
+	if (age < 0 || age >= 300_000) {
+		outcome(age < 0 ? "skip-early" : "skip-stale");
 		return;
 	}
+	if (mode === "canary" && env.BOARD_SWEEP_CANARY_SLOT !== hour) {
+		outcome("skip-canary-slot-mismatch");
+		return;
+	}
+	// Do not dispatch until an approved, durable, atomic one-per-slot claim is available.
+	if (!env.BOARD_SWEEP_CLAIM) {
+		outcome("skip-claim-binding-missing");
+		return;
+	}
+	let stage = "claim";
 	try {
 		const claim = env.BOARD_SWEEP_CLAIM.getByName("board-sweep");
 		const claimed = await claim.fetch(`https://claim.internal/${hour}`, {
 			method: "POST",
 		});
-		if (claimed.status !== 201) return;
+		if (claimed.status !== 201) {
+			outcome("skip-claim-not-granted", claimed.status);
+			return;
+		}
+		stage = "dispatch";
 		const response = await request(
 			token,
 			"/repos/hothsys/.github/actions/workflows/board-sweep.yml/dispatches",
@@ -123,10 +136,10 @@ async function dispatchBoardSweep(
 				body: JSON.stringify({ ref: "main", inputs: { slot: hour } }),
 			},
 		);
-		console.log(`board-sweep: dispatch HTTP ${response.status}`);
+		outcome("dispatch-response", response.status);
 	} catch {
 		// A request may already have been accepted. Keep the claim; never retry the slot.
-		console.log("board-sweep: dispatch not confirmed; no retry");
+		outcome(stage === "claim" ? "claim-error" : "dispatch-unconfirmed");
 	}
 }
 
