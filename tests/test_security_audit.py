@@ -168,5 +168,60 @@ class ReportStep(unittest.TestCase):
         self.assertNotIn("matching Dependabot PR when one exists", body)
 
 
+class AdvisoryScan(unittest.TestCase):
+    def run_advisory(self, code, ready="success"):
+        workflow = WORKFLOW.with_name("reusable-pr-security-audit.yml").read_text()
+        block = workflow.split("      - name: Report advisory result\n", 1)[1]
+        script = "\n".join(line[10:] for line in block.split("        run: |\n", 1)[1].splitlines())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scanner = root / "osv-scanner"
+            scanner.write_text(
+                "#!/bin/bash\n"
+                "[[ $* == *--no-call-analysis=go* && $* == *--no-resolve* ]] || exit 125\n"
+                'printf "Synthetic advisory table\\n" > "$RUNNER_TEMP/pr-osv-report.md"\n'
+                f"exit {code}\n"
+            )
+            scanner.chmod(0o755)
+            summary = root / "summary"
+            result = subprocess.run(
+                ["bash", "-c", script],
+                env={**os.environ, "RUNNER_TEMP": directory, "GITHUB_STEP_SUMMARY": str(summary), "SCANNER_READY": ready},
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout, summary.read_text()
+
+    def test_only_public_pull_requests_and_no_write_permissions(self):
+        text = WORKFLOW.with_name("reusable-pr-security-audit.yml").read_text()
+        self.assertIn("github.event_name == 'pull_request'", text)
+        self.assertIn("github.event.repository.private == false", text)
+        self.assertIn("persist-credentials: false", text)
+        for term in ("issues: write", "pull-requests: write", "pull_request_target", "GH_TOKEN", "secrets."):
+            self.assertNotIn(term, text)
+
+    def test_advisory_findings_warn_and_show_report(self):
+        log, summary = self.run_advisory(1)
+        self.assertIn("::warning::", log)
+        self.assertIn("Result: findings", summary)
+        self.assertIn("Synthetic advisory table", summary)
+
+    def test_clean_and_unsupported_are_distinct(self):
+        self.assertIn("no known advisories reported", self.run_advisory(0)[1])
+        self.assertIn("not applicable", self.run_advisory(128)[1])
+        self.assertNotIn("no known advisories reported", self.run_advisory(128)[1])
+
+    def test_install_and_scan_errors_are_not_clean(self):
+        for status, summary in ((2, "scanner error"), (127, "scanner error")):
+            log, text = self.run_advisory(status)
+            self.assertIn("::warning::", log)
+            self.assertIn(summary, text)
+            self.assertIn("No clean result", text)
+        self.assertIn("scanner unavailable", self.run_advisory(0, ready="failure")[1])
+
+
 if __name__ == "__main__":
     unittest.main()
