@@ -29,7 +29,8 @@ Adds a card for every open issue and PR in every non-archived public org repo, t
   Ready       open issue with an assignee and a spec signal (#444): opened by the owner, or a human
               other than the assignee has commented (bot comments and nudges excluded)
   Backlog     any other open issue
-An owner move from Blocked to Ready is read from the project timeline (#521).
+Explicit owner lane choices are read from the project timeline, independent of cached state.
+An owner move from Blocked to Ready has special handling (#521).
 It clears old blocking evidence, allows forward progress and flags new blockers
 without re-blocking. It does not require a particular comment or reaction.
 Writes only when a card differs. It never edits labels, issues or PRs.
@@ -356,9 +357,9 @@ OWNER_HISTORY = """query($id:ID!,$before:String){node(id:$id){... on Issue{
 
 
 def owner_aware_lane(issue, branches, open_nums, project, current, label):
-    """Shared board decision; query timeline only for a potential re-block of an existing card."""
+    """Shared board decision; consult owner history before changing an open card."""
     lane = lane_for_issue(issue, branches, open_nums)
-    if lane != "Blocked" or current is None or current == "Blocked":
+    if issue["state"] != "OPEN" or current is None or current == lane:
         return lane
     comments = issue["comments"]["nodes"]
     try:
@@ -386,6 +387,24 @@ def owner_aware_lane(issue, branches, open_nums, project, current, label):
             if not cursor or cursor == before:
                 raise ValueError("owner history pagination did not advance")
             before = cursor
+        if owner_moves:
+            last = owner_moves[0]
+            superseded = any(
+                (c.get("author") or {}).get("login") == BOSS
+                and (c.get("createdAt") or "") >= last["createdAt"]
+                and LANE_OVERRIDE_RE.search(c.get("body") or "")
+                for c in comments
+            )
+            if not superseded and (last["previousStatus"], last["status"]) != (
+                "Blocked",
+                "Ready",
+            ):
+                explicit = last["status"]
+                if explicit in LANE_BY_WORD.values():
+                    print(f"hold {label}: explicit owner lane {explicit}")
+                    return explicit
+        if lane != "Blocked" or current == "Blocked":
+            return lane
         at = owner_unblock(owner_moves, project, comments)
     except (RuntimeError, KeyError, TypeError, ValueError):
         print(f"::warning::{label}: held {current}; could not verify owner lane history")
