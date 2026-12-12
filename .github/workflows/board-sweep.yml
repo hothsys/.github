@@ -118,15 +118,16 @@ jobs:
 
           def main():
               token = os.environ.pop('SWEEP_TOKEN', '')
-              if not token or not re.fullmatch(r'[A-Za-z0-9_]+', token):
+              # Treat the credential as opaque; require only a safe, nonempty header value.
+              if not token or not token.isascii() or not token.isprintable() or any(c.isspace() for c in token):
                   return {'state': 'failed', 'attempts': 0, 'items': [],
-                          'warnings': ['Missing or invalid workflow authentication']}
+                          'warnings': ['Workflow authentication token is missing or unsafe for HTTP.']}
               slot = os.environ.get('SWEEP_SLOT', '')
               now = dt.datetime.now(dt.timezone.utc)
               cutoff = (now - dt.timedelta(hours=25)).strftime('%Y-%m-%dT%H:%M:%SZ')
               if slot != now.strftime('%Y-%m-%dT%H'):
                   return {'state': 'failed', 'attempts': 0, 'items': [],
-                          'warnings': ['Invalid current UTC slot']}
+                          'warnings': ['Run slot does not match the current UTC hour.']}
               client = urllib.request.build_opener(NoRedirect())
               def read(path, params):
                   params = urllib.parse.urlencode(params)
@@ -147,7 +148,8 @@ jobs:
                   if data['state'] == 'partial':
                       f.write('Sweep incomplete. The list may be missing items.\n\n')
                   elif data['state'] == 'failed':
-                      f.write('Sweep failed. No results verified.\n')
+                      f.write('Sweep failed. No results verified.\n\n')
+                      f.write(data['warnings'][0] + '\n')
                   elif not data['items']:
                       f.write('No matching review requests or mentions.\n')
                   last_repo = None
