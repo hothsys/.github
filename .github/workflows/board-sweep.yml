@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Write public activity summary
+      - name: Board activity sweep
         shell: bash
         env:
           SWEEP_SLOT: ${{ inputs.slot }}
