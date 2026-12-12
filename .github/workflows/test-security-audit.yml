@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/reusable-security-audit.yml
+      - .github/workflows/reusable-pr-security-audit.yml
+      - .github/workflows/pr-security-audit.yml
       - .github/workflows/test-security-audit.yml
       - tests/test_security_audit.py
   workflow_dispatch:
