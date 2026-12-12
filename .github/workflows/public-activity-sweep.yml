@@ -40,7 +40,7 @@ jobs:
               result = {'slot': slot, 'state': 'complete',
                         'attempts': 0, 'items': [], 'warnings': []}
               selectors = 'org:hothsys is:public'
-              allowed_urls = set()
+              allowed_urls = {}
               pending = []
               searches = [('review', 'is:open is:pr review-requested:mindfazer'),
                           ('mention', f'is:open mentions:mindfazer updated:>={cutoff}')]
@@ -67,7 +67,7 @@ jobs:
                       inventory = read('/orgs/hothsys/repos', {'type': 'public', 'per_page': 100})
                       if len(inventory) >= 100:
                           result['warnings'].append('Public repository inventory may be truncated')
-                      allowed_urls = {f"https://api.github.com/repos/{r['full_name']}"
+                      allowed_urls = {f"https://api.github.com/repos/{r['full_name']}": r.get('id')
                                       for r in inventory if r.get('private') is False
                                       and r.get('visibility') == 'public'
                                       and r.get('full_name', '').lower() != 'hothsys/audit'
@@ -86,9 +86,28 @@ jobs:
                       continue
                   repo = repo_url.rsplit('/', 1)[-1]
                   resource = 'pull' if 'pull_request' in item else 'issues'
+                  url = f'https://github.com/hothsys/{repo}/{resource}/{n}'
+                  anchors = set()
+                  if kind == 'mention':
+                      rid = allowed_urls[repo_url]
+                      prefixes = [repo_url + '/issues/comments/']
+                      if type(rid) is int and rid > 0:
+                          prefixes.append(f'https://api.github.com/repositories/{rid}/issues/comments/')
+                      for match in item.get('text_matches', []):
+                          remote = match.get('object_url', '')
+                          if (match.get('object_type') != 'IssueComment' or match.get('property') != 'body'
+                              or not re.search(r'(?<![A-Za-z0-9_@-])@mindfazer(?![A-Za-z0-9_-])',
+                                               match.get('fragment', ''), re.IGNORECASE)):
+                              continue
+                          for prefix in prefixes:
+                              if remote.startswith(prefix):
+                                  suffix = remote[len(prefix):]
+                                  if re.fullmatch(r'[1-9][0-9]*', suffix):
+                                      anchors.add(f'{url}#issuecomment-{suffix}')
                   key = (repo, n)
-                  row = seen.setdefault(key, {'url': f'https://github.com/hothsys/{repo}/{resource}/{n}',
-                      'signals': []})
+                  row = seen.setdefault(key, {'repo': repo, 'number': n, 'url': url,
+                                              'signals': [], 'comments': []})
+                  row['comments'] = sorted(set(row['comments']) | anchors)
                   if kind not in row['signals']:
                       row['signals'].append(kind)
               result['items'] = [row for _, row in sorted(seen.items())]
@@ -106,8 +125,10 @@ jobs:
               client = urllib.request.build_opener(NoRedirect())
               def read(path, params):
                   params = urllib.parse.urlencode(params)
+                  accept = ('application/vnd.github.text-match+json' if path == '/search/issues'
+                            else 'application/vnd.github+json')
                   req = urllib.request.Request('https://api.github.com' + path + '?' + params,
-                          headers={'Accept': 'application/vnd.github+json',
+                          headers={'Accept': accept,
                                    'User-Agent': 'hothsys-public-activity-sweep'})
                   with client.open(req, timeout=10) as res:
                       return json.load(res)
@@ -116,12 +137,25 @@ jobs:
           if __name__ == '__main__':
               data = main()
               with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
-                  f.write('### Public activity sweep\n\n')
-                  f.write(f"State: **{data['state']}**\n\n")
-                  if data['state'] == 'complete' and not data['items']:
-                      f.write('No matches in the completed searches.\n')
+                  f.write('### Hourly sweep\n\n')
+                  if data['state'] == 'partial':
+                      f.write('Sweep incomplete. The list may be missing items.\n\n')
+                  elif data['state'] == 'failed':
+                      f.write('Sweep failed. No results verified.\n')
+                  elif not data['items']:
+                      f.write('No matching review requests or mentions.\n')
+                  last_repo = None
                   for row in data['items']:
-                      labels = ', '.join('review request' if label == 'review' else 'mention' for label in row['signals'])
-                      f.write(f"- <{row['url']}>: {labels}\n")
+                      if row['repo'] != last_repo:
+                          last_repo = row['repo']
+                          f.write(f"\n#### {last_repo}\n\n")
+                      f.write(f"- [#{row['number']}]({row['url']}) · ")
+                      labels = []
+                      if 'review' in row['signals']:
+                          labels.append('Review requested')
+                      if 'mention' in row['signals']:
+                          comments = ', '.join(f'[comment {i}]({url})' for i, url in enumerate(row['comments'], 1))
+                          labels.append(f'Mention ({comments})' if comments else 'Mention (item link)')
+                      f.write(' · '.join(labels) + '\n')
               sys.exit(0 if data['state'] == 'complete' else 1)
           PY
