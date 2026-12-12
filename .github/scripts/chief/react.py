@@ -146,7 +146,11 @@ def main():
         hits = new_reactions(api(f"repos/{REPO}/issues/{pr['number']}/reactions"), MERGE, seen)
         for r in hits:
             print(f"PR #{pr['number']}: Boss rocket -> merge when green")
-            pending[str(pr["number"])] = {"reaction_id": r["id"], "at": now, "sha": pr["head"]["sha"]}
+            pending[str(pr["number"])] = {
+                "reaction_id": r["id"],
+                "at": now,
+                "sha": pr["head"]["sha"],
+            }
             seen[str(r["id"])] = now
             actions += 1
 
@@ -163,7 +167,9 @@ def main():
         wanted = pending[num_str].get("sha")
         sha = pr["head"]["sha"]
         if wanted and sha != wanted:
-            print(f"PR #{n}: head moved since the rocket ({wanted[:7]} -> {sha[:7]}); dropping the pending merge")
+            print(
+                f"PR #{n}: head moved since the rocket ({wanted[:7]} -> {sha[:7]}); dropping the pending merge"
+            )
             if not DRY:
                 comment(
                     n,
