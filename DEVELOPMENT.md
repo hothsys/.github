@@ -154,7 +154,7 @@ Multi-stack repos need nothing extra: the workflow runs each linter on the match
 
 ### Security audit
 
-The audit fires three ways only (#492): a twice-daily schedule staggered per repo, a push to main that touches the repo's dependency manifest (the caller's `paths:` list, for example requirements.txt or .github/workflows/** in this repo), and manual dispatch. Nothing else fires it, and a new repo's caller must follow the same three triggers.
+The scheduled audit fires three ways (#492): a twice-daily schedule staggered per repo, a push to main that touches the repo's dependency manifest (the caller's `paths:` list, for example requirements.txt or .github/workflows/** in this repo), and manual dispatch. Nothing else fires it, and a new repo's caller must follow the same three triggers.
 
 Every repo runs the org's shared CVE audit daily. It scans every dependency manifest and lockfile with [osv-scanner](https://google.github.io/osv-scanner/) against the OSV.dev database (PyPI, npm, Maven Central, GitHub Actions, ...), opens one `Security audit` issue when it finds known vulnerabilities, keeps that issue updated, and closes it when the repo scans clean.
 
@@ -177,6 +177,8 @@ jobs:
       contents: read
       issues: write
 ```
+
+**Advisory PR scan:** a separate `pr-security-audit.yml` runs on pull requests that touch the same dependency paths, including `osv-scanner.toml`. It uses the read-only `reusable-pr-security-audit.yml` and reports known advisories in the job summary without blocking merging. It does not execute PR code or open, update, or close the scheduled audit issue. No supported packages and scanner errors are not clean results. Keep the scheduled workflow and its issue handling separate. App repositories should add the PR caller only after the shared workflow is available at `@v2`.
 
 **README:** new repos start from [hothsys/starter-template](https://github.com/hothsys/starter-template), which seeds the README from `docs/README-template.md` (Description, Features, Documentation in `docs/`, License).
 
