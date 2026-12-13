@@ -13,3 +13,18 @@ class_name = "BoardSweepClaim"
 [[migrations]]
 tag = "board-sweep-claim-v1"
 new_sqlite_classes = ["BoardSweepClaim"]
+
+[vars]
+BOARD_SWEEP_MODE = "hourly"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[observability.issues]
+enabled = true
