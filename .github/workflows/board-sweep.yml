@@ -27,8 +27,10 @@ jobs:
           import json
           import os
           import re
+          import string
           import sys
           import time
+          import unicodedata
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -108,6 +110,9 @@ jobs:
                   key = (repo, n)
                   row = seen.setdefault(key, {'repo': repo, 'number': n, 'url': url,
                                               'signals': [], 'comments': []})
+                  title = item.get('title')
+                  if isinstance(title, str) and title.strip() and not row.get('title'):
+                      row['title'] = title
                   row['comments'] = sorted(set(row['comments']) | anchors)
                   if kind not in row['signals']:
                       row['signals'].append(kind)
@@ -141,29 +146,46 @@ jobs:
                       return json.load(res)
               return report(read, cutoff, slot, lambda: time.sleep(30))
 
+          def title_text(title):
+              # Keep untrusted titles on one line as literal text, not Markdown,
+              # HTML, or GitHub autolinks/mentions.
+              clean = ''.join(' ' if unicodedata.category(ch).startswith('C') else ch
+                              for ch in title)
+              return ''.join(f'&#{ord(ch)};' if ch in string.punctuation else ch
+                             for ch in ' '.join(clean.split()))
+
+          def write_summary(data, f):
+              f.write('### Board activity sweep\n\n')
+              if data['state'] == 'partial':
+                  f.write('Sweep incomplete. The list may be missing items.\n\n')
+              elif data['state'] == 'failed':
+                  f.write('Sweep failed. No results verified.\n\n')
+                  f.write(data['warnings'][0] + '\n')
+              elif not data['items']:
+                  f.write('No matching review requests or mentions.\n')
+              for heading, rows in (
+                  ('Review requested', [r for r in data['items'] if 'review' in r['signals']]),
+                  ('Mentions', [r for r in data['items'] if 'review' not in r['signals']]),
+              ):
+                  if not rows:
+                      continue
+                  f.write(f'\n#### {heading} ({len(rows)})\n\n')
+                  for row in rows:
+                      label = f"{row['repo']} #{row['number']}"
+                      title = title_text(row.get('title', ''))
+                      if title:
+                          label += f' · {title}'
+                      f.write(f"- [{label}]({row['url']})")
+                      if 'review' in row['signals'] and 'mention' in row['signals']:
+                          f.write(' · also mentioned')
+                      for i, url in enumerate(row['comments'], 1):
+                          text = 'comment' if len(row['comments']) == 1 else f'comment {i}'
+                          f.write(f' · [{text}]({url})')
+                      f.write('\n')
+
           if __name__ == '__main__':
               data = main()
               with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
-                  f.write('### Board activity sweep\n\n')
-                  if data['state'] == 'partial':
-                      f.write('Sweep incomplete. The list may be missing items.\n\n')
-                  elif data['state'] == 'failed':
-                      f.write('Sweep failed. No results verified.\n\n')
-                      f.write(data['warnings'][0] + '\n')
-                  elif not data['items']:
-                      f.write('No matching review requests or mentions.\n')
-                  last_repo = None
-                  for row in data['items']:
-                      if row['repo'] != last_repo:
-                          last_repo = row['repo']
-                          f.write(f"\n#### {last_repo}\n\n")
-                      f.write(f"- [#{row['number']}]({row['url']}) · ")
-                      labels = []
-                      if 'review' in row['signals']:
-                          labels.append('Review requested')
-                      if 'mention' in row['signals']:
-                          comments = ', '.join(f'[comment {i}]({url})' for i, url in enumerate(row['comments'], 1))
-                          labels.append(f'Mention ({comments})' if comments else 'Mention (item link)')
-                      f.write(' · '.join(labels) + '\n')
+                  write_summary(data, f)
               sys.exit(0 if data['state'] == 'complete' else 1)
           PY
