@@ -172,10 +172,10 @@ jobs:
                   f.write(f'\n#### {heading} ({len(rows)})\n\n')
                   for row in rows:
                       label = f"{row['repo']} #{row['number']}"
+                      f.write(f"- [{label}]({row['url']})")
                       title = title_text(row.get('title', ''))
                       if title:
-                          label += f' · {title}'
-                      f.write(f"- [{label}]({row['url']})")
+                          f.write(f' | {title}')
                       if 'review' in row['signals'] and 'mention' in row['signals']:
                           f.write(' · also mentioned')
                       for i, url in enumerate(row['comments'], 1):

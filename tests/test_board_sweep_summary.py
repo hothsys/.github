@@ -38,9 +38,9 @@ class BoardSweepSummary(unittest.TestCase):
         self.assertIn('#### Review requested (1)', out)
         self.assertIn('#### Mentions (1)', out)
         self.assertEqual(out.count('example #2'), 1)
-        self.assertIn('Review &#91;labels&#93;', out)
+        self.assertIn('[example #2](https://github.com/hothsys/example/pull/2) | Review &#91;labels&#93;', out)
         self.assertIn('also mentioned · [comment](https://github.com/hothsys/example/pull/2#issuecomment-91)', out)
-        self.assertIn('[example #3 · One line &#60;title&#62;](https://github.com/hothsys/example/issues/3)', out)
+        self.assertIn('[example #3](https://github.com/hothsys/example/issues/3) | One line &#60;title&#62;', out)
         for text in ('Mention (item link)', 'fixture-only text', 'Excluded title'):
             self.assertNotIn(text, out)
 
