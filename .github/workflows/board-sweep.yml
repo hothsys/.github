@@ -170,17 +170,20 @@ jobs:
                   if not rows:
                       continue
                   f.write(f'\n#### {heading} ({len(rows)})\n\n')
-                  for row in rows:
-                      label = f"{row['repo']} #{row['number']}"
-                      title = title_text(row.get('title', ''))
-                      if title:
-                          label += f' · {title}'
-                      f.write(f"- [{label}]({row['url']})")
-                      if 'review' in row['signals'] and 'mention' in row['signals']:
-                          f.write(' · also mentioned')
-                      for i, url in enumerate(row['comments'], 1):
-                          text = 'comment' if len(row['comments']) == 1 else f'comment {i}'
-                          f.write(f' · [{text}]({url})')
+                  for repo in sorted({row['repo'] for row in rows}):
+                      f.write(f"##### {title_text(repo)}\n\n")
+                      for row in (r for r in rows if r['repo'] == repo):
+                          label = f"#{row['number']}"
+                          f.write(f"- [{label}]({row['url']})")
+                          title = title_text(row.get('title', ''))
+                          if title:
+                              f.write(f' | {title}')
+                          if 'review' in row['signals'] and 'mention' in row['signals']:
+                              f.write(' · also mentioned')
+                          for i, url in enumerate(row['comments'], 1):
+                              text = 'comment' if len(row['comments']) == 1 else f'comment {i}'
+                              f.write(f' · [{text}]({url})')
+                          f.write('\n')
                       f.write('\n')
 
           if __name__ == '__main__':
