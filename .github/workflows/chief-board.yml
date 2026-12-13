@@ -20,7 +20,9 @@ jobs:
     timeout-minutes: 10
     if: vars.FACTORY_PAUSED != 'true'
     runs-on: ubuntu-latest
-    environment: board-automation
+    environment:
+      name: board-automation
+      deployment: false
     permissions:
       contents: read
     steps:
