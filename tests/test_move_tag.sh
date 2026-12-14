@@ -18,9 +18,20 @@ run v2 "$c3"; check "moves forward again" "$(tagat)" "$c3"
 run v2 "$c3"; rc=$?; check "same sha is a no-op" "$rc$(tagat)" "0$c3"
 run v2 "$c2"; rc=$?; check "older sha never moves it backward" "$rc$(tagat)" "0$c3"
 run v9 "$c3"; rc=$?; check "missing tag is refused, not created" "$([ $rc -ne 0 ] && echo refused)$(git -C "$D/remote.git" tag -l v9)" refused
-# v2 on a commit outside main's history (cherry-picked line) still moves to main
+# A divergent tag must stay pinned even as new commits land on main.
 git checkout -q -b side "$c1"; s=$(c side); git push -q origin side
 run v2 "$s"; rc=$?; check "non-main target refused" "$([ "$rc" -ne 0 ] && echo refused)$(tagat)" "refused$c3"
 git push -q -f origin "$s:refs/tags/v2"
-run v2 "$c3"; check "unrelated tag commit moves to main" "$(tagat)" "$c3"
+run v2 "$c3"; rc=$?; check "divergent tag stays pinned" "$rc$(tagat)" "1$s"
+git checkout -q main
+c4=$(c d); git push -q origin main
+run v2 "$c4"; rc=$?; check "next main push still leaves divergent tag pinned" "$rc$(tagat)" "1$s"
+# An annotated tag is compared by the commit it points to, not its tag object.
+git tag -a -f v2 "$c3" -m "annotated v2" > /dev/null
+git push -q -f origin v2
+run v2 "$c4"; rc=$?; check "annotated tag moves along verified ancestry" "$rc$(tagat)" "0$c4"
+# A tag pointing at a non-commit object has no usable ancestry.
+blob=$(git rev-parse "$c4:d")
+git push -q -f origin "$blob:refs/tags/v2"
+run v2 "$c4"; rc=$?; check "non-commit tag is refused" "$(test "$rc" -ne 0 && echo refused)$(git -C "$D/remote.git" rev-parse refs/tags/v2)" "refused$blob"
 exit $fail
