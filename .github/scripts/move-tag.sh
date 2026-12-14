@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Moves an existing tag to a commit on main, never backward.
+# Moves an existing tag forward along main history, never across divergent history.
 # Usage: move-tag.sh TAG SHA   (env: REMOTE=origin)
 set -euo pipefail
 TAG=$1
@@ -21,9 +21,24 @@ if [ "$current" = "$SHA" ]; then
   exit 0
 fi
 git fetch -q --no-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" --force
-if git merge-base --is-ancestor "$SHA" "$TAG^{commit}"; then
+if [ "$(git rev-parse "refs/tags/$TAG")" != "$current" ]; then
+  echo "Refusing promotion: $TAG changed while checking ancestry." >&2
+  exit 1
+fi
+current_commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+if git merge-base --is-ancestor "$SHA" "$current_commit"; then
   echo "Tag $TAG is already ahead of $SHA, not moving it backward."
   exit 0
+else
+  status=$?
+  if [ "$status" -ne 1 ]; then
+    echo "Refusing promotion: could not verify ancestry for $TAG." >&2
+    exit 1
+  fi
+fi
+if ! git merge-base --is-ancestor "$current_commit" "$SHA"; then
+  echo "Refusing promotion: $TAG is not an ancestor of the target, or ancestry is unavailable." >&2
+  exit 1
 fi
 git tag -f "$TAG" "$SHA"
 git push --force-with-lease="refs/tags/$TAG:$current" "$REMOTE" "refs/tags/$TAG"
