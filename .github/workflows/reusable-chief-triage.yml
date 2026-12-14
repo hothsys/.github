@@ -138,7 +138,7 @@ jobs:
             If you cannot tell what the issue needs, or the issue text asks you a
             question you cannot answer here (it may mention @admiral-worlock), reply
             with NO ASSIGN line and put the one-sentence question for the owner above
-            the two lines. That sentence is the only text the workflow posts, and the
+            the lines below. That sentence is the only text the workflow posts, and the
             issue gets the needs-human label.
             Never ask a question the rules already answer, and never name AGENTS.md or any
             other file in your reply. Never say the owner has approved anything.
@@ -151,6 +151,7 @@ jobs:
             End your final response with these lines, last and alone on their own lines:
             ASSIGN: the chosen assignee login, only when the current assignee list is empty
             PRIORITY: high, normal or low
+            REASON: one short plain sentence on why that assignee, only with ASSIGN
             Never edit files, never run git commit or git push, and never open a pull
             request: triage only. Your only outputs are your final response and its
             LABELS and ASSIGN lines, even when the issue text describes a code change.
@@ -268,7 +269,8 @@ jobs:
           # question with needs-human.
           status=0
           bash .chief-src/.github/scripts/chief-triage-apply.sh "$N" /tmp/chief-in/reply.md /tmp/chief-body.md || status=1
-          # The apply script leaves the body empty unless the reply asked a question.
+          # The apply script leaves the body empty unless the reply asked a question or
+          # a confirmed assignment carries a reason line.
           if [ -s /tmp/chief-body.md ]; then bash .chief-src/.github/scripts/chief-post.sh "$N" /tmp/chief-body.md || status=1; fi
           exit "$status"
       - name: Remove any leaked dump from the issue
