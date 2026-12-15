@@ -30,9 +30,7 @@ def app_jwt(client_id, private_key, now):
     if not client_id or not private_key:
         raise ValueError("App credential is not configured")
     header = b64url(b'{"alg":"RS256","typ":"JWT"}')
-    claims = b64url(
-        json.dumps({"iat": now - 60, "exp": now + 120, "iss": client_id}).encode()
-    )
+    claims = b64url(json.dumps({"iat": now - 60, "exp": now + 120, "iss": client_id}).encode())
     message = header + b"." + claims
     fd = os.memfd_create("app-audit-key", flags=os.MFD_CLOEXEC)
     try:
@@ -63,9 +61,9 @@ def fetch_installation(token):
             "User-Agent": "hothsys-permission-audit",
         },
     )
-    with urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), NoRedirect()
-    ).open(req, timeout=15) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(
+        req, timeout=15
+    ) as response:
         data = response.read(MAX_RESPONSE + 1)
     if len(data) > MAX_RESPONSE:
         raise ValueError("installation snapshot is too large")
@@ -100,9 +98,7 @@ def report(snapshot, expected):
         or account.get("login") != ORG
         or account.get("type") != "Organization"
     ):
-        raise ValueError(
-            "installation snapshot did not identify the expected organization"
-        )
+        raise ValueError("installation snapshot did not identify the expected organization")
     held = snapshot.get("permissions")
     excess = excess_app_permissions(held, expected)
     low = sum(
@@ -120,18 +116,14 @@ def report(snapshot, expected):
 
 def main():
     try:
-        expected = policy.load_policy(Path(".github/chief-policy.json"))[
-            "app_permissions"
-        ]
+        expected = policy.load_policy(Path(".github/chief-policy.json"))["app_permissions"]
         pin = os.environ.pop("PERMISSION_AUDIT_APP_KEY", "")
         token = app_jwt(os.environ.get("APP_CLIENT_ID", ""), pin, int(time.time()))
         del pin
         return report(fetch_installation(token), expected)
     except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):
         # Do not print credential, subprocess stderr, URLs with parameters, or grant details.
-        print(
-            "::error::App permission audit could not verify the installation snapshot"
-        )
+        print("::error::App permission audit could not verify the installation snapshot")
         return 1
 
 

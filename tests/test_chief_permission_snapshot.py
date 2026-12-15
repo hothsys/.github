@@ -11,9 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(
-    0, str(pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/chief")
-)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / ".github/scripts/chief"))
 import permission_snapshot as snapshot
 
 
@@ -108,14 +106,10 @@ class ManualBaselineTests(unittest.TestCase):
         response.__enter__.return_value.read.return_value = b'{"permissions": {}}'
         with mock.patch.object(snapshot.urllib.request, "build_opener") as build:
             build.return_value.open.return_value = response
-            self.assertEqual(
-                snapshot.fetch_installation("synthetic"), {"permissions": {}}
-            )
+            self.assertEqual(snapshot.fetch_installation("synthetic"), {"permissions": {}})
             request = build.return_value.open.call_args.args[0]
             self.assertEqual(request.get_method(), "GET")
-            self.assertEqual(
-                request.full_url, "https://api.github.com/orgs/hothsys/installation"
-            )
+            self.assertEqual(request.full_url, "https://api.github.com/orgs/hothsys/installation")
             self.assertIsInstance(build.call_args.args[1], snapshot.NoRedirect)
 
 
