@@ -1,0 +1,105 @@
+name: Board Sweep draft preflight
+on:
+  pull_request:
+    types: [synchronize]
+permissions: {}
+jobs:
+  validate:
+    if: >-
+      github.repository == 'hothsys/.github' &&
+      github.event.pull_request.number == 580 &&
+      github.event.pull_request.head.repo.full_name == 'hothsys/.github' &&
+      github.event.pull_request.head.ref == 'fix/issue-579-board-sweep-checkpoint' &&
+      github.event.pull_request.user.login == 'mindfazer' &&
+      github.run_attempt == 1
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate bounded public reads and create a synthetic checkpoint
+        shell: bash
+        env:
+          REVIEWED_SHA: 20781f06411c72af593382809a821677598b7ce3
+        run: |
+          set -eu
+          for path in workflows/board-sweep.yml scripts/board_sweep_state.py scripts/board_sweep_checkpoint.py; do
+            name=${path##*/}
+            curl --fail --silent --show-error --max-time 8 --max-filesize 65536 \
+              "https://raw.githubusercontent.com/hothsys/.github/${REVIEWED_SHA}/.github/${path}" --output "$name"
+          done
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          from pathlib import Path
+          import textwrap
+          import time
+          import urllib.parse
+          import urllib.request
+
+          workflow = Path('board-sweep.yml').read_text()
+          code = workflow.split("python3 - <<'PY'\n", 1)[1].rsplit("          PY\n", 1)[0]
+          env = {'__name__': 'draft_preflight'}
+          exec(compile(textwrap.dedent(code), 'board-sweep.yml', 'exec'), env)
+          client = urllib.request.build_opener(env['NoRedirect']())
+
+          def read(path, params):
+              request = urllib.request.Request('https://api.github.com' + path + '?' + urllib.parse.urlencode(params),
+                  headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'hothsys-board-sweep-draft-preflight',
+                           'X-GitHub-Api-Version': '2022-11-28'})
+              with client.open(request, timeout=8) as response:
+                  if any('rel="next"' in link for link in response.headers.get_all('Link', [])):
+                      raise ValueError('Source exceeded one page')
+                  return json.load(response)
+
+          slot = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H')
+          found = env['report'](read, slot, lambda: time.sleep(5))
+          print('Public candidate counts:', found['search_counts'])
+          print('Warnings:', found['warnings'])
+          if found['state'] != 'complete':
+              raise SystemExit('Public input scan did not complete')
+          print('Public input scan and Done exclusion completed')
+          # Only constant synthetic data enters the test artifact.
+          Path('checkpoint.json').write_text('{"version":1,"complete_at":1,"items":{}}')
+          PY
+      - name: Upload the one-day synthetic checkpoint
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sweep-draft-preflight-${{ github.run_id }}
+          path: checkpoint.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Read back, check redirect and verify digest
+        shell: bash
+        env:
+          SWEEP_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import textwrap
+          import urllib.request
+          from board_sweep_checkpoint import decode_checkpoint
+
+          workflow = Path('board-sweep.yml').read_text()
+          code = workflow.split("python3 - <<'PY'\n", 1)[1].rsplit("          PY\n", 1)[0]
+          env = {'__name__': 'draft_preflight'}
+          exec(compile(textwrap.dedent(code), 'board-sweep.yml', 'exec'), env)
+          token = os.environ.pop('SWEEP_TOKEN')
+          artifact_id = int(os.environ['ARTIFACT_ID'])
+          client = urllib.request.build_opener(env['NoRedirect']())
+          req = urllib.request.Request(
+              f'https://api.github.com/repos/hothsys/.github/actions/artifacts/{artifact_id}',
+              headers={'Authorization': f'Bearer {token}', 'User-Agent': 'hothsys-board-sweep-draft-preflight'})
+          with client.open(req, timeout=8) as res:
+              metadata = json.load(res)
+          run = int(os.environ['GITHUB_RUN_ID'])
+          assert metadata['workflow_run']['id'] == run
+          assert metadata['name'] == f'sweep-draft-preflight-{run}'
+          blob = env['download_checkpoint'](client, token, artifact_id)
+          assert decode_checkpoint(blob, metadata['digest']) == {'version': 1, 'complete_at': 1, 'items': {}}
+          print('Upload, repository-scoped artifact readback, redirect and digest verified')
+          PY
