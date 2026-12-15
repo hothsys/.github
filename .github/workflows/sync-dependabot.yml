@@ -13,8 +13,9 @@ name: Sync Dependabot configs
 # Cross-repo pushes need a fine-grained PAT stored as the org secret
 # DEPENDABOT_SYNC_PAT (Contents: write, Pull requests: write on all repos),
 # visible to this repo. The sync step fails fast with a clear message when
-# the secret resolves empty. The drift check uses the same token only to
-# list and clone repos; it never writes.
+# the secret resolves empty. The drift check never sees that PAT: it mints
+# a read-only Admiral Worlock App token (contents: read) to list and clone
+# repos, so the scheduled path holds no write credential at all.
 on:
   push:
     branches: [main]
@@ -82,15 +83,22 @@ jobs:
     permissions:
       contents: read
     steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          permission-contents: read
       - uses: actions/checkout@v7
       - name: Report drift in every repo
         env:
-          GH_TOKEN: ${{ secrets.DEPENDABOT_SYNC_PAT }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN}" ]; then
-            echo "::error::DEPENDABOT_SYNC_PAT resolved empty. Check that the org secret exists and its visibility includes hothsys/.github."
+            echo "::error::App token resolved empty. Check vars.APP_CLIENT_ID and the APP_PRIVATE_KEY secret."
             exit 1
           fi
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"

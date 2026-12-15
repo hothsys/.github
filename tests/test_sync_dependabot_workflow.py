@@ -61,6 +61,15 @@ class TestSyncDependabotWorkflow(unittest.TestCase):
         for write in ("git push", "git commit", "gh pr create", "git checkout -b"):
             self.assertNotIn(write, self.drift)
 
+    def test_drift_check_uses_read_only_app_token_not_pat(self):
+        self.assertNotIn("DEPENDABOT_SYNC_PAT", self.drift)
+        self.assertIn("actions/create-github-app-token@v3", self.drift)
+        self.assertIn("permission-contents: read", self.drift)
+        self.assertNotIn("permission-contents: write", self.drift)
+        self.assertIn("steps.app.outputs.token", self.drift)
+        # The write path keeps the PAT; only the scheduled drift job drops it.
+        self.assertIn("secrets.DEPENDABOT_SYNC_PAT", self.sync)
+
     def test_drift_check_reports_and_fails_on_drift(self):
         self.assertIn("GITHUB_STEP_SUMMARY", self.drift)
         self.assertIn("::warning title=Dependabot drift::", self.drift)
