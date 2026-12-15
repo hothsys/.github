@@ -337,8 +337,16 @@ jobs:
                           raise ValueError('Invalid Operations response')
                       for row in rows:
                           content = row.get('content')
-                          if (row.get('content_type') not in ('Issue', 'PullRequest') or not content
-                              or content.get('state') != 'open' or not isinstance(content.get('node_id'), str)):
+                          if (row.get('content_type') not in ('Issue', 'PullRequest')
+                              or not isinstance(content, dict)
+                              or not isinstance(content.get('node_id'), str)
+                              or not content['node_id']):
+                              raise ValueError('Unverifiable Done item')
+                          state = content.get('state')
+                          if state == 'closed':
+                              # Reliably identified and verifiably closed: already done.
+                              continue
+                          if state != 'open':
                               raise ValueError('Unverifiable Done item')
                           candidates.pop(content['node_id'], None)
                   except urllib.error.HTTPError as exc:
