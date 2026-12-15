@@ -35,7 +35,14 @@ sweepr is the template: its install script builds an /Applications shortcut that
 
 ## Releases
 
-Bare tags, cut from main when a meaningful change lands (event-driven, no fixed cadence). No versioned GitHub release with attached installers by default.
+Build and release are separate. The normal Build workflow runs on main and uploads a tested artifact. A release caller triggers on `v*.*.*` tags and publishes downloadable assets through `reusable-release.yml` at the shared active major (`v3`). Delta attaches its macOS installers; web and Python apps attach a ZIP of the runtime files and launchers.
+
+1. Choose the reviewed main revision to ship. Check that its successful Build artifact is still available and has the caller's expected name and files.
+2. Inspect the exact archive and have someone other than the builder launch the candidate on a clean Mac without a source checkout or cached environment. Check first-run setup and any essential downloads. This is a pre-release check, not a new build. If the exact candidate cannot be verified, stop.
+3. Obtain explicit approval for the app release before pushing its version tag. A matching tag push can publish immediately; it is not a dry run. Shared workflow tag updates are separate from app releases.
+4. Check the published download and the release smoke-test result where wired. The smoke test checks the published asset after release and does not replace the clean-Mac check before the tag.
+
+Release callers should use the same artifact inputs as Build and leave `build-command` empty so a missing artifact stops publication. A caller that explicitly sets a fallback can rebuild the tag; the result is not the previously tested artifact and must not be counted as one.
 
 ## Release smoke test (this repo)
 
@@ -46,7 +53,7 @@ Caller, added to the repo's release workflow next to the release job (pilot: swe
 ```yaml
 jobs:
   release:
-    uses: hothsys/.github/.github/workflows/reusable-release.yml@v2
+    uses: hothsys/.github/.github/workflows/reusable-release.yml@v3
     with:
       tag: ${{ github.ref_name }}
       # ...the repo's existing release inputs...
@@ -66,7 +73,7 @@ jobs:
       health-url: "http://127.0.0.1:47836/"
 ```
 
-An app whose entry point is not an executable script passes `launch-command` (run in the extracted directory) and `launcher-must-be-executable: false`; the launcher path is still required in the manifest. With no health input, the check is that the process stays up. Callers pin the reviewed merge commit of the reusable (or a new version tag the owner cuts after it lands), never a moved `v2`: `v2` predates this workflow and its tag ruleset blocks updates, so a caller pinning `@v2` fails at startup. A repo adopts this once that merge commit exists, using the same pin rule in its caller.
+An app whose entry point is not an executable script passes `launch-command` (run in the extracted directory) and `launcher-must-be-executable: false`; the launcher path is still required in the manifest. With no health input, the check is that the process stays up. Use the active shared major only after verifying it includes this workflow. For a pilot that needs an exact reviewed version, pin that merge commit instead. Do not point new callers at the retired `v2`.
 
 ## Rollout
 
