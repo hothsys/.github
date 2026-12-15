@@ -34,6 +34,10 @@ def api(table):
 # parsing
 check("same-repo bare ref", u.parse_refs("Blocked by: #51", R), ["hothsys/docucloak#51"])
 check("cross-repo and list", u.parse_refs("Blocked by: hothsys/matrix#90, #4", R), ["hothsys/docucloak#4", "hothsys/matrix#90"])
+for form in ("Blocked by #51", "Depends on: #51", "Depends on #51"):
+    check("explicit same-repo form: " + form, u.parse_refs(form, R), ["hothsys/docucloak#51"])
+check("colonless prose before a ref is ignored", u.parse_refs("Blocked by another concern #51", R), [])
+check("colonless cross-repo ref", u.parse_refs("Blocked by hothsys/matrix#90", R), ["hothsys/matrix#90"])
 check("case and bullet", u.parse_refs("- blocked BY: #7", R), ["hothsys/docucloak#7"])
 check("newest line wins", u.parse_refs("Blocked by: #1\nblocked by: #2", R), ["hothsys/docucloak#2"])
 check("malformed line is ignored", u.parse_refs("Blocked by: the other thing", R), [])

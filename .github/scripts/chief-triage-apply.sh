@@ -36,7 +36,11 @@ is_question() {
   case "$text" in *'@'*|*'http'*|'#'*|*'|'*) return 1 ;; esac
   printf '%s' "$text" > "$out"
 }
-owned="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length' 2>/dev/null || echo 0)"
+if ! owned="$(gh issue view "$num" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length' 2>/dev/null)" || [[ ! "$owned" =~ ^[0-9]+$ ]]; then
+  : > "$out"
+  echo "::error::could not verify the current assignees" >&2
+  exit 1
+fi
 needs=0
 IFS=',' read -ra want <<< "$labels"
 for l in "${want[@]}"; do
@@ -101,13 +105,16 @@ if [ "$needs" = 0 ] && [ "$assigned" = 0 ] && [ "$owned" = 0 ] && [ -z "$assign"
   needs=1
   gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || echo "::warning::could not add needs-human"
 fi
-# A confirmed assignment on a previously unowned issue posts exactly one reason
-# line. A failed assignment, an existing assignee, or a missing or invalid
-# reason posts nothing, and the reason never blocks the assignment itself.
+# Notify only after a new, allowlisted assignment succeeds. The notice is not
+# a spec signal and does not move the issue to Ready.
 if [ "$needs" = 1 ]; then
   :
-elif [ "$assigned" = 1 ] && [ "$owned" = 0 ] && [ -n "$reason" ]; then
-  printf 'Assigned to %s: %s\n' "$assign" "$reason" > "$out"
+elif [ "$assigned" = 1 ] && [ "$owned" = 0 ]; then
+  if [ -n "$reason" ]; then
+    printf 'Assigned to @%s: %s\n' "$assign" "$reason" > "$out"
+  else
+    printf 'Assigned to @%s.\n' "$assign" > "$out"
+  fi
 else
   : > "$out"
 fi

@@ -267,6 +267,17 @@ check(
     b.lane_for_issue(issue(assignees=1, body="Depends on #12"), {7}, {12}),
     "Blocked",
 )
+for declaration in ("Blocked by: #90", "Depends on: #90"):
+    check(
+        "explicit blocker parks the card: " + declaration,
+        b.lane_for_issue(issue(assignees=1, body=declaration), set(), {90}),
+        "Blocked",
+    )
+check(
+    "a cross-repo blocker cannot be mistaken for a same-repo blocker",
+    b.lane_for_issue(issue(assignees=1, author="hgosalia", body="Blocked by: hothsys/other#90"), set(), {90}),
+    "Ready",
+)
 check(
     "blocker no longer open: Ready",
     b.lane_for_issue(issue(assignees=1, comments=["blocked by #90"]), set(), set()),

@@ -3,7 +3,7 @@
 
 An open, assigned issue names its blockers in one of two explicit ways, nothing is guessed from prose:
   - GitHub's "blocked by" relationship on the issue, or
-  - a line `Blocked by: owner/repo#N, #M` in the issue body or in an assignee's latest comment that has one.
+  - a `Blocked by` or `Depends on` line such as `Blocked by: owner/repo#N, #M` in the issue body or in an assignee's latest comment that has one.
     A bare #N means the same repo. The newest such line wins.
 When every blocker is closed (an issue closed, a PR merged or closed), the admiral posts one comment that mentions the
 assignees. The notice carries a marker with the blocker list, so it is posted once per set of blockers, decided in code
@@ -20,13 +20,18 @@ import subprocess
 import sys
 
 MARK = "<!-- admiral-worlock-unblock blockers=%s -->"
-LINE = re.compile(r"^[ \t>*-]*blocked by\s*:\s*(.+)$", re.I | re.M)
 REF = re.compile(r"(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)")
+LINE = re.compile(
+    r"^[ \t>*-]*(?:blocked[ \t]+by|depends?[ \t]+on)"
+    r"(?:[ \t]*:[ \t]*|[ \t]+(?=(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d))"
+    r"([^\r\n]+)\r?$",
+    re.I | re.M,
+)
 
 
 def parse_refs(text, repo):
-    """Blockers named by the newest `Blocked by:` line in text, as sorted 'owner/repo#N' strings. [] when none or malformed."""
-    lines = LINE.findall(text or "")
+    """Blockers named by the newest blocker declaration in text, as sorted 'owner/repo#N' strings. [] when none or malformed."""
+    lines = [match.group(1) for match in LINE.finditer(text or "")]
     if not lines:
         return []
     refs = {f"{m.group(1) or repo}#{m.group(2)}" for m in REF.finditer(lines[-1])}
@@ -34,7 +39,7 @@ def parse_refs(text, repo):
 
 
 def declared_refs(issue, comments, repo):
-    """The newest `Blocked by:` line among the issue body and the assignees' comments."""
+    """The newest blocker declaration among the issue body and the assignees' comments."""
     assignees = {a["login"] for a in issue.get("assignees", [])}
     found = parse_refs(issue.get("body"), repo)
     for c in comments:
