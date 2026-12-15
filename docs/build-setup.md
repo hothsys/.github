@@ -55,7 +55,7 @@ jobs:
     needs: release
     permissions:
       contents: read
-    uses: hothsys/.github/.github/workflows/reusable-release-smoke-test.yml@v2
+    uses: hothsys/.github/.github/workflows/reusable-release-smoke-test.yml@<reviewed-merge-sha>
     with:
       tag: ${{ github.ref_name }}
       artifact-pattern: "sweepr-*.zip"
@@ -66,7 +66,7 @@ jobs:
       health-url: "http://127.0.0.1:47836/"
 ```
 
-An app whose entry point is not an executable script passes `launch-command` (run in the extracted directory) and `launcher-must-be-executable: false`; the launcher path is still required in the manifest. With no health input, the check is that the process stays up. Callers pin `@v2`, so a repo adopts this after the reusable lands and the `v2` tag moves.
+An app whose entry point is not an executable script passes `launch-command` (run in the extracted directory) and `launcher-must-be-executable: false`; the launcher path is still required in the manifest. With no health input, the check is that the process stays up. Callers pin the reviewed merge commit of the reusable (or a new version tag the owner cuts after it lands), never a moved `v2`: `v2` predates this workflow and its tag ruleset blocks updates, so a caller pinning `@v2` fails at startup. A repo adopts this once that merge commit exists, using the same pin rule in its caller.
 
 ## Rollout
 
