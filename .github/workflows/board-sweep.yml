@@ -187,7 +187,7 @@ jobs:
                   if re.search(r'\b(?:not blocking|non.blocking)\b', ask, re.IGNORECASE):
                       return 'none', None
                   if re.search(r'\b(?:when it opens|once it opens|after the replay|when the PR opens)\b', ask, re.IGNORECASE):
-                      return 'unclear', None
+                      return 'unclear', 'The request depends on a later event.'
                   replies = [c for c in sequence[index + 1:] if login(c) == target]
                   if review_answer(thread, request, ask) or any(explicitly_answers(r, request, thread_url) for r in replies):
                       return 'answered', None
@@ -202,9 +202,9 @@ jobs:
                               if any(login(c) == target and (adjacent_answer(c) or re.search(
                                 r'\b(?:parked|blocked|complete|no branch is in flight)\b', c['body'], re.IGNORECASE))
                                for c in sequence[earlier + 1:index]):
-                                  return 'unclear', None
+                                  return 'unclear', 'Admiral repeated a nudge after a status reply.'
                   if replies and any(substantive(r['body']) for r in replies):
-                      return 'unclear', None
+                      return 'unclear', 'A substantive reply could not be matched to this request.'
                   if index == 0 and thread['comments']['pageInfo']['hasPreviousPage']:
                       return 'unknown', None
                   anchor = request.get('databaseId')
@@ -262,7 +262,7 @@ jobs:
 
           def report(read, slot, pace):
               result = {'slot': slot, 'state': 'complete',
-                        'attempts': 0, 'items': [], 'warnings': [], 'search_counts': {}, 'unclear': 0, 'uncertain': set()}
+                        'attempts': 0, 'items': [], 'warnings': [], 'search_counts': {}, 'unclear': [], 'uncertain': set()}
               selectors = 'org:hothsys is:public'
               allowed_urls = set()
               pending = []
@@ -384,13 +384,14 @@ jobs:
                               keep = []
                           anchor = None
                           if 'input' in signals:
-                              status, anchor = outstanding(thread, url)
+                              status, detail = outstanding(thread, url)
                               if status == 'unknown':
                                   result['warnings'].append('One or more input threads exceed the comment history budget')
                               elif status == 'unclear':
-                                  result['unclear'] += 1
+                                  result['unclear'].append((repo, n, url, detail))
                                   result['uncertain'].add(item_prefix(node_id))
                               elif status == 'outstanding':
+                                  anchor = detail
                                   keep.append('input')
                           if not keep:
                               continue
@@ -566,7 +567,9 @@ jobs:
                   if not data['bootstrap'] and not (data['new_rows'] or data['overdue_rows']):
                       f.write('No newly waiting or overdue requests.\n')
                   if data.get('unclear'):
-                      f.write(f"\nNeeds a closer look: {data['unclear']} ambiguous thread(s).\n")
+                      f.write('\n#### Needs a closer look\n\n')
+                      for repo, number, url, reason in sorted(data['unclear']):
+                          f.write(f'- [{title_text(repo)} #{number}]({url}) | {reason}\n')
                   f.write('\nActivity sweep complete\n')
                   return
               if data['state'] == 'partial':
