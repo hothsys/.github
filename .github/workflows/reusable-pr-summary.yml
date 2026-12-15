@@ -126,6 +126,12 @@ jobs:
               .map(c => c.commit.message.split('\n')[0].trim())
               .filter(m => m && !m.startsWith('Merge'))
               .join('\n');
+            // The PR body is author-written and editable, so it is context
+            // only, never evidence: quoted upstream notes in it are not
+            // verified by this workflow, and upstream claims from it must
+            // not be repeated as fact (#612). Cap it so a long body cannot
+            // crowd out the diff.
+            const prBody = (pr.body || '').slice(0, 4000);
 
             core.info(`PR by ${pr.user.login}: ${pr.changed_files} files changed, ${commits.length} commits`);
             core.info(`Prompt input: ${diffParts.length} file diffs, ${diffContext.length} characters`);
@@ -172,9 +178,9 @@ jobs:
                   messages: [
                     {
                       role: 'system',
-                      content: 'You are a senior software engineer summarizing a pull request for the team. Write 2-4 sentences describing what this PR changes from the USER\'S perspective: what they will see or experience differently. Lead with the most important behavioral change, not implementation details. Do not describe internal mechanisms (caching, classes, event handlers) unless they ARE the feature. Do not use markdown headers or bullet points. Write in third person ("This PR adds..." not "I added..."). Be specific: name the features and UI elements affected. Never end with filler like "aims to improve," "enhances the experience," "improves usability," or any sentence that could apply to any PR. After stating the facts, stop.'
+                      content: 'You are a senior software engineer summarizing a pull request for the team. Every factual claim must be supported by the diff. The PR body is author-written context, not evidence: this workflow does not retrieve or verify upstream release notes, so never repeat an upstream claim or benefit from the PR body as fact, even when it is quoted there. Never infer what an upstream release changes from its version number alone, and never add generic claims about performance, reliability, or user experience that the diff does not state. If the diff shows no behavioral effect, describe the confirmed change in one sentence and stop: for example, a dependency bump with only a version and checksum change is summarized as that bump, with no benefit claim. Otherwise write 2-4 sentences describing what this PR changes from the USER\'S perspective: what they will see or experience differently. Lead with the most important supported behavioral change, not implementation details. Do not describe internal mechanisms (caching, classes, event handlers) unless they ARE the feature. Do not use markdown headers or bullet points. Write in third person ("This PR adds..." not "I added..."). Be specific: name the features and UI elements affected. Never end with filler like "aims to improve," "enhances the experience," "improves usability," or any sentence that could apply to any PR. After stating the facts, stop.'
                     },
-                    { role: 'user', content: `PR Title: ${pr.title}\n\nCommit messages:\n${commitList}\n\nDiff:\n${diffContext}` }
+                    { role: 'user', content: `PR Title: ${pr.title}\n\nCommit messages:\n${commitList}\n\nPR body (author-written context only, not verified evidence; do not repeat upstream claims from it):\n${prBody}\n\nDiff:\n${diffContext}` }
                   ],
                   temperature: 0.2,
                   // max_tokens covers reasoning AND the visible answer; if a reasoning
@@ -269,9 +275,101 @@ jobs:
               return;
             }
 
+            // Publication guard (#612): the prompt alone cannot stop a
+            // model repeating an unverified upstream benefit from the
+            // editable PR body, so a diff that only changes version and
+            // checksum metadata publishes a deterministic summary built
+            // from the diff itself. The candidate model text and the PR
+            // body are both discarded for such a PR. Any line the guard
+            // cannot classify, a missing patch, or files beyond the
+            // fetched page fall back to the candidate, still under the
+            // grounded prompt above. The markers let the offline test
+            // extract and run this exact publication path.
+            // pr-summary-grounding:start
+            const SUMMARY_MARKER = '<!-- pr-summary -->';
             // The title and AI text come from untrusted PR content; break
             // @mentions so a crafted PR can't make the bot ping people.
             const noPing = s => s.replace(/@(?=[\w-])/g, '@\u200b');
+            const isDependencyFile = filename =>
+              /(^|\/)(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Gemfile\.lock|Cargo\.lock|go\.mod|go\.sum|poetry\.lock|uv\.lock|Pipfile\.lock|composer\.lock|requirements[^/]*\.txt)$/.test(filename) ||
+              /\.lock$/.test(filename) ||
+              /(^|\/)vendor\/.*(checksum|manifest|version)/i.test(filename) ||
+              /^\.github\/workflows\/[^/]+\.ya?ml$/.test(filename);
+            const SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/;
+            const isVersionOrChecksumLine = (filename, raw) => {
+              const content = raw.trim();
+              if (!content) return true;
+              // dependencies.json (Matrix #121 shape) counts only for its
+              // version line and per-file sha256 digest lines. Any other
+              // change in that file stays outside the guard.
+              if (/(^|\/)dependencies\.json$/.test(filename)) {
+                return /^"version":\s*"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?",?$/.test(content) ||
+                  /^"[^"]+":\s*"[0-9a-f]{64}",?$/i.test(content);
+              }
+              const depFile = isDependencyFile(filename);
+              if (/^[}\]{[",:]+$/.test(content)) return depFile;
+              if (/\b[\w.-]+\/[\w./-]+@[0-9a-f]{40}\b/i.test(content)) return true;
+              if (/\bsha(1|256|384|512)[:\-][A-Za-z0-9+/=_-]{16,}/i.test(content)) return true;
+              if (/^"(integrity|checksum|resolved|tarball)":/.test(content)) return true;
+              if (depFile && /\b[0-9a-f]{40,}\b/i.test(content)) return true;
+              if (SEMVER.test(content)) {
+                if (depFile) return true;
+                if (/^\S+\s+v?\d+\.\d+\.\d+/.test(content)) return true;
+                if (/@v?\d+\.\d+\.\d+/.test(content)) return true;
+                if (/^(version|VERSION)\s*[:=]/.test(content)) return true;
+                return false;
+              }
+              if (!depFile) return false;
+              if (/^"[^"]+":\s*[{[]?$/.test(content)) return true;
+              if (/^"?[^"\s]+@[^"\s]+"?:$/.test(content)) return true;
+              if (/^(require|replace|exclude|module|go|toolchain|remote|specs|platforms|dependencies|ruby|bundled with)\b.*[:(\s]?$/.test(content)) return true;
+              return /^(name|version|license|engines|dependencies|devDependencies|peerDependencies|optionalDependencies|bin|dev|optional|specifier|resolution|checksum|registry|requires|packages|metadata|lockfileVersion|funding|url|type|hasInstallScript|inBundle|extraneous|peer)\b.*[:=]/.test(content);
+            };
+            const dependencyOnlySummary = (files, totalChangedFiles) => {
+              if (!files.length || totalChangedFiles !== files.length) return null;
+              const addedVersions = [];
+              let confirmedAdded = false;
+              for (const file of files) {
+                if (!file.patch) return null;
+                const changed = file.patch.split('\n')
+                  .filter(l => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l));
+                if (!changed.length) return null;
+                for (const line of changed) {
+                  if (!isVersionOrChecksumLine(file.filename, line.slice(1))) return null;
+                  if (line.startsWith('+')) {
+                    const version = line.match(SEMVER);
+                    if (version) addedVersions.push(version[0]);
+                    if (version || /\b[0-9a-f]{40,}\b/i.test(line) ||
+                        /\bsha(1|256|384|512)[:\-]/i.test(line)) confirmedAdded = true;
+                  }
+                }
+              }
+              if (!confirmedAdded) return null;
+              const names = files.slice(0, 5).map(f => f.filename).join(', ');
+              const more = files.length > 5 ? ` and ${files.length - 5} more` : '';
+              const versions = [...new Set(addedVersions)].slice(0, 5);
+              const versionNote = versions.length
+                ? ` (added versions: ${versions.join(', ')})` : '';
+              return `This PR updates dependency version and checksum metadata in ${files.length} file${files.length === 1 ? '' : 's'}: ${names}${more}${versionNote}.`;
+            };
+            const groundedSummary = ({ files, totalChangedFiles, candidate }) =>
+              dependencyOnlySummary(files, totalChangedFiles) || candidate;
+            const assembleSummaryComment = ({ title, changedFiles, description, footer }) => [
+              SUMMARY_MARKER,
+              '## 📋 PR Summary',
+              '',
+              `**Title:** ${noPing(title)}`,
+              '',
+              `**${changedFiles}** files changed`,
+              '',
+              `### Description\n${noPing(description)}`,
+              footer ? `\n${footer}` : null,
+            ].filter(v => v !== null).join('\n');
+            // Only reuse comments this workflow wrote; the token can't edit anyone else's.
+            const previousSummaryComment = comments => comments.find(c =>
+              c.user && c.user.login === 'github-actions[bot]' && c.body &&
+              c.body.startsWith(SUMMARY_MARKER));
+            // pr-summary-grounding:end
 
             // The footer names the model that actually wrote the summary.
             // When a fallback served it, that detail stays in the Actions
@@ -280,26 +378,19 @@ jobs:
               ? `<sub>Generated by \`${run.usedModel}\`</sub>`
               : null;
 
-            // A marker so later pushes update this comment instead of adding another.
-            const marker = '<!-- pr-summary -->';
-            const summary = [
-              marker,
-              '## 📋 PR Summary',
-              '',
-              `**Title:** ${noPing(pr.title)}`,
-              '',
-              `**${pr.changed_files}** files changed`,
-              '',
-              `### Description\n${noPing(aiSummary)}`,
-              footer ? `\n${footer}` : null,
-            ].filter(v => v !== null).join('\n');
+            const summary = assembleSummaryComment({
+              title: pr.title,
+              changedFiles: pr.changed_files,
+              description: groundedSummary({
+                files, totalChangedFiles: pr.changed_files, candidate: aiSummary,
+              }),
+              footer,
+            });
 
-            // Only reuse comments this workflow wrote; the token can't edit anyone else's.
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner, repo, issue_number: prNumber, per_page: 100,
             });
-            const previous = comments.find(c =>
-              c.user && c.user.login === 'github-actions[bot]' && c.body && c.body.startsWith(marker));
+            const previous = previousSummaryComment(comments);
 
             let comment;
             if (previous) {
