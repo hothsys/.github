@@ -2,6 +2,7 @@
 workflow passes candidate comments through with a contains check, and the
 precise standalone-line rule stays in the tested script. Stdlib only."""
 import os
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github/workflows/reusable-chief-respond.yml")
@@ -13,7 +14,7 @@ def check(name, ok):
     if not ok:
         failures.append(name)
 
-text = open(WORKFLOW).read()
+text = Path(WORKFLOW).read_text()
 check(
     "gate passes candidate handoff comments",
     "contains(github.event.comment.body, '@admiral-worlock - re-assign to me')" in text,
