@@ -62,6 +62,48 @@ def median(xs):
     return f"{statistics.median(xs):.1f}h" if xs else "n/a"
 
 
+BOARD_QUERY = """query($org:String!,$after:String){organization(login:$org){projectV2(number:2){
+  items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
+    status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    content{... on Issue{id repository{visibility}} ... on PullRequest{id repository{visibility}}}}}}}}"""
+
+
+def board_cards():
+    """Public board cards as content id -> lane, following every page cursor.
+
+    Returns None when any page cannot be read completely, so the caller
+    reports depth and lane flips as unavailable instead of counting a
+    partial board as complete.
+    """
+    cards, after = {}, None
+    while True:
+        cmd = ["gh", "api", "graphql", "-f", f"query={BOARD_QUERY}", "-f", f"org={ORG}"]
+        if after:
+            cmd += ["-f", f"after={after}"]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+        try:
+            payload = json.loads(r.stdout)
+            items = payload["data"]["organization"]["projectV2"]["items"]
+            nodes, page = items["nodes"], items["pageInfo"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        if payload.get("errors") or not isinstance(nodes, list):
+            return None
+        for item in nodes:
+            content = item.get("content") or {}
+            if (content.get("repository") or {}).get("visibility") == "PUBLIC" and content.get(
+                "id"
+            ):
+                cards[content["id"]] = (item.get("status") or {}).get("name")
+        if not page.get("hasNextPage"):
+            return cards
+        after = page.get("endCursor")
+        if not after:
+            return None
+
+
 def main(dry):
     week_start = NOW - dt.timedelta(days=7)
     week_ago = week_start.isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -115,23 +157,13 @@ def main(dry):
                     (ts(pr["merged_at"]) - ts(pr["created_at"])).total_seconds() / 3600
                 )
 
-    # owner-queue depth: Blocked cards on the org board
-    q = """query($org:String!){organization(login:$org){projectV2(number:2){items(first:100){
-      nodes{status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-        content{... on Issue{id repository{visibility}} ... on PullRequest{id repository{visibility}}}}}}}}"""
-    r = subprocess.run(
-        ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"org={ORG}"],
-        capture_output=True,
-        text=True,
+    # owner-queue depth: Blocked cards on the org board, every page
+    public_cards = board_cards()
+    depth = (
+        sum(status == "Blocked" for status in public_cards.values())
+        if public_cards is not None
+        else None
     )
-    public_cards = {}
-    if r.returncode == 0 and not json.loads(r.stdout).get("errors"):
-        items = json.loads(r.stdout)["data"]["organization"]["projectV2"]["items"]["nodes"]
-        for item in items:
-            content = item.get("content") or {}
-            if (content.get("repository") or {}).get("visibility") == "PUBLIC":
-                public_cards[content["id"]] = (item.get("status") or {}).get("name")
-    depth = sum(status == "Blocked" for status in public_cards.values())
 
     # lane flips in 24h, from the board state file
     flips, flags = {}, []
@@ -139,7 +171,7 @@ def main(dry):
         with open(STATE) as fh:
             state = json.load(fh)
         for cid, st in state.get("cards", {}).items():
-            if cid not in public_cards:
+            if public_cards is None or cid not in public_cards:
                 continue
             recent = [t for t in st.get("flips", []) if NOW.timestamp() - t < 86400]
             if recent:
@@ -177,11 +209,18 @@ def main(dry):
     lines.append(
         f"- Review turnaround: open to first review {median(open_to_review)}, open to merge {median(open_to_merge)}"
     )
-    lines.append(f"- Owner-queue depth: {depth} card{'s' if depth != 1 else ''} in Blocked")
-    lines.append(
-        "- Lane flips in 24h: "
-        + (", ".join(f"{n} cards at {c}" for n, c in sorted(flips.items(), reverse=True)) or "none")
-    )
+    if depth is None:
+        lines.append("- Owner-queue depth: unavailable (board read incomplete)")
+        lines.append("- Lane flips in 24h: unavailable (board read incomplete)")
+    else:
+        lines.append(f"- Owner-queue depth: {depth} card{'s' if depth != 1 else ''} in Blocked")
+        lines.append(
+            "- Lane flips in 24h: "
+            + (
+                ", ".join(f"{n} cards at {c}" for n, c in sorted(flips.items(), reverse=True))
+                or "none"
+            )
+        )
     # Historical cache flags can contain identifiers from earlier board runs.
     for kind in sorted(
         {
