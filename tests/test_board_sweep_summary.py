@@ -177,6 +177,7 @@ class BoardSweepSummary(unittest.TestCase):
         out.update(new_rows=[], overdue_rows=[], bootstrap=True)
         rendered = self.render(out)
         self.assertIn("#### Needs a closer look", rendered)
+        self.assertIn("No new action is assigned by these flags.", rendered)
         for n, reason in enumerate(
             (
                 "Admiral repeated a nudge after a status reply.",

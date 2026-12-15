@@ -568,6 +568,7 @@ jobs:
                       f.write('No newly waiting or overdue requests.\n')
                   if data.get('unclear'):
                       f.write('\n#### Needs a closer look\n\n')
+                      f.write('No new action is assigned by these flags. They are not counted as waiting requests.\n\n')
                       for repo, number, url, reason in sorted(data['unclear']):
                           f.write(f'- [{title_text(repo)} #{number}]({url}) | {reason}\n')
                   f.write('\nActivity sweep complete\n')
