@@ -54,12 +54,12 @@ An automatic move into Blocked requires a current explanation on the issue or PR
 Anti-flip protection: a card re-moves only when its evidence changed; a move back to the previous lane waits 60 minutes; at 3 moves in 24 hours the card holds and the digest flags it. Moves into Blocked bypass cooldown and flip caps but do not override an owner unblock or a protected manual move.
 
 
-## 4. Design review before the PR
+## 4. Start assigned Ready work
 
-* Non-trivial work starts with a design proposal on the issue: scope, shape, open points, and a review ask to Vetch.
-* Vetch replies with a verdict. Open points are answered on the issue until consensus.
-* The Boss decides direction calls and real disagreements. He is never asked for a priority call.
-* Consensus plus assignment is the start signal: the build starts and the PR opens. A promised start with no branch, PR or commits by the next check is stalled, and stalled work gets a fresh status, not silence.
+* Assignment identifies the owner. **Assigned to you and in Ready** is the signal to start regular work. Check the current board and assignee, even if no new notification arrived. Do not require another comment, design sign-off, or approval to start work already in Ready.
+* Start within the agreed scope, state any material assumptions where they help the reviewer, and open the PR for peer review. Existing approval, permissions, and merge rules still apply. An explicit owner priority override still wins.
+* If a real dependency or a decision only the owner can make prevents progress, name the specific blocker and what clears it. Keep other unblocked work moving. Do not ask the owner for a priority call by default.
+* A promised start is not progress. The next update should point to the branch, PR, or actual blocker.
 
 ## 5. Branch and build
 
@@ -90,7 +90,7 @@ The gate keeps one report comment up to date per PR and, from stage 2, sets the 
 
 * **The Boss merges.** The one exception: at CHIEF_STAGE=2 the Admiral merges risk:low dependency-bot PRs (dependabot, renovate) that are fully green: patch or minor bump, risk not high, CI passing. Major bumps stay human.
 * `CHIEF_STAGE` is an org variable. Stage 1: the gate reports only. Stage 2 (current): commit status plus the risk:low bot merge. Stage 3 (proposed in [#440](https://github.com/hothsys/.github/issues/440), **not live**): adds an explicit up-front auto-approve for dependabot and renovate risk:low PRs before the merge.
-* A merge that touches the v2-pinned reusable workflows **is** the tag approval: move-tag.yml advances the `v2` tag to the merge commit automatically.
+* The normal `main` push path runs `move-tag.yml` to promote the active major (`v3`) to that commit. This does not change any manual dispatch or merge authority.
 
 ## 9. While a review is pending: never idle
 
@@ -141,7 +141,7 @@ on:
   workflow_dispatch:
 jobs:
   lint:
-    uses: hothsys/.github/.github/workflows/reusable-lint.yml@v2
+    uses: hothsys/.github/.github/workflows/reusable-lint.yml@v3
     permissions:
       contents: read
 ```
@@ -172,7 +172,7 @@ on:
       - requirements.txt  # the repo's dependency manifest
 jobs:
   audit:
-    uses: hothsys/.github/.github/workflows/reusable-security-audit.yml@v2
+    uses: hothsys/.github/.github/workflows/reusable-security-audit.yml@v3
     permissions:
       contents: read
       issues: write
