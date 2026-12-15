@@ -154,6 +154,45 @@ class BoardSweepSummary(unittest.TestCase):
             self.assertEqual(out["state"], "complete")
             self.assertEqual([item["signals"] for item in out["items"]], expected)
 
+    def test_ambiguous_threads_linked_with_reasons_but_not_counted_as_waiting(self):
+        nudge = "No activity for about 3 hours. @mindfazer, please post a short status."
+        condition = "## Action Items\n- [ ] mindfazer: Review the PR when it opens."
+        out, _ = self.run_sweep(
+            inputs=[candidate(1, comments=3), candidate(2, condition), candidate(3, ASK, 2)],
+            responses={
+                "/repos/hothsys/example/issues/1/comments": [
+                    comment(1, 1, "admiral-worlock[bot]", nudge),
+                    comment(1, 2, "mindfazer", "Status: parked."),
+                    comment(1, 3, "admiral-worlock[bot]", nudge),
+                ],
+                "/repos/hothsys/example/issues/3/comments": [
+                    comment(3, 4, "VetchTheSpy", "Unrelated note."),
+                    comment(3, 5, "mindfazer", "Confirmed a different build passed."),
+                ],
+            },
+        )
+        self.assertEqual(out["state"], "complete")
+        self.assertEqual(out["items"], [])
+        self.assertEqual(len(out["uncertain"]), 3)
+        out.update(new_rows=[], overdue_rows=[], bootstrap=True)
+        rendered = self.render(out)
+        self.assertIn("#### Needs a closer look", rendered)
+        self.assertIn("No new action is assigned by these flags.", rendered)
+        for n, reason in enumerate(
+            (
+                "Admiral repeated a nudge after a status reply.",
+                "The request depends on a later event.",
+                "A substantive reply could not be matched to this request.",
+            ),
+            1,
+        ):
+            self.assertIn(
+                f"[example #{n}](https://github.com/hothsys/example/issues/{n}) | {reason}",
+                rendered,
+            )
+        self.assertNotIn("New requests", rendered)
+        self.assertNotIn("Still waiting", rendered)
+
     def test_partial_does_not_publish_items(self):
         for item in (candidate(1, ASK, 41), candidate(1, ASK, 1)):
             out, _ = self.run_sweep(inputs=[item])
