@@ -63,9 +63,11 @@ def median(xs):
 
 
 BOARD_QUERY = """query($org:String!,$after:String){organization(login:$org){projectV2(number:2){
-  items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
+  items(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     content{... on Issue{id repository{visibility}} ... on PullRequest{id repository{visibility}}}}}}}}"""
+BOARD_PAGE_SIZE = 100
+BOARD_MAX_PAGES = 100
 
 
 def board_cards():
@@ -73,35 +75,80 @@ def board_cards():
 
     Returns None when any page cannot be read completely, so the caller
     reports depth and lane flips as unavailable instead of counting a
-    partial board as complete.
+    partial board as complete. Paging metadata must be explicit and
+    consistent: a boolean hasNextPage, a fresh non-empty cursor while
+    more pages remain, and a totalCount the rows read add up to. The
+    read is bounded, and a malformed row fails the whole read instead
+    of raising or being silently skipped.
     """
-    cards, after = {}, None
-    while True:
+    cards, after, seen_cursors, total, rows = {}, None, set(), None, 0
+    for _ in range(BOARD_MAX_PAGES):
         cmd = ["gh", "api", "graphql", "-f", f"query={BOARD_QUERY}", "-f", f"org={ORG}"]
         if after:
             cmd += ["-f", f"after={after}"]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True)
+        except OSError:
+            return None
         if r.returncode != 0:
             return None
         try:
             payload = json.loads(r.stdout)
             items = payload["data"]["organization"]["projectV2"]["items"]
-            nodes, page = items["nodes"], items["pageInfo"]
+            nodes, page, count = items["nodes"], items["pageInfo"], items["totalCount"]
         except (ValueError, KeyError, TypeError):
             return None
-        if payload.get("errors") or not isinstance(nodes, list):
+        if not isinstance(payload, dict) or payload.get("errors"):
+            return None
+        if not isinstance(nodes, list) or len(nodes) > BOARD_PAGE_SIZE:
+            return None
+        if not isinstance(page, dict) or type(page.get("hasNextPage")) is not bool:
+            return None
+        if type(count) is not int or count < 0 or (total is not None and count != total):
+            return None
+        total = count
+        if total > BOARD_MAX_PAGES * BOARD_PAGE_SIZE:
+            return None
+        rows += len(nodes)
+        if rows > total:
             return None
         for item in nodes:
-            content = item.get("content") or {}
-            if (content.get("repository") or {}).get("visibility") == "PUBLIC" and content.get(
-                "id"
-            ):
-                cards[content["id"]] = (item.get("status") or {}).get("name")
-        if not page.get("hasNextPage"):
-            return cards
-        after = page.get("endCursor")
-        if not after:
+            if not isinstance(item, dict):
+                return None
+            status, content = item.get("status"), item.get("content")
+            if status is not None and not isinstance(status, dict):
+                return None
+            lane = status.get("name") if status else None
+            if lane is not None and not isinstance(lane, str):
+                return None
+            if content is None:
+                continue
+            if not isinstance(content, dict):
+                return None
+            repo = content.get("repository")
+            if repo is not None and not isinstance(repo, dict):
+                return None
+            visibility = repo.get("visibility") if repo else None
+            if visibility is not None and not isinstance(visibility, str):
+                return None
+            if visibility != "PUBLIC":
+                continue
+            cid = content.get("id")
+            if not isinstance(cid, str) or not cid:
+                return None
+            if cid in cards and cards[cid] != lane:
+                return None
+            cards[cid] = lane
+        cursor = page.get("endCursor")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
             return None
+        if not page["hasNextPage"]:
+            return cards if rows == total else None
+        if not nodes or rows >= total or not cursor or cursor in seen_cursors:
+            return None
+        seen_cursors.add(cursor)
+        after = cursor
+    return None
 
 
 def main(dry):

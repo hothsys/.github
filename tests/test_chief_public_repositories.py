@@ -135,6 +135,7 @@ with (
                         "organization": {
                             "projectV2": {
                                 "items": {
+                                    "totalCount": len(nodes),
                                     "pageInfo": {"hasNextPage": False, "endCursor": None},
                                     "nodes": nodes,
                                 }

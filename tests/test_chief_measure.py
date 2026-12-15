@@ -1,5 +1,6 @@
 """Weekly measurement tests: board read (#567) and week cutoff. No network."""
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -38,7 +39,7 @@ def card(cid, lane, visibility="PUBLIC"):
     }
 
 
-def page(nodes, has_next, cursor=None):
+def page(nodes, has_next, cursor=None, total=None):
     return CompletedProcess(
         [],
         0,
@@ -48,6 +49,7 @@ def page(nodes, has_next, cursor=None):
                     "organization": {
                         "projectV2": {
                             "items": {
+                                "totalCount": len(nodes) if total is None else total,
                                 "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
                                 "nodes": nodes,
                             }
@@ -59,11 +61,26 @@ def page(nodes, has_next, cursor=None):
     )
 
 
+def raw_page(items):
+    return CompletedProcess(
+        [],
+        0,
+        stdout=json.dumps(
+            {"data": {"organization": {"projectV2": {"items": items}}}}
+        ),
+    )
+
+
 # Two pages: Blocked cards on both count, private cards never do, and a
 # card repeated across pages is counted once.
 pages = [
-    page([card("a", "Blocked"), card("b", "Ready"), card("p", "Blocked", "PRIVATE")], True, "c1"),
-    page([card("c", "Blocked"), card("a", "Blocked")], False),
+    page(
+        [card("a", "Blocked"), card("b", "Ready"), card("p", "Blocked", "PRIVATE")],
+        True,
+        "c1",
+        total=5,
+    ),
+    page([card("c", "Blocked"), card("a", "Blocked")], False, total=5),
 ]
 calls = []
 
@@ -84,7 +101,10 @@ check("first page sends no cursor", any(a.startswith("after=") for a in calls[0]
 with patch.object(
     cm.subprocess,
     "run",
-    side_effect=[page([card("a", "Blocked")], True, "c1"), CompletedProcess([], 1, stdout="")],
+    side_effect=[
+        page([card("a", "Blocked")], True, "c1", total=2),
+        CompletedProcess([], 1, stdout=""),
+    ],
 ):
     check("failed later page is unavailable", cm.board_cards(), None)
 
@@ -95,8 +115,141 @@ with patch.object(
     return_value=CompletedProcess([], 0, stdout=json.dumps({"errors": [{"message": "x"}]})),
 ):
     check("graphql errors are unavailable", cm.board_cards(), None)
-with patch.object(cm.subprocess, "run", return_value=page([card("a", "Blocked")], True, None)):
+with patch.object(
+    cm.subprocess, "run", return_value=page([card("a", "Blocked")], True, None, total=2)
+):
     check("missing cursor is unavailable", cm.board_cards(), None)
+
+# Paging metadata must be explicit: a missing or non-boolean hasNextPage is
+# unavailable, never treated as the terminal page.
+for name, page_info in [
+    ("missing hasNextPage", {"endCursor": None}),
+    ("string hasNextPage", {"hasNextPage": "false", "endCursor": None}),
+    ("integer hasNextPage", {"hasNextPage": 0, "endCursor": None}),
+]:
+    bad = raw_page(
+        {"totalCount": 1, "pageInfo": page_info, "nodes": [card("a", "Blocked")]}
+    )
+    with patch.object(cm.subprocess, "run", return_value=bad):
+        check(f"{name} is unavailable", cm.board_cards(), None)
+
+# A repeated cursor stalls instead of looping, and an empty page that
+# claims more pages remain is incomplete.
+with patch.object(
+    cm.subprocess,
+    "run",
+    side_effect=[
+        page([card("a", "Blocked")], True, "c1", total=3),
+        page([card("b", "Blocked")], True, "c1", total=3),
+    ],
+):
+    check("repeated cursor is unavailable", cm.board_cards(), None)
+with patch.object(
+    cm.subprocess, "run", return_value=page([], True, "c1", total=1)
+):
+    check("empty page with hasNextPage is unavailable", cm.board_cards(), None)
+
+# Malformed rows fail the read instead of raising or being skipped.
+for name, row in [
+    ("non-object row", "a"),
+    ("non-object status", {"status": "Blocked", "content": card("a", "Blocked")["content"]}),
+    ("non-object content", {"status": {"name": "Blocked"}, "content": "a"}),
+    (
+        "non-object repository",
+        {"status": {"name": "Blocked"}, "content": {"id": "a", "repository": "PUBLIC"}},
+    ),
+    ("public card without id", card(None, "Blocked")),
+    ("public card with empty id", card("", "Blocked")),
+]:
+    with patch.object(cm.subprocess, "run", return_value=page([row], False)):
+        check(f"{name} is unavailable", cm.board_cards(), None)
+
+# totalCount must agree across pages and with the rows actually read.
+with patch.object(
+    cm.subprocess,
+    "run",
+    side_effect=[
+        page([card("a", "Blocked")], True, "c1", total=2),
+        page([card("b", "Blocked")], False, total=3),
+    ],
+):
+    check("totalCount changing across pages is unavailable", cm.board_cards(), None)
+with patch.object(
+    cm.subprocess, "run", return_value=page([card("a", "Blocked")], False, total=2)
+):
+    check("rows short of totalCount is unavailable", cm.board_cards(), None)
+with patch.object(
+    cm.subprocess,
+    "run",
+    return_value=page([card("a", "Blocked")], True, "c1", total=1),
+):
+    check("hasNextPage at totalCount is unavailable", cm.board_cards(), None)
+
+# The read is bounded: a board larger than the page bound is unavailable
+# after one page, not followed forever.
+calls = []
+
+
+def huge_board(cmd, **kwargs):
+    calls.append(cmd)
+    return page([card("a", "Blocked")], True, "c1", total=cm.BOARD_MAX_PAGES * 100 + 1)
+
+
+with patch.object(cm.subprocess, "run", side_effect=huge_board):
+    check("board past the page bound is unavailable", cm.board_cards(), None)
+check("page bound stops after the first page", len(calls), 1)
+
+
+# Rendered measurement: lane flips and Blocked depth include page two, the
+# private card on page two stays excluded, and an incomplete later page
+# renders both counters unavailable.
+def render(board_pages):
+    state = {
+        "cards": {
+            "a": {"flips": [cm.NOW.timestamp()]},
+            "c": {"flips": [cm.NOW.timestamp()] * 2},
+            "p": {"flips": [cm.NOW.timestamp()] * 3},
+        },
+        "flags": [],
+    }
+    out = io.StringIO()
+    with (
+        patch.object(cm, "api", return_value=[]),
+        patch.object(cm.subprocess, "run", side_effect=board_pages),
+        patch("builtins.open", return_value=io.StringIO(json.dumps(state))),
+        contextlib.redirect_stdout(out),
+    ):
+        cm.main(True)
+    return out.getvalue()
+
+
+rendered = render(
+    [
+        page([card("a", "Blocked")], True, "c1", total=3),
+        page([card("c", "Blocked"), card("p", "Blocked", "PRIVATE")], False, total=3),
+    ]
+)
+check("rendered depth counts Blocked from page two", "2 cards in Blocked" in rendered, True)
+check("rendered lane flips include page two", "2 cards at 1" in rendered, True)
+check("rendered lane flips exclude the private card", "3 cards at 1" not in rendered, True)
+
+rendered = render(
+    [
+        page([card("a", "Blocked")], True, "c1", total=2),
+        page([card("c", "Blocked")], False, total=3),
+    ]
+)
+check(
+    "incomplete later page renders depth unavailable",
+    "Owner-queue depth: unavailable" in rendered,
+    True,
+)
+check(
+    "incomplete later page renders lane flips unavailable",
+    "Lane flips in 24h: unavailable" in rendered,
+    True,
+)
+
 
 # Weekly cutoff regression from #611: one typed week cutoff, so a fractional
 # clock cannot shift the boundary between the query strings and comparisons.
