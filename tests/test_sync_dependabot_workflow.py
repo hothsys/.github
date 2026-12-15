@@ -1,0 +1,71 @@
+"""Trigger and separation guards for sync-dependabot.yml (#568).
+
+Stdlib only, like the rest of tests/: the chief script test job installs no
+PyYAML, so these read the workflow as text. They pin the acceptance criteria:
+the renderer is a push trigger, a weekly schedule exists, the schedule runs
+only the read-only drift check, and the drift check cannot write.
+"""
+
+import os
+import re
+import unittest
+
+WORKFLOW = os.path.join(
+    os.path.dirname(__file__), "..", ".github", "workflows", "sync-dependabot.yml"
+)
+
+
+def read_workflow():
+    with open(WORKFLOW) as fh:
+        return fh.read()
+
+
+def job_section(text, job):
+    """The text of one job, from its `  <job>:` line to the next job."""
+    match = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)
+    if match is None:
+        raise AssertionError(f"job {job!r} not found in sync-dependabot.yml")
+    return match.group(1)
+
+
+class TestSyncDependabotWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = read_workflow()
+        cls.sync = job_section(cls.text, "sync")
+        cls.drift = job_section(cls.text, "drift-check")
+
+    def test_renderer_and_template_are_push_paths(self):
+        paths = re.search(r"^\s+paths: \[(.*)\]$", self.text, re.M)
+        self.assertIsNotNone(paths)
+        self.assertIn("configs/dependabot.template.yml", paths.group(1))
+        self.assertIn("scripts/render-dependabot.py", paths.group(1))
+
+    def test_weekly_schedule_exists(self):
+        cron = re.search(r'cron: "(\S+) (\S+) (\S+) (\S+) (\S+)"', self.text)
+        self.assertIsNotNone(cron)
+        # Weekly: a fixed day of week, any day of month.
+        self.assertEqual(cron.group(4), "*")
+        self.assertIn(cron.group(5), list("0123456"))
+
+    def test_schedule_runs_only_the_drift_check(self):
+        self.assertIn("github.event_name != 'schedule'", self.sync)
+        self.assertIn("github.event_name == 'schedule'", self.drift)
+
+    def test_both_jobs_keep_the_enable_gate_and_repo_exclusion(self):
+        for section in (self.sync, self.drift):
+            self.assertIn("vars.DEPENDABOT_SYNC_ENABLED == 'true'", section)
+            self.assertIn('[ "$repo" = ".github" ] && continue', section)
+
+    def test_drift_check_is_read_only(self):
+        for write in ("git push", "git commit", "gh pr create", "git checkout -b"):
+            self.assertNotIn(write, self.drift)
+
+    def test_drift_check_reports_and_fails_on_drift(self):
+        self.assertIn("GITHUB_STEP_SUMMARY", self.drift)
+        self.assertIn("::warning title=Dependabot drift::", self.drift)
+        self.assertIn("exit 1", self.drift)
+
+
+if __name__ == "__main__":
+    unittest.main()
