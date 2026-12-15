@@ -37,6 +37,37 @@ sweepr is the template: its install script builds an /Applications shortcut that
 
 Bare tags, cut from main when a meaningful change lands (event-driven, no fixed cadence). No versioned GitHub release with attached installers by default.
 
+## Release smoke test (this repo)
+
+CI tests the source tree, not the published artifact, so a zip missing its launcher ships green. `reusable-release-smoke-test.yml` closes that gap: a thin caller job runs it after the tag-driven release job publishes, and it downloads the published asset (never a rebuild) on a macos runner, verifies the manifest (launcher and expected files present, executable bits set), unzips into a clean directory, launches the app, waits for the health check, and shuts it down. Any step failing fails the caller at publish time, with the launch log uploaded. Per-repo inputs stay small: `artifact-pattern`, `launcher`, and `health-url` (or `health-command`); `expected-files` and `executable-files` take one path per line. The checks live in `.github/scripts/release-smoke-test.sh` and are proven on fixture archives, good and deliberately broken, by `test-release-smoke-test.yml`.
+
+Caller, added to the repo's release workflow next to the release job (pilot: sweepr, whose artifact omitted its launcher):
+
+```yaml
+jobs:
+  release:
+    uses: hothsys/.github/.github/workflows/reusable-release.yml@v2
+    with:
+      tag: ${{ github.ref_name }}
+      # ...the repo's existing release inputs...
+
+  smoke-test:
+    needs: release
+    permissions:
+      contents: read
+    uses: hothsys/.github/.github/workflows/reusable-release-smoke-test.yml@<reviewed-merge-sha>
+    with:
+      tag: ${{ github.ref_name }}
+      artifact-pattern: "sweepr-*.zip"
+      launcher: server.sh
+      expected-files: |
+        server.py
+        static
+      health-url: "http://127.0.0.1:47836/"
+```
+
+An app whose entry point is not an executable script passes `launch-command` (run in the extracted directory) and `launcher-must-be-executable: false`; the launcher path is still required in the manifest. With no health input, the check is that the process stays up. Callers pin the reviewed merge commit of the reusable (or a new version tag the owner cuts after it lands), never a moved `v2`: `v2` predates this workflow and its tag ruleset blocks updates, so a caller pinning `@v2` fails at startup. A repo adopts this once that merge commit exists, using the same pin rule in its caller.
+
 ## Rollout
 
 1. This doc.
