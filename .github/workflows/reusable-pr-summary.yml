@@ -55,12 +55,10 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (
         github.event.pull_request.head.repo.full_name == github.repository &&
-        !contains(github.event.pull_request.labels.*.name, 'instinct-agent') &&
         !contains(github.event.pull_request.labels.*.name, 'ai-agent') &&
-        !contains(github.event.pull_request.labels.*.name, 'mindphaser') &&
         !contains(github.event.pull_request.labels.*.name, 'mindfazer') &&
         !contains(github.event.pull_request.labels.*.name, 'no-summary') &&
-        !contains(fromJSON('["instinct-agent", "instinctagent", "instinct-agent[bot]", "mindphaser", "mindphaser[bot]", "mindfazer", "VetchTheSpy", "dependabot[bot]"]'), github.event.pull_request.user.login)
+        !contains(fromJSON('["mindfazer", "VetchTheSpy", "dependabot[bot]"]'), github.event.pull_request.user.login)
       )
     runs-on: ubuntu-latest
     permissions:
