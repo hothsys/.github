@@ -1,0 +1,58 @@
+import hashlib
+import io
+import json
+import unittest
+import zipfile
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / ".github/scripts"))
+from board_sweep_checkpoint import artifact_for, decode_checkpoint, NAME, MEMBER
+
+
+class AdapterTests(unittest.TestCase):
+    config = dict(repo='hothsys/.github', workflow_id=5, current_run=109,
+                  current_number=19, cutover_run=11)
+
+    def run_event(self, id, number, status):
+        return dict(id=id, run_number=number, status='completed', conclusion=status,
+                    event='workflow_dispatch', head_branch='main', workflow_id=5,
+                    repository={'full_name': 'hothsys/.github'})
+
+    def artifact(self, run, **kw):
+        return dict(dict(id=12, name=NAME, size_in_bytes=14, expired=False,
+                         digest='sha256:' + 'a'*64, workflow_run={'id': run}), **kw)
+
+    def test_interrupted_runs_never_advance(self):
+        runs = [self.run_event(108, 18, 'cancelled'), self.run_event(107, 17, 'failure'),
+                self.run_event(106, 16, 'success'), self.run_event(105, 15, 'success')]
+        def lookup(id):
+            self.assertEqual(id, 106)
+            return {'total_count': 1, 'artifacts': [self.artifact(id)]}
+        self.assertEqual(artifact_for(runs, lookup, **self.config)[0], 12)
+
+    def test_expired_missing_or_wrong_run_does_not_fall_back(self):
+        runs = [self.run_event(106, 16, 'success'), self.run_event(105, 15, 'success')]
+        for artifacts in ([], [self.artifact(106, expired=True)], [self.artifact(105)]):
+            with self.subTest(artifacts=artifacts), self.assertRaises(ValueError):
+                artifact_for(runs, lambda _: {'total_count': len(artifacts), 'artifacts': artifacts}, **self.config)
+
+    def test_explicit_cutover_only(self):
+        self.assertIsNone(artifact_for([], None, **dict(self.config, current_number=11)))
+        with self.assertRaises(ValueError):
+            artifact_for([], None, **self.config)
+
+    def test_validate_bytes_and_schema(self):
+        state = {'version': 1, 'items': {}, 'complete_at': 100}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as archive:
+            archive.writestr(MEMBER, json.dumps(state))
+        blob = buf.getvalue()
+        digest = 'sha256:' + hashlib.sha256(blob).hexdigest()
+        self.assertEqual(decode_checkpoint(blob, digest), state)
+        with self.assertRaises(ValueError):
+            decode_checkpoint(blob+b'!', digest)
+
+
+if __name__ == '__main__':
+    unittest.main()
