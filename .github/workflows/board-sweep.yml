@@ -35,6 +35,7 @@ jobs:
           done
           export PYTHONPATH="$PWD/sweep-lib"
           python3 - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
           import datetime as dt
           import hashlib
           import json
@@ -59,13 +60,12 @@ jobs:
               def redirect_request(self, *args, **kwargs):
                   return None
 
-          def directed_ask(body):
-              # Plain issue comments have no reply-target field. Only match a directed
-              # request, not arbitrary replies, quoted text or fenced code.
+          def structured_ask(body):
+              inside = False
               fence = None
               for line in body.splitlines():
-                  line = line.lstrip()
-                  mark = re.match(r"(`{3,}|~{3,})", line)
+                  line = line.strip()
+                  mark = re.match(r'(`{3,}|~{3,})', line)
                   if mark:
                       char = mark[1][0]
                       if fence is None:
@@ -75,21 +75,33 @@ jobs:
                       continue
                   if fence or line.startswith('>'):
                       continue
-                  line = re.sub(r'^[-*+]\s+|^\d+[.)]\s+', '', line)
-                  if re.match(r'^\[[xX]\]\s+', line):
+                  if re.fullmatch(r'##\s+Action Items\s*#*', line, re.IGNORECASE):
+                      inside = True
                       continue
-                  line = re.sub(r'^\[ \]\s+', '', line).strip()
-                  address = re.match(r'^\*{0,2}`?(@?mindfazer)`?\*{0,2}\s*[:,]\s*\*{0,2}\s*(\S.*)$',
-                                     line, re.IGNORECASE)
-                  if address and actionable(address[2]):
-                      return True
-                  # An address can follow a status sentence. Only read the phrase
-                  # immediately after the target, not requests for another participant.
-                  for mention in re.finditer(r'(?<![\w@/-])@mindfazer(?![\w/-])[, :]?\s*', line, re.IGNORECASE):
-                      phrase = re.split(r'(?<![\w@-])@[\w-]+', line[mention.end():], maxsplit=1)[0]
-                      if actionable(phrase):
-                          return True
-              return False
+                  if re.match(r'#{1,6}\s+', line):
+                      inside = False
+                      continue
+                  if not inside:
+                      continue
+                  match = re.fullmatch(r'[-*+]\s+\[ \]\s+`?@?mindfazer`?\s*:\s*(\S.*)', line, re.IGNORECASE)
+                  if match and not re.match(
+                          r'^(?:fyi|for awareness|for visibility|heads.up|thanks|thank you|noted|done|none|no action)\b',
+                          match[1], re.IGNORECASE):
+                      return line
+              return ''
+
+          def ask_text(body, author=''):
+              ask = structured_ask(body)
+              if ask or author.lower() != 'admiral-worlock[bot]':
+                  return ask
+              for line in body.splitlines():
+                  # Only Admiral's explicit nudge forms get this exception.
+                  nudge = re.fullmatch(
+                      r'(?:No activity for about \d+ hours\.|No branch or PR yet after about \d+ hours\.)'
+                      r' @mindfazer, (this PR is waiting on your review\b.*|.+)', line.strip(), re.IGNORECASE)
+                  if nudge and (nudge[1].lower().startswith('this pr is waiting on your review') or actionable(nudge[1])):
+                      return line.strip()
+              return ''
 
           def actionable(line):
               if re.match(r'^(?:fyi|for awareness|for visibility|heads.up|thanks|thank you|noted|agreed|done|none|no action)\b',
@@ -123,15 +135,10 @@ jobs:
                   link = f'{thread_url}#issuecomment-{anchor}'
                   if re.search(re.escape(link) + r'(?![0-9])', text):
                       return True
-              # A verbatim quoted request gives a second explicit link. Generic short
-              # quotes and unlinked replies are not reliable answers to a flat thread.
-              asks = {line.strip() for line in ask['body'].splitlines()
-                      if len(line.strip()) >= 24 and directed_ask(line)}
+              # A verbatim quoted request gives a second explicit link.
+              line = ask_text(ask['body'], (ask.get('author') or {}).get('login') or '')
               quotes = {line.lstrip()[1:].strip() for line in text.splitlines() if line.lstrip().startswith('>')}
-              return bool(asks & quotes)
-
-          def ask_text(body):
-              return next((line.strip() for line in body.splitlines() if directed_ask(line)), '')
+              return len(line) >= 24 and line in quotes
 
           def adjacent_answer(comment):
               body = comment['body'].split('## Action Items')[0].strip()
@@ -151,7 +158,7 @@ jobs:
                                         body, re.IGNORECASE))
 
           def review_answer(thread, request, ask):
-              if not re.match(r'^[-*+\s\[\]:@`]*mindfazer[`*]*[:,]\s*(?:please\s+)?(?:re-)?review\b',
+              if not re.match(r'^[-*+\s\[\]:@`]*mindfazer[`*]*[:,]\s*(?:please\s+)?(?:re-)?review\b|^No activity for about \d+ hours\. @mindfazer, this PR is waiting on your review\b',
                               ask, re.IGNORECASE):
                   return False
               head = thread.get('headRefOid')
@@ -172,7 +179,7 @@ jobs:
                   request = sequence[index]
                   if not login(request) or login(request) == target:
                       continue
-                  ask = ask_text(request['body']) if directed_ask(request['body']) else ''
+                  ask = ask_text(request['body'], login(request))
                   if not ask:
                       continue
                   if re.search(r'\b(?:not blocking|non.blocking)\b', ask, re.IGNORECASE):
@@ -189,7 +196,7 @@ jobs:
                           return re.sub(r'\b\d+\b', 'N', text.lower())
                       for earlier in range(index):
                           other = sequence[earlier]
-                          if login(other) == login(request) and signature(ask_text(other['body'])) == signature(ask):
+                          if login(other) == login(request) and signature(ask_text(other['body'], login(other))) == signature(ask):
                               if any(login(c) == target and (adjacent_answer(c) or re.search(
                                 r'\b(?:parked|blocked|complete|no branch is in flight)\b', c['body'], re.IGNORECASE))
                                for c in sequence[earlier + 1:index]):
@@ -204,23 +211,57 @@ jobs:
                   return 'unknown', None
               return 'none', None
 
-          THREAD_LIMIT = 50
+          THREAD_LIMIT = 45
           COMMENT_LIMIT = 40
+          REVIEW_LIMIT = 40
+          PR_LIMIT = 5
+          PUBLIC_CORE_LIMIT = 50
           DONE_PATH = '/orgs/hothsys/projectsV2/2/items'
-          THREAD_FIELDS = """id state body createdAt author { login } repository { nameWithOwner visibility }
-              comments(last: %d) { pageInfo { hasPreviousPage }
-                  nodes { databaseId createdAt author { login } body isMinimized } }""" % COMMENT_LIMIT
-          THREAD_QUERY = ("query($ids: [ID!]!) { nodes(ids: $ids) { "
-                          "... on Issue { " + THREAD_FIELDS + " } "
-                          "... on PullRequest { " + THREAD_FIELDS + " headRefOid "
-                          "reviews(last: 10, author: \"mindfazer\") { nodes { author { login } submittedAt state body commit { oid } } } "
-                          "reviewRequests(first: 25) { pageInfo { hasNextPage } nodes { requestedReviewer { ... on User { login } } } } } } }")
+
+          def discussion(read, item, repo, resource, signals):
+              n = item['number']
+              base = f'/repos/hothsys/{repo}'
+              body = item.get('body') or ''
+              thread = {'id': item['node_id'], 'state': item['state'].upper(),
+                        'body': body, 'createdAt': item['created_at'], 'author': item.get('user')}
+              comments = []
+              if 'input' in signals and item['comments']:
+                  rows = read(f'{base}/issues/{n}/comments', {'per_page': COMMENT_LIMIT})
+                  if len(rows) != item['comments']:
+                      raise ValueError('Comment inventory changed or exceeded the budget')
+                  for c in rows:
+                      if c.get('issue_url') != f'https://api.github.com{base}/issues/{n}':
+                          raise ValueError('Could not verify the comment belongs to the candidate')
+                      if 'minimized' not in c:
+                          raise ValueError('Comment visibility field missing')
+                      if c['minimized'] is None or c['minimized'] is False:
+                          comments.append({'databaseId': c['id'], 'body': c.get('body') or '',
+                                           'createdAt': c['created_at'], 'author': c.get('user')})
+              thread['comments'] = {'nodes': comments, 'pageInfo': {'hasPreviousPage': False}}
+              if resource == 'pull':
+                  pr = read(f'{base}/pulls/{n}', {})
+                  if (pr['node_id'] != item['node_id'] or pr['number'] != n
+                      or pr['base']['repo']['visibility'] != 'public'
+                      or pr['base']['repo']['full_name'].lower() != f'hothsys/{repo}'.lower()):
+                      raise ValueError('Could not verify the public pull request')
+                  thread.update(state=pr['state'].upper(), headRefOid=pr['head']['sha'])
+                  if thread['state'] != 'OPEN':
+                      return thread
+                  thread['body'] = pr.get('body') or ''
+                  thread['reviewRequests'] = {'nodes': [{'requestedReviewer': r} for r in pr['requested_reviewers']],
+                                              'pageInfo': {'hasNextPage': False}}
+                  reviews = read(f'{base}/pulls/{n}/reviews', {'per_page': REVIEW_LIMIT})
+                  thread['reviews'] = {'nodes': [{'author': r.get('user'), 'state': r['state'],
+                                                  'submittedAt': r.get('submitted_at') or '',
+                                                  'body': r.get('body') or '', 'commit': {'oid': r.get('commit_id')}}
+                                                 for r in reviews]}
+              return thread
 
           def report(read, slot, pace):
               result = {'slot': slot, 'state': 'complete',
                         'attempts': 0, 'items': [], 'warnings': [], 'search_counts': {}, 'unclear': 0, 'uncertain': set()}
               selectors = 'org:hothsys is:public'
-              allowed_urls = {}
+              allowed_urls = set()
               pending = []
               searches = [('review', 'is:open is:pr review-requested:mindfazer'),
                           ('input', 'is:open mindfazer in:body,comments')]
@@ -248,14 +289,14 @@ jobs:
                   except (OSError, ValueError, KeyError, TypeError):
                       result['warnings'].append(f'{kind}: request or response failed; no retry')
                       break
-              if pending and not any('no retry' in w for w in result['warnings']):
+              if pending and not result['warnings']:
                   try:
                       pace()
                       result['attempts'] += 1
                       inventory = read('/orgs/hothsys/repos', {'type': 'public', 'per_page': 100})
                       if len(inventory) >= 100:
                           result['warnings'].append('Public repository inventory may be truncated')
-                      allowed_urls = {f"https://api.github.com/repos/{r['full_name']}": r.get('id')
+                      allowed_urls = {f"https://api.github.com/repos/{r['full_name']}"
                                       for r in inventory if r.get('private') is False
                                       and r.get('visibility') == 'public'
                                       and r.get('full_name', '').lower() != 'hothsys/audit'
@@ -265,9 +306,10 @@ jobs:
               candidates = {}
               for kind, item in pending:
                   repo_url = item.get('repository_url')
+                  if result['warnings']:
+                      break
                   if repo_url not in allowed_urls:
-                      if not result['warnings'] or result['warnings'][-1] != 'One or more items failed public scope validation':
-                          result['warnings'].append('One or more items failed public scope validation')
+                      result['warnings'].append('One or more items failed public scope validation')
                       continue
                   n = item.get('number')
                   if type(n) is not int or n < 1 or (kind == 'review' and 'pull_request' not in item):
@@ -283,7 +325,7 @@ jobs:
                       continue
                   entry = candidates.setdefault(node_id, (key, item, resource, url, set()))
                   entry[4].add(kind)
-              if candidates and not any('no retry' in w for w in result['warnings']):
+              if candidates and not result['warnings']:
                   try:
                       pace()
                       result['attempts'] += 1
@@ -300,28 +342,42 @@ jobs:
                       result['warnings'].append(f'Operations Done status: HTTP {exc.code}; no retry')
                   except (OSError, ValueError, KeyError, TypeError, AttributeError):
                       result['warnings'].append('Operations Done status unavailable or incomplete; no retry')
-              if len(candidates) > THREAD_LIMIT:
-                  result['warnings'].append(f'Search candidates exceed thread budget ({THREAD_LIMIT})')
-              if candidates and not any('no retry' in w for w in result['warnings']):
-                  ids = list(candidates)[:THREAD_LIMIT]
+              if len(candidates) > THREAD_LIMIT or sum(c[2] == 'pull' for c in candidates.values()) > PR_LIMIT:
+                  result['warnings'].append('Search candidates exceed the thread budget; no retry')
+              if any('input' in c[4] and (type(c[1].get('comments')) is not int or
+                                        not 0 <= c[1]['comments'] <= COMMENT_LIMIT) for c in candidates.values()):
+                  result['warnings'].append('One or more input threads exceed the comment history budget; no retry')
+              # Two core reads were used for the public inventory and Done lane.
+              core_calls = 2 + sum(int('input' in c[4] and bool(c[1].get('comments')))
+                                   + 2 * int(c[2] == 'pull') for c in candidates.values())
+              if core_calls > PUBLIC_CORE_LIMIT:
+                  result['warnings'].append('Public API allowance is insufficient for a complete scan; no retry')
+              if candidates and not result['warnings']:
                   try:
                       pace()
                       result['attempts'] += 1
-                      response = read('/graphql', {'query': THREAD_QUERY, 'variables': {'ids': ids}})
-                      nodes = response['data']['nodes']
-                      if response.get('errors') or not isinstance(nodes, list) or len(nodes) != len(ids):
-                          raise ValueError('Incomplete thread batch')
-                      for node_id, thread in zip(ids, nodes):
-                          (repo, n), item, resource, url, signals = candidates[node_id]
-                          if (thread is None or thread.get('id') != node_id
-                              or thread['repository']['visibility'] != 'PUBLIC'
-                              or thread['repository']['nameWithOwner'].lower() != f'hothsys/{repo}'.lower()):
-                              result['warnings'].append('Could not verify one or more candidate threads')
-                              continue
+                      # Check the actual remaining IP budget before starting the batch.
+                      limits = read('/rate_limit', {})['resources']['core']
+                      if type(limits['remaining']) is not int or limits['remaining'] < core_calls - 2:
+                          raise ValueError('Insufficient public API budget for a complete scan')
+                      # At most four simultaneous public GETs, with no credentials or retries.
+                      entries = list(candidates.items())
+                      def fetch(entry):
+                          _, ((repo, _), item, resource, _, signals) = entry
+                          return discussion(read, item, repo, resource, signals)
+                      with ThreadPoolExecutor(max_workers=4) as pool:
+                          futures = [pool.submit(fetch, entry) for entry in entries]
+                          try:
+                              threads = [future.result() for future in futures]
+                          except Exception:
+                              for future in futures:
+                                  future.cancel()
+                              raise
+                      for (node_id, ((repo, n), item, resource, url, signals)), thread in zip(entries, threads, strict=True):
                           if thread.get('state') != 'OPEN':
                               continue
                           keep = ['review'] if 'review' in signals else []
-                          if keep and 'headRefOid' in thread and not formal_review_pending(thread):
+                          if keep and not formal_review_pending(thread):
                               keep = []
                           anchor = None
                           if 'input' in signals:
@@ -348,7 +404,7 @@ jobs:
                   except urllib.error.HTTPError as exc:
                       result['warnings'].append(f'Input thread lookup: HTTP {exc.code}; no retry')
                   except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                      result['warnings'].append('Input thread lookup incomplete; no retry')
+                      result['warnings'].append('Input thread lookup incomplete or public API budget too low; no retry')
               result['items'] = [row for _, row in sorted(seen.items())]
               if result['warnings']:
                   result['state'] = 'partial'
@@ -409,23 +465,18 @@ jobs:
               client = urllib.request.build_opener(NoRedirect())
               def read(path, params):
                   headers = {'Accept': 'application/vnd.github+json',
-                             'User-Agent': 'hothsys-board-activity-sweep'}
-                  if path != DONE_PATH:
+                             'User-Agent': 'hothsys-board-activity-sweep',
+                             'X-GitHub-Api-Version': '2022-11-28'}
+                  # Public discovery never sends the workflow token to other repositories.
+                  if path.startswith(CHECKPOINT_PREFIX + '/'):
                       headers['Authorization'] = f'Bearer {token}'
-                  if path == '/graphql':
-                      # Github's GraphQL read endpoint uses POST, but the query
-                      # contains no mutations and uses the existing token.
-                      headers['Content-Type'] = 'application/json'
-                      req = urllib.request.Request('https://api.github.com/graphql',
-                                                   data=json.dumps(params).encode(), headers=headers)
-                  else:
-                      req = urllib.request.Request('https://api.github.com' + path + '?'
-                                                   + urllib.parse.urlencode(params), headers=headers)
+                  req = urllib.request.Request('https://api.github.com' + path + '?'
+                                               + urllib.parse.urlencode(params), headers=headers)
                   with client.open(req, timeout=8) as res:
-                      if path == DONE_PATH and any('rel="next"' in link for link in res.headers.get_all('Link', [])):
-                          raise ValueError('Done items exceed one page')
+                      if any('rel="next"' in link for link in res.headers.get_all('Link', [])):
+                          raise ValueError('Source exceeded the one-page budget')
                       return json.load(res)
-              result = report(read, slot, lambda: time.sleep(20))
+              result = report(read, slot, lambda: time.sleep(5))
               result['now'] = int(now.timestamp())
               if result['state'] != 'complete':
                   return result
@@ -448,7 +499,7 @@ jobs:
                       previous = decode_checkpoint(download_checkpoint(client, token, artifact_id), digest)
                   state = build_digest(result, previous, result['now'], allow_bootstrap=run_no == CUTOVER_RUN)
                   Path('checkpoint.json').write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
-              except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, zipfile.BadZipFile):
+              except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, RuntimeError, zipfile.BadZipFile):
                   result['state'] = 'partial'
                   result['warnings'].append('Checkpoint unavailable or invalid; baseline did not advance')
               return result
@@ -513,48 +564,14 @@ jobs:
                   f.write('\nActivity sweep complete\n')
                   return
               if data['state'] == 'partial':
-                  f.write('Sweep incomplete. The list may be missing items.\n\n')
+                  f.write('Sweep incomplete. No report or checkpoint was published.\n\n')
               elif data['state'] == 'failed':
                   f.write('Sweep failed. No results verified.\n\n')
-              elif not data['items']:
-                  f.write('No pending review requests or directed input found.\n')
-              if data['state'] != 'complete':
-                  f.write('Sweep diagnostic:\n\n')
-                  for warning in dict.fromkeys(data['warnings']):
-                      f.write(f'{warning}\n\n')
-                  for kind, (returned, total) in data.get('search_counts', {}).items():
-                      f.write(f'{kind}: received {returned} of {total} search results.\n\n')
-              for heading, rows in (
-                  ('Review requested', [r for r in data['items'] if 'review' in r['signals']]),
-                  ('Input requested', [r for r in data['items'] if 'review' not in r['signals']]),
-              ):
-                  if not rows:
-                      continue
-                  f.write(f'\n#### {heading} ({len(rows)})\n\n')
-                  for repo in sorted({row['repo'] for row in rows}):
-                      f.write(f"##### {title_text(repo)}\n\n")
-                      for kind, label in (('issues', 'Issues'), ('pull', 'Pull Requests')):
-                          group = [r for r in rows if r['repo'] == repo and r['kind'] == kind]
-                          if not group:
-                              continue
-                          f.write(f'###### {label}\n\n')
-                          for row in group:
-                              label = f"#{row['number']}"
-                              f.write(f"- [{label}]({row['url']})")
-                              title = title_text(row.get('title', ''))
-                              if title:
-                                  f.write(f' | {title}')
-                              if 'review' in row['signals'] and 'input' in row['signals']:
-                                  f.write(' · also asked for input')
-                              for i, url in enumerate(row['comments'], 1):
-                                  text = 'comment' if len(row['comments']) == 1 else f'comment {i}'
-                                  f.write(f' · [{text}]({url})')
-                              f.write('\n')
-                          f.write('\n')
-              if data.get('unclear'):
-                  f.write(f"\nNeeds a closer look: {data['unclear']} ambiguous thread(s), not counted as pending work.\n")
-              if data['state'] == 'complete':
-                  f.write('\nActivity sweep complete\n')
+              f.write('Sweep diagnostic:\n\n')
+              for warning in dict.fromkeys(data['warnings']):
+                  f.write(f'{warning}\n\n')
+              for kind, (returned, total) in data.get('search_counts', {}).items():
+                  f.write(f'{kind}: received {returned} of {total} search results.\n\n')
 
           if __name__ == '__main__':
               data = main()
@@ -565,7 +582,7 @@ jobs:
               sys.exit(0 if data['state'] == 'complete' else 1)
           PY
       - name: Upload the completed checkpoint
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: board-sweep-checkpoint-v1
           path: checkpoint.json
