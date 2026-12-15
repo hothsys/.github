@@ -3,20 +3,31 @@ name: Sync Dependabot configs
 # configs/dependabot.template.yml (keeping only ecosystems whose manifests
 # exist in that repo) and opens a PR when a repo drifts.
 #
+# A push to main that changes the template or the renderer, or a manual
+# dispatch, runs the sync (the write path). The weekly schedule runs a
+# separate read-only drift check instead: it re-renders every repo and
+# reports drift, so a repo that gains a manifest or a newly created repo is
+# picked up within a week, but it pushes no branches and opens no PRs.
+# Reconciling reported drift stays a reviewed manual dispatch of the sync.
+#
 # Cross-repo pushes need a fine-grained PAT stored as the org secret
 # DEPENDABOT_SYNC_PAT (Contents: write, Pull requests: write on all repos),
 # visible to this repo. The sync step fails fast with a clear message when
-# the secret resolves empty.
+# the secret resolves empty. The drift check never sees that PAT: it mints
+# a read-only Admiral Worlock App token (contents: read) to list and clone
+# repos, so the scheduled path holds no write credential at all.
 on:
   push:
     branches: [main]
-    paths: [configs/dependabot.template.yml]
+    paths: [configs/dependabot.template.yml, scripts/render-dependabot.py]
+  schedule:
+    - cron: "17 13 * * 1"   # Mondays 13:17 UTC
   workflow_dispatch:
 
 jobs:
   sync:
     timeout-minutes: 10
-    if: vars.DEPENDABOT_SYNC_ENABLED == 'true'
+    if: vars.DEPENDABOT_SYNC_ENABLED == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -63,3 +74,70 @@ jobs:
             cd - >/dev/null
             rm -rf "$work"
           done
+
+  drift-check:
+    name: Dependabot drift check (read-only)
+    timeout-minutes: 10
+    if: vars.DEPENDABOT_SYNC_ENABLED == 'true' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          permission-contents: read
+      - uses: actions/checkout@v7
+      - name: Report drift in every repo
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::App token resolved empty. Check vars.APP_CLIENT_ID and the APP_PRIVATE_KEY secret."
+            exit 1
+          fi
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          {
+            echo "## Dependabot drift check"
+            echo
+            echo "Read-only: this run pushes no branches and opens no PRs."
+            echo
+          } >> "$summary"
+          drifted=""
+          repos=$(gh api --paginate 'orgs/hothsys/repos?per_page=100' --jq '.[].name')
+          for repo in $repos; do
+            [ "$repo" = ".github" ] && continue
+            work=$(mktemp -d)
+            rendered=$(mktemp)
+            git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/hothsys/${repo}.git" "$work"
+            python3 "$GITHUB_WORKSPACE/scripts/render-dependabot.py" "$GITHUB_WORKSPACE/configs/dependabot.template.yml" "$work" > "$rendered"
+            if [ -s "$rendered" ]; then
+              if cmp -s "$work/.github/dependabot.yml" "$rendered"; then
+                echo "- $repo: in sync" >> "$summary"
+              else
+                echo "::warning title=Dependabot drift::$repo dependabot.yml differs from the rendered org template"
+                echo "- $repo: **drift**, dependabot.yml differs from the rendered org template" >> "$summary"
+                drifted="$drifted $repo"
+              fi
+            else
+              echo "No applicable ecosystems in $repo; skipping"
+              echo "- $repo: no applicable ecosystems; skipping" >> "$summary"
+            fi
+            rm -rf "$work" "$rendered"
+          done
+          if [ -n "$drifted" ]; then
+            {
+              echo
+              echo "Drift detected in:$drifted"
+              echo "Reconcile by reviewing the drift, then manually dispatching the Sync Dependabot configs workflow."
+            } >> "$summary"
+            echo "::error::Dependabot drift detected in:$drifted. Review it, then manually dispatch the Sync Dependabot configs workflow to reconcile."
+            exit 1
+          fi
+          echo "No Dependabot drift in any repo." >> "$summary"
+          echo "No Dependabot drift in any repo."
