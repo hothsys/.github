@@ -75,7 +75,10 @@ class BoardSweepSummary(unittest.TestCase):
             if path == functions["DONE_PATH"]:
                 self.assertEqual(params, {"q": "status:Done is:open", "per_page": 100})
                 return [
-                    dict(content_type="Issue", content=dict(state="open", node_id=i)) for i in done
+                    row
+                    if isinstance(row, dict)
+                    else dict(content_type="Issue", content=dict(state="open", node_id=row))
+                    for row in done
                 ]
             if path == "/rate_limit":
                 return {"resources": {"core": {"remaining": 50}}}
@@ -192,6 +195,33 @@ class BoardSweepSummary(unittest.TestCase):
             )
         self.assertNotIn("New requests", rendered)
         self.assertNotIn("Still waiting", rendered)
+
+    def test_verified_closed_done_row_skipped_and_open_row_processed(self):
+        closed_pr = dict(
+            content_type="PullRequest",
+            content=dict(state="closed", node_id="PR_closed"),
+        )
+        out, _ = self.run_sweep(
+            inputs=[candidate(1, ASK), candidate(2, ASK)],
+            done=(closed_pr, "I_2"),
+        )
+        self.assertEqual(out["state"], "complete")
+        self.assertEqual([item["number"] for item in out["items"]], [1])
+
+    def test_malformed_or_unknown_done_row_publishes_nothing(self):
+        bad_rows = (
+            dict(content_type="PullRequest", content=dict(node_id="PR_no_state")),
+            dict(content_type="Issue", content=dict(state="archived", node_id="I_9")),
+            dict(content_type="Issue", content=dict(state="closed", node_id="")),
+            dict(content_type="DraftIssue", content=dict(state="closed", node_id="D_1")),
+            dict(content_type="Issue", content=None),
+        )
+        for row in bad_rows:
+            with self.subTest(row=row):
+                out, _ = self.run_sweep(inputs=[candidate(1, ASK)], done=(row,))
+                self.assertEqual(out["state"], "partial")
+                self.assertIn("No report or checkpoint was published", self.render(out))
+                self.assertNotIn("Fixture", self.render(out))
 
     def test_partial_does_not_publish_items(self):
         for item in (candidate(1, ASK, 41), candidate(1, ASK, 1)):
