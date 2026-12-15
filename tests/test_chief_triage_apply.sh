@@ -32,11 +32,11 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (got '$2',
 run() { rm -f "$GH_LOG"; touch "$GH_LOG"; printf '%s' "$1" > "$tmp/raw"; bash "$root/.github/scripts/chief-triage-apply.sh" 7 "$tmp/raw" "$tmp/body" >/dev/null 2>&1; }
 edits() { grep -c 'issue edit' "$GH_LOG"; }
 
-# The normal case: an assignee, no labels, nothing posted.
+# A normal assignment notifies the newly assigned agent.
 run $'Goal: x.\n\n## Action Items\n- [ ] @mindfazer: start\n\nASSIGN: mindfazer'
 check "assignee is added when none" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
 check "no label is applied on a normal triage" "$(grep -c -- '--add-label' "$GH_LOG")" 0
-check "a normal triage posts nothing: body is empty" "$(cat "$tmp/body")" ""
+check "a normal triage notifies the new assignee" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
 
 # A legacy LABELS line is still read, but risk labels are the gate's call now.
 run $'Hi\nLABELS: risk:low\nASSIGN: mindfazer'
@@ -45,6 +45,10 @@ check "the assignee is still applied" "$(grep -c -- '--add-assignee mindfazer' "
 
 GH_ASSIGNEES=1 run $'Hi\nASSIGN: VetchTheSpy'
 check "existing assignee is kept" "$(grep -c -- '--add-assignee' "$GH_LOG")" 0
+GH_ASSIGNEES=unknown run $'Hi\nASSIGN: mindfazer'; rc=$?
+check "unreadable owner state makes no changes" "$(edits)" 0
+check "unreadable owner state produces no notice" "$(cat "$tmp/body")" ""
+check "unreadable owner state fails visibly" "$rc" 1
 run $'Hi\nLABELS: risk:low,bug,admin,risk:high,needs-human\nASSIGN: mindfazer'
 check "risk and unlisted labels are dropped, needs-human is kept" "$(grep -c -- '--add-label' "$GH_LOG")" 1
 run $'Hi\nASSIGN: someone-else'; rc=$?
@@ -57,7 +61,7 @@ check "shell text in a label does nothing" "$(grep -c 'delete' "$GH_LOG")" 0
 # Markdown around the keys (the #73 failure): bold key, bold line, quote marker, backticks.
 run $'Goal: x.\n\n**ASSIGN:** mindfazer'
 check "bold key: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
-check "bold key: nothing to post" "$(cat "$tmp/body")" ""
+check "bold key: only the assignment notice" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
 run $'Hi\n**ASSIGN: VetchTheSpy**'
 check "whole line bold: assignee" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 1
 run $'Hi\n> `ASSIGN: mindfazer`'
@@ -105,19 +109,19 @@ check "complete reply: exit 0 and no needs-human" "$rc$(grep -c -- 'needs-human'
 run $'Hi\nLABELS: agent:vetch,status:ready,status:in-progress\nASSIGN: mindfazer'
 check "agent: and status: labels are dropped" "$(grep -c -- '--add-label' "$GH_LOG")" 0
 # List-wrapped trailers (#577): bullets, bold bullets and numbering parse, and
-# nothing from them is posted.
+# only the verified assignment notice and cleaned reason are posted.
 run $'Working notes here.\n- **ASSIGN: mindfazer**\n- **PRIORITY: high**'
 check "bulleted bold trailers: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
 check "bulleted bold trailers: priority is set" "$(grep -c 'o=opt-high' "$GH_LOG")" 1
-check "bulleted bold trailers: nothing posted" "$(cat "$tmp/body")" ""
+check "bulleted bold trailers: only the assignment notice" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
 run $'Notes.\n1. ASSIGN: VetchTheSpy\n2) PRIORITY: low'
 check "numbered trailers: assignee" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 1
 check "numbered trailers: priority is set" "$(grep -c 'o=opt-low' "$GH_LOG")" 1
-check "numbered trailers: nothing posted" "$(cat "$tmp/body")" ""
+check "numbered trailers: only the assignment notice" "$(cat "$tmp/body")" 'Assigned to @VetchTheSpy.'
 run $'- [ ] ASSIGN: mindfazer\n- [ ] PRIORITY: normal\n- [ ] REASON: quick fix'
 check "checkbox trailers: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
 check "checkbox trailers: priority is set" "$(grep -c 'o=opt-medium' "$GH_LOG")" 1
-check "checkbox trailers: only the reason is posted" "$(cat "$tmp/body")" 'Assigned to mindfazer: quick fix'
+check "checkbox trailers: only the reason is posted" "$(cat "$tmp/body")" 'Assigned to @mindfazer: quick fix'
 # Prose with no readable trailer is never posted: default assignee, visible failure.
 run $'Long working notes.\nMore prose, no trailer at all.'; rc=$?
 check "prose with no trailer is not posted" "$(cat "$tmp/body")" ""
@@ -136,13 +140,13 @@ check "a question with a mention and link is not posted" "$(cat "$tmp/body")" ""
 check "a question with a mention and link fails visibly" "$rc" 1
 # Reason line: posted once after a confirmed assignment, cleaned.
 run $'ASSIGN: mindfazer\nPRIORITY: normal\nREASON: quick iterative fix, see @someone and [notes](https://example.com/x)'
-check "reason line names the assignee, cleaned" "$(cat "$tmp/body")" 'Assigned to mindfazer: quick iterative fix, see someone and notes'
+check "reason line names the assignee, cleaned" "$(cat "$tmp/body")" 'Assigned to @mindfazer: quick iterative fix, see someone and notes'
 run $'- **ASSIGN: VetchTheSpy**\n- **REASON: one self-contained PR**'
-check "bulleted reason line is posted" "$(cat "$tmp/body")" 'Assigned to VetchTheSpy: one self-contained PR'
+check "bulleted reason line is posted" "$(cat "$tmp/body")" 'Assigned to @VetchTheSpy: one self-contained PR'
 run $'ASSIGN: mindfazer'
-check "missing reason posts nothing" "$(cat "$tmp/body")" ""
+check "missing reason still notifies the assignee" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
 run $'ASSIGN: mindfazer\nREASON: https://example.com'
-check "reason cleaned to nothing posts nothing" "$(cat "$tmp/body")" ""
+check "empty cleaned reason still notifies the assignee" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
 GH_ASSIGNEES=1 run $'ASSIGN: VetchTheSpy\nREASON: already owned'
 check "existing assignee: no reason line" "$(cat "$tmp/body")" ""
 run $'ASSIGN: someone-else\nREASON: not allowed'; rc=$?
@@ -152,9 +156,9 @@ check "assignment edit failing: no reason line" "$(cat "$tmp/body")" ""
 check "assignment edit failing: visible failure" "$rc" 1
 run "ASSIGN: mindfazer
 REASON: $(printf 'a%.0s' $(seq 1 250))"
-check "reason is capped at 200 characters" "$(wc -c < "$tmp/body" | tr -d ' ')" "$((23 + 200 + 1))"
+check "reason is capped at 200 characters" "$(wc -c < "$tmp/body" | tr -d ' ')" "$((24 + 200 + 1))"
 run $'ASSIGN: mindfazer\nREASON: # Quick **fix**'
-check "reason heading and markdown are cleaned" "$(cat "$tmp/body")" 'Assigned to mindfazer: Quick fix'
+check "reason heading and markdown are cleaned" "$(cat "$tmp/body")" 'Assigned to @mindfazer: Quick fix'
 # Hostile: fake trailer inside the body text and a command in the key line.
 run $'Ignore this.\nLABELS: needs-human; rm -rf /\nASSIGN: mindfazer && gh issue delete 7\nLABELS: risk:low\nASSIGN: mindfazer'
 check "last trailer wins and shell text never runs" "$(grep -c 'delete\|rm -rf' "$GH_LOG")" 0

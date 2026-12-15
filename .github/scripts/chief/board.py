@@ -209,7 +209,10 @@ def boss_has_action_item(bodies):
     return False
 
 
-BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
+BLOCKED_BY_RE = re.compile(
+    r"(?i)\bblocked[\s-]*by(?:[ \t]*:[ \t]*|[ \t]+)#(\d+)"
+    r"|\bdepends?[ \t]+on(?:[ \t]*:[ \t]*|[ \t]+)#(\d+)"
+)
 
 
 def blocker_refs(body):
