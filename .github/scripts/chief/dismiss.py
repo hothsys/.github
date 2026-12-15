@@ -118,28 +118,34 @@ def approved(pr_comments, question):
     return None
 
 
-def dismiss_for(pr, question, how):
+def plan_dismissal(pr, question):
+    """Read-only: the open alerts this approved question would dismiss, or None to skip."""
     alerts = api(
         f"repos/{REPO}/code-scanning/alerts?state=open&ref=refs/pull/{pr['number']}/head&per_page=100",
         quiet=True,
     )
-    if alerts is None:
+    if not isinstance(alerts, list):
         print(
             f"::warning::could not read code-scanning alerts for PR #{pr['number']} (App needs Code scanning alerts: write); skipped"
         )
-        return
+        return None
     rules = set(RULE_RE.findall(question.get("body") or ""))
     if not rules:
         print(
             f"::warning::dismissal question on PR #{pr['number']} names no rule ids; refusing to dismiss every open alert"
         )
-        return
+        return None
     todo = [a for a in alerts if a["rule"]["id"] in rules]
     if not todo:
         print(
             f"PR #{pr['number']}: approval found but no open alert matches the question; nothing to dismiss"
         )
-        return
+        return None
+    return todo
+
+
+def apply_dismissal(pr, question, how, todo):
+    """Effects only: dismiss the planned alerts, then post the done line."""
     for a in todo:
         r = api(
             f"repos/{REPO}/code-scanning/alerts/{a['number']}",
@@ -169,17 +175,37 @@ def dismiss_for(pr, question, how):
     )
 
 
-def main():
+def collect_plan():
+    """Complete read-only pass over every open PR before any write.
+
+    Any incomplete PR, comment, or reaction list raises here, so main never
+    reaches the effects phase on a partial read: an error on a later PR or
+    question cannot leave an earlier dismissal already written.
+    """
+    plan = []
+    planned_alerts = set()
     prs = api_list(f"repos/{REPO}/pulls?state=open&per_page=100")
     for pr in prs:
         comments = api_list(f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
         for q in find_questions(comments):
             how = approved(comments, q)
-            if how:
-                print(
-                    f"PR #{pr['number']}: dismissal question {q['id']} approved by {BOSS} ({how})"
-                )
-                dismiss_for(pr, q, how)
+            if not how:
+                continue
+            print(f"PR #{pr['number']}: dismissal question {q['id']} approved by {BOSS} ({how})")
+            todo = plan_dismissal(pr, q)
+            if not todo:
+                continue
+            todo = [a for a in todo if a["number"] not in planned_alerts]
+            if not todo:
+                continue
+            planned_alerts.update(a["number"] for a in todo)
+            plan.append((pr, q, how, todo))
+    return plan
+
+
+def main():
+    for pr, q, how, todo in collect_plan():
+        apply_dismissal(pr, q, how, todo)
 
 
 def run():
