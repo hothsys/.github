@@ -1,0 +1,32 @@
+name: Release smoke test fixtures
+# Proves the #576 smoke test end to end on the runner the apps target: a
+# good fixture artifact passes (manifest, clean unzip, launch, health,
+# shutdown) and deliberately broken ones (launcher removed, executable bit
+# lost, process dying) fail. Path-filtered: macos minutes only when the
+# smoke test itself changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/reusable-release-smoke-test.yml
+      - .github/workflows/test-release-smoke-test.yml
+      - .github/scripts/release-smoke-test.sh
+      - tests/test_release_smoke_test.sh
+      - tests/test_release_smoke_workflow.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    name: Release smoke test fixtures (macos)
+    timeout-minutes: 10
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Good artifact passes, broken artifacts fail
+        run: bash tests/test_release_smoke_test.sh
+      - name: Reusable workflow shape
+        run: python3 tests/test_release_smoke_workflow.py

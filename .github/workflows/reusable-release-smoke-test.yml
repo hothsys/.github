@@ -1,0 +1,144 @@
+name: Release smoke test (reusable)
+# Shared release smoke test (#576). Thin callers run this after their
+# tag-driven release job publishes, so what is tested is the published
+# artifact users download, not a rebuild: download the release asset,
+# verify its manifest and executable bits, unzip into a clean directory,
+# launch it, wait for health, shut it down. Any step failing fails the
+# caller visibly at publish time. The checks live in
+# .github/scripts/release-smoke-test.sh, tested on fixture archives by
+# tests/test_release_smoke_test.sh. Caller example: docs/build-setup.md.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Published release tag to smoke test, e.g. v1.2.3'
+        type: string
+        required: true
+      artifact-pattern:
+        description: 'Glob matching exactly one release asset, e.g. sweepr-*.zip'
+        type: string
+        required: true
+      launcher:
+        description: 'Launcher path inside the artifact, e.g. server.sh'
+        type: string
+        required: true
+      expected-files:
+        description: 'Paths that must be in the artifact, one per line'
+        type: string
+        default: ''
+      executable-files:
+        description: 'Paths that must be executable in the artifact, one per line'
+        type: string
+        default: ''
+      health-url:
+        description: 'URL that must answer after launch, e.g. http://127.0.0.1:47836/'
+        type: string
+        default: ''
+      health-command:
+        description: 'Command that must exit 0 after launch (alternative to health-url)'
+        type: string
+        default: ''
+      launch-command:
+        description: 'Launch override run in the extracted directory; empty runs the launcher'
+        type: string
+        default: ''
+      launcher-must-be-executable:
+        description: 'Require the executable bit on the launcher'
+        type: boolean
+        default: true
+      timeout-seconds:
+        description: 'Seconds to wait for the health check to pass'
+        type: number
+        default: 60
+      repository:
+        description: 'Repo holding the release; empty means the caller repo'
+        type: string
+        default: ''
+      runs-on:
+        description: 'Runner label; the apps target macOS'
+        type: string
+        default: macos-latest
+
+jobs:
+  smoke-test:
+    timeout-minutes: 15
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read # download the published release asset, nothing else
+    steps:
+      # This reusable's own script, from the ref the caller pinned.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .smoke-src
+
+      - name: Download the published release artifact
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PATTERN: ${{ inputs.artifact-pattern }}
+          REPO: ${{ inputs.repository != '' && inputs.repository || github.repository }}
+        run: |
+          set -e
+          mkdir -p downloaded
+          gh release download "$TAG" --repo "$REPO" --pattern "$PATTERN" --dir downloaded
+          count=$(find downloaded -type f | wc -l | tr -d ' ')
+          if [ "$count" != 1 ]; then
+            echo "::error::pattern '$PATTERN' matched $count assets on $REPO $TAG, want exactly one"
+            ls -la downloaded/
+            exit 1
+          fi
+          archive=$(find downloaded -type f)
+          echo "downloaded $archive"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Manifest, clean unzip, launch, health check, shutdown
+        env:
+          ARCHIVE: ${{ steps.download.outputs.archive }}
+          LAUNCHER: ${{ inputs.launcher }}
+          EXPECTED_FILES: ${{ inputs.expected-files }}
+          EXECUTABLE_FILES: ${{ inputs.executable-files }}
+          HEALTH_URL: ${{ inputs.health-url }}
+          HEALTH_COMMAND: ${{ inputs.health-command }}
+          LAUNCH_COMMAND: ${{ inputs.launch-command }}
+          LAUNCHER_EXECUTABLE: ${{ inputs.launcher-must-be-executable }}
+          TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        run: |
+          set -e
+          args=(--archive "$ARCHIVE" --launcher "$LAUNCHER"
+                --timeout "$TIMEOUT_SECONDS"
+                --work-dir "$RUNNER_TEMP/release-smoke")
+          if [ "$LAUNCHER_EXECUTABLE" != "true" ]; then
+            args+=(--launcher-not-executable)
+          fi
+          if [ -n "$HEALTH_URL" ]; then
+            args+=(--health-url "$HEALTH_URL")
+          fi
+          if [ -n "$HEALTH_COMMAND" ]; then
+            args+=(--health-command "$HEALTH_COMMAND")
+          fi
+          if [ -n "$LAUNCH_COMMAND" ]; then
+            args+=(--launch-command "$LAUNCH_COMMAND")
+          fi
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then
+              args+=(--expected "$path")
+            fi
+          done <<< "$EXPECTED_FILES"
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then
+              args+=(--executable "$path")
+            fi
+          done <<< "$EXECUTABLE_FILES"
+          bash .smoke-src/.github/scripts/release-smoke-test.sh "${args[@]}"
+
+      - name: Upload the smoke-test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-smoke-logs
+          path: ${{ runner.temp }}/release-smoke/*.log
+          if-no-files-found: ignore
+          retention-days: 7
