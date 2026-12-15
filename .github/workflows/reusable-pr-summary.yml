@@ -126,6 +126,12 @@ jobs:
               .map(c => c.commit.message.split('\n')[0].trim())
               .filter(m => m && !m.startsWith('Merge'))
               .join('\n');
+            // The PR body is where linked upstream release notes are quoted
+            // (Dependabot and bump PRs carry them there). Without it the
+            // model has only the diff and invents a behavioral effect for
+            // a version and checksum only change (#612). Cap it so a long
+            // body cannot crowd out the diff.
+            const prBody = (pr.body || '').slice(0, 4000);
 
             core.info(`PR by ${pr.user.login}: ${pr.changed_files} files changed, ${commits.length} commits`);
             core.info(`Prompt input: ${diffParts.length} file diffs, ${diffContext.length} characters`);
@@ -172,9 +178,9 @@ jobs:
                   messages: [
                     {
                       role: 'system',
-                      content: 'You are a senior software engineer summarizing a pull request for the team. Write 2-4 sentences describing what this PR changes from the USER\'S perspective: what they will see or experience differently. Lead with the most important behavioral change, not implementation details. Do not describe internal mechanisms (caching, classes, event handlers) unless they ARE the feature. Do not use markdown headers or bullet points. Write in third person ("This PR adds..." not "I added..."). Be specific: name the features and UI elements affected. Never end with filler like "aims to improve," "enhances the experience," "improves usability," or any sentence that could apply to any PR. After stating the facts, stop.'
+                      content: 'You are a senior software engineer summarizing a pull request for the team. Every factual claim must be supported by the diff, or by upstream release notes quoted in the PR body. Never infer what an upstream release changes from its version number alone, and never add generic claims about performance, reliability, or user experience that those sources do not state. If the sources show no behavioral effect, describe the confirmed change in one sentence and stop: for example, a dependency bump with only a version and checksum change is summarized as that bump, with no benefit claim. When the PR body quotes upstream notes, you may retain their specific, supported facts; if the notes are absent or do not support a claim, omit the claim. Otherwise write 2-4 sentences describing what this PR changes from the USER\'S perspective: what they will see or experience differently. Lead with the most important supported behavioral change, not implementation details. Do not describe internal mechanisms (caching, classes, event handlers) unless they ARE the feature. Do not use markdown headers or bullet points. Write in third person ("This PR adds..." not "I added..."). Be specific: name the features and UI elements affected. Never end with filler like "aims to improve," "enhances the experience," "improves usability," or any sentence that could apply to any PR. After stating the facts, stop.'
                     },
-                    { role: 'user', content: `PR Title: ${pr.title}\n\nCommit messages:\n${commitList}\n\nDiff:\n${diffContext}` }
+                    { role: 'user', content: `PR Title: ${pr.title}\n\nCommit messages:\n${commitList}\n\nPR body (source for linked upstream release notes; claims from it must be quoted or clearly stated there):\n${prBody}\n\nDiff:\n${diffContext}` }
                   ],
                   temperature: 0.2,
                   // max_tokens covers reasoning AND the visible answer; if a reasoning
