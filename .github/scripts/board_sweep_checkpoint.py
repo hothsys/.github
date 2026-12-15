@@ -18,13 +18,25 @@ MAX_BYTES = 64 * 1024
 
 
 def artifact_for(
-    runs, artifact_list, *, repo, workflow_id, current_run, current_number, cutover_run
+    runs,
+    artifact_list,
+    *,
+    repo,
+    workflow_id,
+    current_run,
+    current_number,
+    cutover_run,
+    cutover_last=None,
 ):
-    """Return a single artifact ID; None occurs only at the explicit cutover."""
-    if type(cutover_run) is not int or cutover_run < 1:
-        raise ValueError("An explicit one-run cutover is required")
-    if current_number == cutover_run:
-        return None
+    """Restore the newest successful checkpoint or allow the bounded first baseline."""
+    if cutover_last is None:
+        cutover_last = cutover_run
+    if (
+        type(cutover_run) is not int
+        or type(cutover_last) is not int
+        or not 1 <= cutover_run <= cutover_last <= cutover_run + 2
+    ):
+        raise ValueError("An explicit cutover window of at most three runs is required")
     if not isinstance(runs, list) or len(runs) > 12:
         raise ValueError("Previous successful run lookup incomplete")
     successful = [
@@ -34,14 +46,21 @@ def artifact_for(
         and r.get("status") == "completed"
         and type(r.get("id")) is int
         and r["id"] != current_run
+        and type(r.get("run_number")) is int
+        and r["run_number"] < current_number
         and r.get("event") == "workflow_dispatch"
         and r.get("head_branch") == "main"
         and r.get("workflow_id") == workflow_id
         and (r.get("repository") or {}).get("full_name") == repo
     ]
-    if not successful or successful[0]["run_number"] < cutover_run:
+    recent = sorted(successful, key=lambda row: row["run_number"], reverse=True)
+    if not recent or recent[0]["run_number"] < cutover_run:
+        if cutover_run <= current_number <= cutover_last:
+            return None
         raise ValueError("No successful post-cutover checkpoint; stop and recover explicitly")
-    run = successful[0]
+    run = recent[0]
+    if run.get("run_attempt") != 1:
+        raise ValueError("Successful checkpoint candidate is not a first-attempt run")
     listed = artifact_list(run["id"])
     artifacts = listed["artifacts"]
     if listed["total_count"] != len(artifacts) or len(artifacts) > 20:

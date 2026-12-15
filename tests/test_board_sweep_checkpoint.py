@@ -20,6 +20,7 @@ class AdapterTests(unittest.TestCase):
         return dict(
             id=id,
             run_number=number,
+            run_attempt=1,
             status="completed",
             conclusion=status,
             event="workflow_dispatch",
@@ -69,6 +70,28 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(artifact_for([], None, **dict(self.config, current_number=11)))
         with self.assertRaises(ValueError):
             artifact_for([], None, **self.config)
+
+    def test_bounded_cutover_can_recover_from_a_missed_or_failed_start(self):
+        cfg = dict(self.config, current_number=12, cutover_last=12)
+        earlier = self.run_event(90, 10, "success")
+        failed = self.run_event(91, 11, "failure")
+        self.assertIsNone(artifact_for([earlier, failed], None, **cfg))
+        with self.assertRaises(ValueError):
+            artifact_for([earlier, failed], None, **dict(cfg, current_number=13))
+
+    def test_an_existing_success_prevents_reset_even_during_cutover(self):
+        cfg = dict(self.config, current_number=12, cutover_last=12)
+        success = self.run_event(91, 11, "success")
+        with self.assertRaises(ValueError):
+            artifact_for([dict(success, run_attempt=2)], None, **cfg)
+        with self.assertRaises(ValueError):
+            artifact_for([success], lambda _: {"total_count": 0, "artifacts": []}, **cfg)
+        self.assertEqual(
+            artifact_for(
+                [success], lambda run: {"total_count": 1, "artifacts": [self.artifact(run)]}, **cfg
+            )[0],
+            12,
+        )
 
     def test_validate_bytes_and_schema(self):
         state = {"version": 1, "items": {}, "complete_at": 100}

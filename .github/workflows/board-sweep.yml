@@ -53,7 +53,9 @@ jobs:
 
           REPO = 'hothsys/.github'
           WORKFLOW_ID = 451342872
-          CUTOVER_RUN = 30 # The first scheduled run after the reviewed rollout.
+          # Explicit rollout window; confirm it against the run list before merge.
+          CUTOVER_RUN = 31
+          CUTOVER_LAST = 32
           CHECKPOINT_PREFIX = f'/repos/{REPO}/actions'
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -234,6 +236,7 @@ jobs:
                           raise ValueError('Could not verify the comment belongs to the candidate')
                       if 'minimized' not in c:
                           raise ValueError('Comment visibility field missing')
+                      # GitHub REST represents a normal comment with null.
                       if c['minimized'] is None or c['minimized'] is False:
                           comments.append({'databaseId': c['id'], 'body': c.get('body') or '',
                                            'createdAt': c['created_at'], 'author': c.get('user')})
@@ -473,7 +476,10 @@ jobs:
                   req = urllib.request.Request('https://api.github.com' + path + '?'
                                                + urllib.parse.urlencode(params), headers=headers)
                   with client.open(req, timeout=8) as res:
-                      if any('rel="next"' in link for link in res.headers.get_all('Link', [])):
+                      # The workflow endpoint is newest-first. The first page is
+                      # sufficient to locate the most recent successful run.
+                      first_page_only = path == f'{CHECKPOINT_PREFIX}/workflows/{WORKFLOW_ID}/runs'
+                      if not first_page_only and any('rel="next"' in link for link in res.headers.get_all('Link', [])):
                           raise ValueError('Source exceeded the one-page budget')
                       return json.load(res)
               result = report(read, slot, lambda: time.sleep(5))
@@ -486,18 +492,18 @@ jobs:
                   run_no = int(os.environ['GITHUB_RUN_NUMBER'])
                   if os.environ.get('GITHUB_RUN_ATTEMPT') != '1' or os.environ.get('GITHUB_REPOSITORY') != REPO:
                       raise ValueError('Checkpoint changes require a normal first-attempt run')
-                  if run_no == CUTOVER_RUN:
-                      previous = None
-                  else:
-                      runs = read(f'{CHECKPOINT_PREFIX}/workflows/{WORKFLOW_ID}/runs',
-                                  {'branch': 'main', 'status': 'success', 'event': 'workflow_dispatch', 'per_page': 12})
-                      artifact_id, digest = artifact_for(
-                          runs['workflow_runs'],
-                          lambda ident: read(f'{CHECKPOINT_PREFIX}/runs/{ident}/artifacts', {'per_page': 20}),
-                          repo=REPO, workflow_id=WORKFLOW_ID, current_run=run_id,
-                          current_number=run_no, cutover_run=CUTOVER_RUN)
+                  runs = read(f'{CHECKPOINT_PREFIX}/workflows/{WORKFLOW_ID}/runs',
+                              {'branch': 'main', 'status': 'success', 'event': 'workflow_dispatch', 'per_page': 12})
+                  artifact = artifact_for(
+                      runs['workflow_runs'],
+                      lambda ident: read(f'{CHECKPOINT_PREFIX}/runs/{ident}/artifacts', {'per_page': 20}),
+                      repo=REPO, workflow_id=WORKFLOW_ID, current_run=run_id,
+                      current_number=run_no, cutover_run=CUTOVER_RUN, cutover_last=CUTOVER_LAST)
+                  previous = None
+                  if artifact is not None:
+                      artifact_id, digest = artifact
                       previous = decode_checkpoint(download_checkpoint(client, token, artifact_id), digest)
-                  state = build_digest(result, previous, result['now'], allow_bootstrap=run_no == CUTOVER_RUN)
+                  state = build_digest(result, previous, result['now'], allow_bootstrap=artifact is None)
                   Path('checkpoint.json').write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
               except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, RuntimeError, zipfile.BadZipFile):
                   result['state'] = 'partial'
