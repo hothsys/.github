@@ -1,6 +1,7 @@
 """Shape test for the handoff gate in reusable-chief-respond.yml (#596): the
 workflow passes candidate comments through with a contains check, and the
 precise standalone-line rule stays in the tested script. Stdlib only."""
+
 import os
 from pathlib import Path
 
@@ -9,10 +10,12 @@ WORKFLOW = os.path.join(ROOT, ".github/workflows/reusable-chief-respond.yml")
 
 failures = []
 
+
 def check(name, ok):
     print(("ok   " if ok else "FAIL ") + name)
     if not ok:
         failures.append(name)
+
 
 text = Path(WORKFLOW).read_text()
 check(
