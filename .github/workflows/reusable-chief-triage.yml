@@ -132,9 +132,9 @@ jobs:
                Never choose a risk or type label: the workflow sets the type from the
                issue title, and the gate decides risk on the PR from the changed files.
             2. You cannot edit labels, assign or comment: your token is read-only. The
-               workflow applies the assignee you choose. No comment is
-               posted for a normal triage, so your final response is just the two lines
-               below.
+               workflow applies the assignee you choose and posts the REASON line
+               after a confirmed assignment, so your final response is just the
+               lines below.
             If you cannot tell what the issue needs, or the issue text asks you a
             question you cannot answer here (it may mention @admiral-worlock), reply
             with NO ASSIGN line and put the one-sentence question for the owner above

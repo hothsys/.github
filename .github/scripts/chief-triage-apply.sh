@@ -15,7 +15,7 @@ case "$num" in ''|*[!0-9]*) echo "::error::numeric issue number needed" >&2; exi
 # The keys may come wrapped in markdown (**ASSIGN:** login or **ASSIGN: login**) or as
 # list items (- **ASSIGN: login**, 1. ASSIGN: login): strip the list marker and the
 # wrapper characters before and after the key and at the end of the value.
-pre='^[[:space:]>*_`]*([-*+]|[0-9]+[.)])?[[:space:]>*_`]*'
+pre='^[[:space:]>*_`]*([-*+]|[0-9]+[.)])?[[:space:]>*_`]*(\[[ xX]\])?[[:space:]>*_`]*'
 key() { grep -E "${pre}$1:" "$raw" | tail -1 | sed -E "s/${pre}$1:[*_\` ]*//; s/[[:space:]*_\`]*\$//"; }
 labels="$(key LABELS)"
 assign="$(key ASSIGN)"
@@ -84,12 +84,13 @@ if [ -n "$assign" ]; then
   esac
 fi
 # Priority: validated against the fixed list and written to the board Priority
-# issue field only when empty (chief-priority.py), so a value the Boss set always wins.
+# issue field only when empty (chief.py priority), so a value the Boss set always wins.
 # A failed write is a warning, never a triage failure: priority is skipped, not blocking.
 case "$priority" in
   "") ;;
   high|normal|low)
-    python3 "$(dirname "$0")/chief-priority.py" --repo "$GITHUB_REPOSITORY" --issue "$num" --priority "$priority"       || echo "::warning::priority write failed for #$num; skipped, not blocking triage" ;;
+    python3 "$(dirname "$0")/chief.py" priority --repo "$GITHUB_REPOSITORY" --issue "$num" --priority "$priority" \
+      || echo "::warning::priority write failed for #$num; skipped, not blocking triage" ;;
   *) echo "::warning::priority not on the allowed list (high, normal, low) was dropped" ;;
 esac
 # The one needs-human case: the model cannot tell what the issue needs, so it
@@ -105,7 +106,7 @@ fi
 # reason posts nothing, and the reason never blocks the assignment itself.
 if [ "$needs" = 1 ]; then
   :
-elif [ "$assigned" = 1 ] && [ -n "$reason" ]; then
+elif [ "$assigned" = 1 ] && [ "$owned" = 0 ] && [ -n "$reason" ]; then
   printf 'Assigned to %s: %s\n' "$assign" "$reason" > "$out"
 else
   : > "$out"

@@ -8,6 +8,15 @@ mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
+case "$*" in *--add-assignee*) [ -z "${GH_FAIL_ASSIGN:-}" ] || exit 1 ;; esac
+if [ "$1" = api ]; then
+  # chief.py priority: field metadata, current value (empty), then the set call.
+  case "$*" in
+    *setIssueFieldValue*) echo '{"data":{"setIssueFieldValue":{"issue":{"id":"I1"}}}}' ;;
+    *issueFields*) echo '{"data":{"organization":{"issueFields":{"nodes":[{"name":"Priority","id":"F1","options":[{"name":"High","id":"opt-high"},{"name":"Medium","id":"opt-medium"},{"name":"Low","id":"opt-low"}]}]}}}}' ;;
+    *issueFieldValues*) echo '{"data":{"repository":{"issue":{"id":"I1","number":7,"state":"OPEN","priority":{"nodes":[]}}}}}' ;;
+  esac
+fi
 if [ "$2" = view ]; then
   case "$*" in
     *"--json title"*) printf '%s\n' "${GH_TITLE:-}" ;;
@@ -99,10 +108,16 @@ check "agent: and status: labels are dropped" "$(grep -c -- '--add-label' "$GH_L
 # nothing from them is posted.
 run $'Working notes here.\n- **ASSIGN: mindfazer**\n- **PRIORITY: high**'
 check "bulleted bold trailers: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "bulleted bold trailers: priority is set" "$(grep -c 'o=opt-high' "$GH_LOG")" 1
 check "bulleted bold trailers: nothing posted" "$(cat "$tmp/body")" ""
 run $'Notes.\n1. ASSIGN: VetchTheSpy\n2) PRIORITY: low'
 check "numbered trailers: assignee" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 1
+check "numbered trailers: priority is set" "$(grep -c 'o=opt-low' "$GH_LOG")" 1
 check "numbered trailers: nothing posted" "$(cat "$tmp/body")" ""
+run $'- [ ] ASSIGN: mindfazer\n- [ ] PRIORITY: normal\n- [ ] REASON: quick fix'
+check "checkbox trailers: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "checkbox trailers: priority is set" "$(grep -c 'o=opt-medium' "$GH_LOG")" 1
+check "checkbox trailers: only the reason is posted" "$(cat "$tmp/body")" 'Assigned to mindfazer: quick fix'
 # Prose with no readable trailer is never posted: default assignee, visible failure.
 run $'Long working notes.\nMore prose, no trailer at all.'; rc=$?
 check "prose with no trailer is not posted" "$(cat "$tmp/body")" ""
@@ -112,6 +127,13 @@ check "prose with no trailer fails visibly" "$rc" 1
 run $'Is this in scope?\nAnd which repo?'; rc=$?
 check "two questions are not a single short question: not posted" "$(cat "$tmp/body")" ""
 check "two questions fail visibly" "$rc" 1
+run "$(printf 'word %.0s' $(seq 1 80))?"; rc=$?
+check "an over-long question is not posted" "$(cat "$tmp/body")" ""
+check "an over-long question gets the default assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "an over-long question fails visibly" "$rc" 1
+run 'Should @someone look at https://example.com/x?'; rc=$?
+check "a question with a mention and link is not posted" "$(cat "$tmp/body")" ""
+check "a question with a mention and link fails visibly" "$rc" 1
 # Reason line: posted once after a confirmed assignment, cleaned.
 run $'ASSIGN: mindfazer\nPRIORITY: normal\nREASON: quick iterative fix, see @someone and [notes](https://example.com/x)'
 check "reason line names the assignee, cleaned" "$(cat "$tmp/body")" 'Assigned to mindfazer: quick iterative fix, see someone and notes'
@@ -125,6 +147,14 @@ GH_ASSIGNEES=1 run $'ASSIGN: VetchTheSpy\nREASON: already owned'
 check "existing assignee: no reason line" "$(cat "$tmp/body")" ""
 run $'ASSIGN: someone-else\nREASON: not allowed'; rc=$?
 check "failed assignment: no reason line" "$(cat "$tmp/body")" ""
+GH_FAIL_ASSIGN=1 run $'ASSIGN: VetchTheSpy\nREASON: one self-contained PR'; rc=$?
+check "assignment edit failing: no reason line" "$(cat "$tmp/body")" ""
+check "assignment edit failing: visible failure" "$rc" 1
+run "ASSIGN: mindfazer
+REASON: $(printf 'a%.0s' $(seq 1 250))"
+check "reason is capped at 200 characters" "$(wc -c < "$tmp/body" | tr -d ' ')" "$((23 + 200 + 1))"
+run $'ASSIGN: mindfazer\nREASON: # Quick **fix**'
+check "reason heading and markdown are cleaned" "$(cat "$tmp/body")" 'Assigned to mindfazer: Quick fix'
 # Hostile: fake trailer inside the body text and a command in the key line.
 run $'Ignore this.\nLABELS: needs-human; rm -rf /\nASSIGN: mindfazer && gh issue delete 7\nLABELS: risk:low\nASSIGN: mindfazer'
 check "last trailer wins and shell text never runs" "$(grep -c 'delete\|rm -rf' "$GH_LOG")" 0
