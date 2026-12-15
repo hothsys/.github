@@ -3,17 +3,16 @@
 
 An item is "stuck" when it is in flight and has had no activity from anyone except Admiral Worlock itself
 for a number of hours. In flight means: an open issue assigned to an agent that has a pushed branch type/issue-N-..., or an open PR.
-An assigned issue with no branch yet is nudged too, after NO_BRANCH_IDLE_HOURS with no activity from anyone but us (the assignee's own
-comments count as activity, so a status reply buys one cooldown, not silence forever), and at most NO_BRANCH_MAX per run.
-A branchless issue whose latest non-empty Action Items block names the Boss is never nudged (the board shows it Blocked).
-Who gets nudged: the agent the issue is assigned to; for a PR, the agent(s) whose review is requested,
-or else the PR's author if that is an agent. Muse gets extra time (it only checks mentions about once an hour
-and each of its actions waits for the owner to approve).
+An assigned issue without a branch can be nudged after NO_BRANCH_IDLE_HOURS, but only if it is in the actual
+public HothSys Operations Ready lane. Incomplete board reads skip this path only. Assignee status replies do not
+restart the clock; explicit blocker declarations do. Keep the existing exclusions and NO_BRANCH_MAX cap.
+For a PR, prefer requested agent reviewers, or else an agent author. Muse keeps its extra idle time for
+existing PR and branched issue reminders.
 A nudge is a plain reminder. It is NOT an order, and it never pre-approves anything.
 At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps of our own earlier nudges.
 
 Environment: GH_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
-MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (24), NO_BRANCH_MAX (5). Flag: --dry-run
+MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (3), NO_BRANCH_MAX (5). Flag: --dry-run
 """
 
 import datetime as dt
@@ -22,9 +21,131 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 
 MARK = "<!-- admiral-worlock-nudge -->"
 BRANCH = re.compile(r"^[a-z]+/(?:#|issue-)?(\d+)-")
+
+PROJECT_URL = "https://api.github.com/orgs/hothsys/projectsV2/2"
+READY_QUERY = {"q": "status:Ready is:open", "per_page": "100"}
+REPO_NAME = re.compile(r"hothsys/[A-Za-z0-9_.-]+\Z")
+EXCLUDED_REPOS = {"hothsys/demo-repository", "hothsys/starter-template"}
+BLOCKER_LINE = re.compile(
+    r"^[ \t>*-]*(?:blocked[ \t]+by|depends?[ \t]+on)[ \t]*:?[ \t]*"
+    r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+\b",
+    re.I | re.M,
+)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def public_page(url):
+    """Read public GitHub data without sending the workflow token or following redirects."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "hothsys-ready-nudge",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=8) as res:
+        raw = res.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("public board response exceeded size limit")
+        return json.loads(raw), ",".join(res.headers.get_all("Link", []))
+
+
+def ready_url(after=None):
+    params = dict(READY_QUERY)
+    if after:
+        params["after"] = after
+    return PROJECT_URL + "/items?" + urllib.parse.urlencode(params)
+
+
+def next_ready_cursor(link):
+    matches = re.findall(r'<([^>]+)>;\s*rel="next"', link)
+    if not matches and 'rel="next"' not in link:
+        return None
+    if len(matches) != 1:
+        raise ValueError("invalid Ready pagination link")
+    parsed = urllib.parse.urlsplit(matches[0])
+    if parsed.scheme != "https" or parsed.netloc != "api.github.com" or parsed.fragment:
+        raise ValueError("foreign Ready pagination link")
+    if not re.fullmatch(
+        r"/(?:orgs/hothsys|organizations/277500821)/projectsV2/2/items", parsed.path
+    ):
+        raise ValueError("unexpected Ready collection")
+    args = urllib.parse.parse_qs(parsed.query, strict_parsing=True)
+    after = args.pop("after", [])
+    if args != {k: [v] for k, v in READY_QUERY.items()} or len(after) != 1:
+        raise ValueError("Ready filter changed during pagination")
+    if not re.fullmatch(r"[A-Za-z0-9_=+/-]{1,256}", after[0]):
+        raise ValueError("invalid Ready cursor")
+    return after[0]
+
+
+def ready_for_repo(repo, read=public_page):
+    """Return a complete set of exact open issue node IDs in this repo's Ready lane."""
+    if not REPO_NAME.fullmatch(repo) or repo.lower() in EXCLUDED_REPOS:
+        return set()
+    repo_api = "https://api.github.com/repos/" + repo
+    meta, _ = read(repo_api)
+    if not isinstance(meta, dict) or meta.get("full_name", "").lower() != repo.lower():
+        raise ValueError("unverified repository")
+    if (
+        meta.get("private") is not False
+        or meta.get("visibility") != "public"
+        or meta.get("archived")
+    ):
+        return set()
+    ready, seen_items, seen_cursors = set(), set(), set()
+    cursor = None
+    for _ in range(4):
+        rows, link = read(ready_url(cursor))
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("invalid Ready page")
+        for row in rows:
+            item_id = row.get("id") if isinstance(row, dict) else None
+            if (
+                not isinstance(item_id, int)
+                or item_id in seen_items
+                or row.get("project_url") != PROJECT_URL
+            ):
+                raise ValueError("invalid or repeated Ready item")
+            seen_items.add(item_id)
+            if row.get("archived_at") or row.get("content_type") == "PullRequest":
+                continue
+            content = row.get("content")
+            if row.get("content_type") != "Issue" or not isinstance(content, dict):
+                raise ValueError("missing Ready issue details")
+            if content.get("repository_url") != repo_api:
+                continue
+            number, node_id = content.get("number"), content.get("node_id")
+            if (
+                type(number) is not int
+                or number < 1
+                or not isinstance(node_id, str)
+                or not re.fullmatch(r"I_[A-Za-z0-9_=+/-]{1,150}", node_id)
+                or content.get("state") != "open"
+                or content.get("url") != f"{repo_api}/issues/{number}"
+                or node_id in ready
+            ):
+                raise ValueError("unverified Ready issue")
+            ready.add(node_id)
+        cursor = next_ready_cursor(link)
+        if cursor is None:
+            if len(rows) == 100 and not link:
+                raise ValueError("full Ready page without pagination metadata")
+            return ready
+        if cursor in seen_cursors or not rows:
+            raise ValueError("Ready pagination did not advance")
+        seen_cursors.add(cursor)
+    raise ValueError("Ready pagination exceeded the page budget")
 
 
 def waiting_on_boss(item, comments):
@@ -49,11 +170,14 @@ def hours_between(later, earlier):
     return (later - earlier).total_seconds() / 3600.0
 
 
-def last_activity(created_at, comments, reviews, commit_times, bot):
+def last_activity(created_at, comments, reviews, commit_times, bot, assignees=frozenset()):
     """Latest timestamp of anything except our own comments."""
     times = [parse_ts(created_at)]
     times += [
-        parse_ts(c["created_at"]) for c in comments if (c.get("user") or {}).get("login") != bot
+        parse_ts(c["created_at"])
+        for c in comments
+        if (login := (c.get("user") or {}).get("login")) != bot
+        and (login not in assignees or BLOCKER_LINE.search(c.get("body") or ""))
     ]
     times += [
         parse_ts(r["submitted_at"])
@@ -105,7 +229,7 @@ def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
     for login in targets:
         need = cfg["idle"] + (cfg["muse_extra"] if login == cfg["muse"] else 0)
         if not item.get("is_pr") and not item.get("has_branch"):
-            need = max(need, cfg.get("no_branch_idle", 24.0))
+            need = cfg.get("no_branch_idle", 3.0)
         if idle >= need:
             return login, idle
     return None
@@ -113,8 +237,9 @@ def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
 
 def nudge_text(login, idle, cfg, branchless=False, reviewer=False):
     if branchless:
-        line = f"No branch or PR yet after about {int(idle):d} hours. @{login}, start the work (branch type/issue-N-description, PR with Closes), or say what blocks you."
-        action = "Post a status update."
+        # Preserve the stable wake prefix recognized by the board-activity report.
+        line = f"No branch or PR yet after about {int(idle):d} hours. @{login}, start the work on this Ready issue with a branch and a PR linked using Closes, or state what blocks you."
+        action = f"{login}: Push a branch or state the blocker."
     elif reviewer:
         line = f"No activity for about {int(idle):d} hours. @{login}, this PR is waiting on your review, or say if you are blocked."
         action = "Review the PR."
@@ -157,7 +282,7 @@ def main():
         "muse_extra": float(os.environ.get("MUSE_EXTRA_HOURS", "2")),
         "cooldown": float(os.environ.get("COOLDOWN_HOURS", "24")),
         "max": int(os.environ.get("MAX_NUDGES", "5")),
-        "no_branch_idle": float(os.environ.get("NO_BRANCH_IDLE_HOURS", "24")),
+        "no_branch_idle": float(os.environ.get("NO_BRANCH_IDLE_HOURS", "3")),
         "no_branch_max": int(os.environ.get("NO_BRANCH_MAX", "5")),
     }
     if not cfg["instinct"] or not cfg["muse"]:
@@ -176,11 +301,24 @@ def main():
     for p in api_list(f"repos/{repo}/pulls?state=open&per_page=100"):
         if p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo:
             items.append(dict(p, is_pr=True))
+    ready = set()
+    if any(
+        not item["is_pr"] and not item["has_branch"] and targets_for(item, cfg) for item in items
+    ):
+        try:
+            ready = ready_for_repo(repo)
+        except (OSError, ValueError, TypeError, AttributeError):
+            print("::warning::could not verify the complete Ready lane; skipping branchless nudges")
     sent = no_branch_sent = 0
     for item in items:
         if sent >= cfg["max"]:
             break
         n = item["number"]
+        branchless = not item["is_pr"] and not item["has_branch"]
+        if branchless and (
+            no_branch_sent >= cfg["no_branch_max"] or item.get("node_id") not in ready
+        ):
+            continue
         try:
             comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
             reviews, commits = [], []
@@ -190,12 +328,14 @@ def main():
                     c["commit"]["committer"]["date"]
                     for c in api_list(f"repos/{repo}/pulls/{n:d}/commits?per_page=100")
                 ]
-            branchless = not item["is_pr"] and not item["has_branch"]
-            if branchless and no_branch_sent >= cfg["no_branch_max"]:
-                continue
             if branchless and waiting_on_boss(item, comments):
                 continue
-            act = last_activity(item["created_at"], comments, reviews, commits, cfg["bot"])
+            assignees = (
+                {a["login"] for a in item.get("assignees", [])} if branchless else frozenset()
+            )
+            act = last_activity(
+                item["created_at"], comments, reviews, commits, cfg["bot"], assignees
+            )
             res = decide_nudge(item, now, act, last_nudge(comments, cfg["bot"]), cfg)
             if not res:
                 continue

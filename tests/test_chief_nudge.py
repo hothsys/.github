@@ -47,4 +47,91 @@ check("branchless idle 25h, nudged 2h ago: cooldown", n.decide_nudge(nb, now, ag
 check("branch idle 4h: still nudged at 3h threshold", n.decide_nudge(issue(["mindfazer"], True), now, ago(4), None, dcfg)[0], "mindfazer")
 check("branchless Boss-only: nobody", n.decide_nudge(issue(["hgosalia"], False), now, ago(99), None, dcfg), None)
 check("branchless needs-human: nobody", n.decide_nudge(issue(["mindfazer"], False, ["needs-human"]), now, ago(99), None, dcfg), None)
+# The board result is scoped to the actual Ready lane and never partial.
+
+def box(repo, number, node, state="open", kind="Issue"):
+    return {
+        "id": number,
+        "project_url": n.PROJECT_URL,
+        "archived_at": None,
+        "content_type": kind,
+        "content": {
+            "repository_url": "https://api.github.com/repos/" + repo,
+            "url": f"https://api.github.com/repos/{repo}/issues/{number}",
+            "number": number,
+            "node_id": node,
+            "state": state,
+        },
+    }
+
+
+def pages(spec):
+    calls = []
+
+    def load(url):
+        calls.append(url)
+        return spec[url]
+
+    return load, calls
+
+
+start = n.ready_url()
+next_page = n.ready_url("page2")
+link = f'<{next_page}>; rel="next"'
+repo = "hothsys/.github"
+meta = "https://api.github.com/repos/" + repo
+public = ({"full_name": repo, "visibility": "public", "private": False}, "")
+a = box(repo, 10, "I_10")
+b = box("hothsys/delta", 11, "I_11")
+c = box(repo, 12, "I_12")
+load, calls = pages({meta: public, start: ([a, b], link), next_page: ([c], "")})
+check("collect complete Ready membership in this repo", n.ready_for_repo(repo, load), {"I_10", "I_12"})
+check("pagination advances once", calls, [meta, start, next_page])
+load, calls = pages({meta: ({"full_name": repo, "visibility": "private", "private": True}, "")})
+check("private repository has no Ready notices", n.ready_for_repo(repo, load), set())
+check("private repo does not query the board", calls, [meta])
+for wrong in ("hgosalia/team", "hothsys/starter-template", "hothsys/demo-repository"):
+    check("unlisted repo does not query: " + wrong, n.ready_for_repo(wrong, lambda _: 1/0), set())
+for name, entries in (
+    ("malformed later page", {meta: public, start: ([a], link), next_page: ({}, "")}),
+    ("repeated cursor", {meta: public, start: ([a], link), next_page: ([c], link)}),
+    ("duplicate membership across pages", {meta: public, start: ([a], link), next_page: ([a], "")}),
+    ("full page with missing pagination", {meta: public, start: ([box(repo, i, f"I_{i}") for i in range(1, 101)], "")}),
+    ("foreign link", {meta: public, start: ([a], '<https://example.invalid/fake>; rel="next"')}),
+):
+    load, _ = pages(entries)
+    try:
+        n.ready_for_repo(repo, load)
+    except ValueError:
+        check(name + " fails closed", True, True)
+    else:
+        check(name + " fails closed", False, True)
+check("status-only reply cannot restart branchless idle", n.last_activity("2026-12-06T01:00:00Z", [{"user": {"login": "mindfazer"}, "body": "Status only", "created_at": "2026-12-06T11:00:00Z"}], [], [], "chief", {"mindfazer"}), n.parse_ts("2026-12-06T01:00:00Z"))
+check("concrete blocker declaration is activity", n.last_activity("2026-12-06T01:00:00Z", [{"user": {"login": "mindfazer"}, "body": "Depends on: #7", "created_at": "2026-12-06T11:00:00Z"}], [], [], "chief", {"mindfazer"}), n.parse_ts("2026-12-06T11:00:00Z"))
+check("branchless nudge asks for work or a blocker", "Push a branch or state the blocker" in n.nudge_text("mindfazer", 4, dcfg, True), True)
+check("branchless nudge stays visible to the board activity report", n.nudge_text("mindfazer", 4, dcfg, True).splitlines()[1].startswith("No branch or PR yet after about 4 hours. @mindfazer, start"), True)
+check("Vetch branchless Ready wait is 3h", n.decide_nudge(issue(["VetchTheSpy"], False), now, ago(4), None, dict(dcfg, no_branch_idle=3.0))[0], "VetchTheSpy")
+check("ordinary reviews retain Vetch's extra time", n.decide_nudge(pr, now, ago(4), None, dcfg), None)
+# Exercise the whole nudge run with inert offline fixtures before any posting.
+from unittest.mock import patch
+
+
+def run_nudges(ready_result):
+    posts = []
+    def items(path):
+        if "/branches?" in path:
+            return [{"name": "fix/issue-20-fixture"}]
+        if "/issues?" in path:
+            return [dict(issue(["mindfazer"], False), number=num, node_id=f"I_{num}", created_at="2020-01-01T12:00:00Z") for num in (10, 11, 20)]
+        if "/pulls?" in path:
+            return [dict(pr, number=30, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z")]
+        return []
+    def writes(args):
+        posts.append(args[3])
+    with patch.dict(n.os.environ, {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy"}, clear=True), patch.object(n, "api_list", items), patch.object(n, "gh", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
+        n.main()
+    return posts
+
+check("only actual Ready branchless items post", run_nudges(lambda _: {"I_10"}), [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
+check("unverified board makes zero branchless posts, keeps normal nudges", run_nudges(ValueError("incomplete")), [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
 sys.exit(1 if fails else 0)
