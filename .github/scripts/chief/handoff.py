@@ -7,6 +7,14 @@ import subprocess
 from pathlib import Path
 
 COMMAND = "@admiral-worlock - re-assign to me"
+
+
+def _asks_handoff(body):
+    """The command counts on its own line, with natural text around it; a
+    mid-sentence or bulleted mention does not."""
+    return any(line.strip() == COMMAND for line in (body or "").splitlines())
+
+
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 LOGIN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\Z")
 
@@ -22,7 +30,7 @@ def handle(event, repo, agents, api):
         or issue.get("pull_request") is not None
         or type(number) is not int
         or number <= 0
-        or comment.get("body") != COMMAND
+        or not _asks_handoff(comment.get("body"))
     ):
         return
     path = f"repos/{repo}/issues/{number}"

@@ -67,10 +67,21 @@ class Handoff(unittest.TestCase):
             {"live": ["stranger"]},
             {"previous": "mindfazer"},
             {"body": "prefix " + COMMAND},
+            {"body": "please " + COMMAND + " now"},
+            {"body": "- " + COMMAND},
             {"issue_kind": "pr"},
         ):
             with self.subTest(case=case):
                 self.assertFalse(any(row[1] == "PATCH" for row in self.attempt(**case)))
+
+    def test_command_on_its_own_line_with_natural_text(self):
+        wrapped = "Still taking this fix.\n\n" + COMMAND + "\n\nAction items\n- follow up"
+        _, patch, _ = self.attempt(body=wrapped)
+        self.assertEqual(patch[1:], ("PATCH", {"assignees": ["mindfazer"]}))
+
+    def test_command_line_tolerates_surrounding_whitespace(self):
+        _, patch, _ = self.attempt(body="notes\n  " + COMMAND + "  \n")
+        self.assertEqual(patch[1:], ("PATCH", {"assignees": ["mindfazer"]}))
 
     def test_failed_write_does_not_claim_success(self):
         self.assertIn("could not be verified", self.attempt(fail=True)[-1][2]["body"])
