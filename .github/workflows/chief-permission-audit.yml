@@ -1,0 +1,24 @@
+name: Admiral App permission audit
+
+# Manual baseline only. Add the weekly schedule after verifying coverage and output.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    if: github.repository == 'hothsys/.github' && github.ref == 'refs/heads/main' && vars.FACTORY_PAUSED != 'true'
+    environment: app-permission-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the installation against policy
+        env:
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
+          PERMISSION_AUDIT_APP_KEY: ${{ secrets.PERMISSION_AUDIT_APP_KEY }}
+        run: python3 .github/scripts/chief/permission_snapshot.py
