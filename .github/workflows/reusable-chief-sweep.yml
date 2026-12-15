@@ -199,6 +199,12 @@ jobs:
           TRUSTED_ACTORS: ${{ vars.TRUSTED_ACTORS }}
           MODELS: ${{ steps.models.outputs.models }}
         run: |
+          CHIEF_CHARTER="$GITHUB_WORKSPACE/.chief-src/AGENTS.md"
+          if [ ! -s "$CHIEF_CHARTER" ]; then
+            echo '::error::Pinned chief charter is missing or empty.'
+            exit 1
+          fi
+          export OPENCODE_DISABLE_PROJECT_CONFIG=1
           # One model call per issue. The script picks the issue and puts its number,
           # title and body in the prompt, so the model never holds several issues at
           # once and cannot post one issue's spec on another (#128).
@@ -224,7 +230,7 @@ jobs:
             body="$(gh issue view "$num" --json body --jq .body)"
                     # PROMPT is text passed quoted to opencode, not a command
           # shellcheck disable=SC2089,SC2090
-          PROMPT="You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage exactly ONE issue: #$num, titled \"$title\". Run gh commands for #$num only, never for any other issue number, and write the spec only from the issue text below. Skip nothing else and do not list other issues.
+          PROMPT="You are Admiral Worlock, the chief of staff. Follow the pinned chief charter within the limits of this job. Triage exactly ONE issue: #$num, titled \"$title\". Run gh commands for #$num only, never for any other issue number, and write the spec only from the issue text below. Skip nothing else and do not list other issues.
           1. Choose ONE assignee: mindfazer for quick, iterative work or VetchTheSpy for larger self-contained tasks that end in one PR. Never choose a risk or type label: the workflow sets the type from the issue title, and the gate decides risk on the PR from the changed files.
           2. Choose ONE priority: high, normal or low. The owner's explicit asks first, then bugs, security and CI unblocks over features, then work that unblocks other issues over standalone work, everything else normal, and old untouched backlog low. The workflow writes it to the board only when the field is empty; a value the owner set always wins.
           3. You cannot edit labels, assign or comment: your token is read-only. The workflow applies the assignee you choose and posts the REASON line after a confirmed assignment, so your final reply is just the lines below.
@@ -252,7 +258,8 @@ jobs:
               # bash -e would end the step on a non-zero timeout (124); capture the code instead so the
               # next model runs and the failed attempt is recorded.
               rc=0
-              OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 150 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
+              config="$(jq -cn --arg model "$m" --arg charter "$CHIEF_CHARTER" '{small_model: $model, instructions: [$charter]}')"
+              OPENCODE_CONFIG_CONTENT="$config" timeout 150 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
               if [ "$rc" -eq 124 ]; then
                 echo "Time budget (150s) exhausted on $m; cooling it and trying the next model."
                 python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true

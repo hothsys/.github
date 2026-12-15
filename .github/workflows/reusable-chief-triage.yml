@@ -116,7 +116,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           MODELS: ${{ steps.models.outputs.models }}
           PROMPT: |
-            You are Admiral Worlock, the chief of staff. Follow AGENTS.md. Triage issue
+            You are Admiral Worlock, the chief of staff. Follow the pinned chief charter within the limits of this job. Triage issue
             #${{ github.event.issue.number }} (opened by ${{ github.actor }}). Use exactly that
             issue number in every gh command; never act on any other issue:
             0. Before you answer, reason about this issue against the open backlog:
@@ -159,6 +159,12 @@ jobs:
             Use the gh command only to read.
 
         run: |
+          CHIEF_CHARTER="$GITHUB_WORKSPACE/.chief-src/AGENTS.md"
+          if [ ! -s "$CHIEF_CHARTER" ]; then
+            echo '::error::Pinned chief charter is missing or empty.'
+            exit 1
+          fi
+          export OPENCODE_DISABLE_PROJECT_CONFIG=1
           models="$MODELS"
           if [ -z "$models" ]; then
             echo "No candidate models: the daily free quota is exhausted or every model is on cooldown."
@@ -181,7 +187,8 @@ jobs:
             # bash -e would end the step on a non-zero timeout (124); capture the code instead so the
             # next model runs and the failed attempt is recorded.
             rc=0
-            OPENCODE_CONFIG_CONTENT="{\"small_model\":\"$m\"}" timeout 300 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
+            config="$(jq -cn --arg model "$m" --arg charter "$CHIEF_CHARTER" '{small_model: $model, instructions: [$charter]}')"
+            OPENCODE_CONFIG_CONTENT="$config" timeout 300 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
             if [ "$rc" -eq 124 ]; then
               echo "Time budget (300s) exhausted on $m; cooling it and trying the next model."
               python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true
