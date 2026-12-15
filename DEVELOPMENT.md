@@ -72,7 +72,7 @@ Anti-flip protection: a card re-moves only when its evidence changed; a move bac
 * **Conventional Commits**, imperative and lowercase: `<type>(<optional-scope>): <description>`.
 * PR title: `type: description (#N)`. No person names in PR titles, ever.
 * PR body includes the closing keyword, one per line: `Closes #N`.
-* A substantial PR fills **How to test** in the template: exact numbered steps with expected results. Screenshots only for visual changes.
+* For app behavior a person can verify, fill **How to test** with numbered steps and expected results. Workflow or CI-only PRs do not need manual steps. Admiral reminds hgosalia, mindfazer, and VetchTheSpy only, never automation accounts. Screenshots only for visual changes.
 * Every PR requests VetchTheSpy as reviewer and assigns the implementer.
 * Issues, PRs and comments end with an **Action Items** section naming who owes what. List the Boss only for a real decision from him, addressed as `Boss (@hgosalia)`; otherwise write "None".
 

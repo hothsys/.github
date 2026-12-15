@@ -32,6 +32,8 @@ OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 DEPENDENCY_BOTS = {"dependabot[bot]", "renovate[bot]"}
+MANUAL_TEST_NOTE_AUTHORS = frozenset({"hgosalia", "mindfazer", "vetchthespy"})
+WORKFLOW_ONLY_GLOBS = [".github/workflows/**", ".github/actions/**"]
 
 HIGH_GLOBS = [
     ".github/**",
@@ -485,11 +487,12 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             action = "wait_human"
     if risk == "high" and state == "success":
         action = "wait_human" if action != "escalate" else action
-    # hothsys/.github#404: a substantial PR (a behavior change, so not only docs, tests,
-    # markdown or images) without a How to test section gets a note in the report.
-    # Guidance, never a gate: the note does not change state or action.
-    substantial = bool(files) and not all(matches(f, LOW_GLOBS) for f in files)
-    no_how_to_test = substantial and "how to test" not in (pr.get("body") or "").lower()
+    # Ask only the three maintainers who can add manual app test steps.
+    # Workflow-only changes are proved in CI. This note never changes the gate.
+    needs_manual_steps = author.casefold() in MANUAL_TEST_NOTE_AUTHORS and any(
+        not matches(f, LOW_GLOBS) and not matches(f, WORKFLOW_ONLY_GLOBS) for f in files
+    )
+    no_how_to_test = needs_manual_steps and "how to test" not in (pr.get("body") or "").lower()
     return {
         "number": pr["number"],
         "head": head,

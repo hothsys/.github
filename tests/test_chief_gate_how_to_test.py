@@ -1,7 +1,6 @@
 """Tests for the How to test note in the gate report (hothsys/.github#404). No network.
 
-A substantial PR (a behavior change, so not only docs, tests, markdown or images)
-without a How to test section gets a note in the report. The note is guidance,
+The note is limited to maintainer-authored app changes. The note is guidance,
 never a gate: it does not change the PR's state or action.
 """
 import importlib.util, pathlib, sys
@@ -20,13 +19,13 @@ def check(name, a, b):
 
 CFG = {"bot": "admiral-worlock[bot]", "approvers": ["VetchTheSpy", "mindfazer"], "stage": "1"}
 
-def pr(body):
-    return {"number": 7, "title": "fix: x", "user": {"login": "mindfazer"},
+def pr(body, author):
+    return {"number": 7, "title": "fix: x", "user": {"login": author},
             "labels": [], "head": {"sha": "abc123"}, "additions": 10, "deletions": 2,
             "body": body, "assignees": [], "requested_reviewers": [], "mergeable_state": "clean"}
 
-def decide(body, files):
-    return g.decide(pr(body), files, [], 0, [], [], [], CFG)
+def decide(body, files, author="mindfazer"):
+    return g.decide(pr(body, author), files, [], 0, [], [], [], CFG)
 
 NOTE = "no How to test section"
 
@@ -56,5 +55,21 @@ check("a code plus docs mix is substantial: flagged", d["no_how_to_test"], True)
 
 d = decide("Closes #1", ["logo.png"])
 check("an images-only PR is minor: not flagged", d["no_how_to_test"], False)
+
+for author in ("hgosalia", "mindfazer", "VetchTheSpy"):
+    d = decide(None, ["server.py"], author)
+    check(f"{author} app change gets the note", d["no_how_to_test"], True)
+    d = decide(None, [".github/workflows/build.yml", "tests/test_build.py"], author)
+    check(f"{author} workflow and test changes get no note", NOTE in g.report_body(d, "1"), False)
+    d = decide(None, ["server.py", ".github/workflows/build.yml"], author)
+    check(f"{author} mixed app/workflow change gets the note", d["no_how_to_test"], True)
+
+for author in ("github-actions[bot]", "dependabot[bot]", "another-contributor"):
+    d = decide(None, ["server.py"], author)
+    check(f"{author} is outside note scope", NOTE in g.report_body(d, "1"), False)
+    check(f"{author} still waits for review", (d["state"], d["action"]), ("pending", "wait"))
+
+matrix = decide(None, ["dependencies.json"], "github-actions[bot]")
+check("Matrix #121: GitHub Actions vendor bump gets no note", matrix["no_how_to_test"], False)
 
 sys.exit(1 if fails else 0)
