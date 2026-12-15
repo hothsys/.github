@@ -6,16 +6,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to move (must already exist, e.g. v2)"
-        required: true
+        description: "Optional confirmation of the active major tag"
+        required: false
         type: string
 
 permissions:
   contents: read
 
 env:
-  # Every push to main moves the active major. Only that tag is allowed.
-  TAG: ${{ inputs.tag || 'v2' }}
+  # For v4: create and protect refs/tags/v4 for the Admiral App, then change only this value to v4.
+  ACTIVE_MAJOR: v3
 
 jobs:
   move-tag:
@@ -25,13 +25,26 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: move-tag-${{ inputs.tag || 'v2' }}
+      group: move-active-major-tag
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Validate the active major
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$ACTIVE_MAJOR" =~ ^v[1-9][0-9]*$ ]]; then
+            echo 'Invalid active major tag.' >&2
+            exit 1
+          fi
+          if [[ -n "$REQUESTED_TAG" && "$REQUESTED_TAG" != "$ACTIVE_MAJOR" ]]; then
+            echo 'Only the active major tag can be moved.' >&2
+            exit 1
+          fi
 
       - id: chief
         uses: actions/create-github-app-token@v3
@@ -41,16 +54,13 @@ jobs:
           owner: hothsys
           permission-contents: write
 
-      - name: Validate the tag input
-        run: |
-          # Only the active major can be moved. v3 gets added here when
-          # that step becomes deliberate.
-          case "$TAG" in
-            v2) ;;
-            *) echo "only the active major can be moved (v2 for now)" >&2; exit 1 ;;
-          esac
-
       - name: Move the tag to this commit, never backward
         env:
-          REMOTE: https://x-access-token:${{ steps.chief.outputs.token }}@github.com/${{ github.repository }}
-        run: bash .github/scripts/move-tag.sh "$TAG" "$GITHUB_SHA"
+          ADMIRAL_TOKEN: ${{ steps.chief.outputs.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$ADMIRAL_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            bash .github/scripts/move-tag.sh "$ACTIVE_MAJOR" "$GITHUB_SHA"
