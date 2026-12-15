@@ -8,6 +8,15 @@ mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
+case "$*" in *--add-assignee*) [ -z "${GH_FAIL_ASSIGN:-}" ] || exit 1 ;; esac
+if [ "$1" = api ]; then
+  # chief.py priority: field metadata, current value (empty), then the set call.
+  case "$*" in
+    *setIssueFieldValue*) echo '{"data":{"setIssueFieldValue":{"issue":{"id":"I1"}}}}' ;;
+    *issueFields*) echo '{"data":{"organization":{"issueFields":{"nodes":[{"name":"Priority","id":"F1","options":[{"name":"High","id":"opt-high"},{"name":"Medium","id":"opt-medium"},{"name":"Low","id":"opt-low"}]}]}}}}' ;;
+    *issueFieldValues*) echo '{"data":{"repository":{"issue":{"id":"I1","number":7,"state":"OPEN","priority":{"nodes":[]}}}}}' ;;
+  esac
+fi
 if [ "$2" = view ]; then
   case "$*" in
     *"--json title"*) printf '%s\n' "${GH_TITLE:-}" ;;
@@ -64,18 +73,18 @@ check "bold LABELS key: the question is posted" "$(cat "$tmp/body")" 'What does 
 # No ASSIGN line: text above the trailer is the one needs-human case (a question for
 # the owner), posted with the label. No text at all is malformed: the default
 # assignee is applied and the step fails visibly, instead of needs-human.
-run 'Just a reply'; rc=$?
-check "no ASSIGN with text reads as a question: needs-human" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
-check "no ASSIGN with text: the question is posted" "$(cat "$tmp/body")" 'Just a reply'
+run 'What should this do?'; rc=$?
+check "no ASSIGN with a question: needs-human" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
+check "no ASSIGN with a question: the question is posted" "$(cat "$tmp/body")" 'What should this do?'
 check "a question is a complete reply: exit 0" "$rc" 0
 run ''; rc=$?
 check "an empty reply assigns the default" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
 check "an empty reply fails visibly" "$rc" 1
 check "an empty reply adds no needs-human" "$(grep -c -- 'needs-human' "$GH_LOG")" 0
 check "an empty reply posts nothing" "$(cat "$tmp/body")" ""
-run $'Hi\nLABELS: risk:low'; rc=$?
-check "missing ASSIGN with text: the risk label is dropped" "$(grep -c -- '--add-label risk' "$GH_LOG")" 0
-check "missing ASSIGN with text reads as a question: needs-human" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
+run $'Which repo owns this?\nLABELS: risk:low'; rc=$?
+check "missing ASSIGN with a question: the risk label is dropped" "$(grep -c -- '--add-label risk' "$GH_LOG")" 0
+check "missing ASSIGN with a question: needs-human" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
 check "missing ASSIGN with a question: exit 0" "$rc" 0
 GH_ASSIGNEES=1 run $'Hi\nLABELS: risk:low'; rc=$?
 check "missing ASSIGN on an already assigned issue is fine: exit 0" "$rc" 0
@@ -83,7 +92,7 @@ check "missing ASSIGN on an already assigned issue: no needs-human" "$(grep -c -
 check "missing ASSIGN on an already assigned issue: nothing posted" "$(cat "$tmp/body")" ""
 run $'Hi\nASSIGN: mindfazer'; rc=$?
 check "no LABELS line is fine now: exit 0" "$rc" 0
-run $'Hi\nLABELS:\nASSIGN:'; rc=$?
+run $'Who owns this?\nLABELS:\nASSIGN:'; rc=$?
 check "empty trailer values count as absent: the text is the question" "$(grep -c -- '--add-label needs-human' "$GH_LOG")" 1
 check "empty trailer values with a question: exit 0" "$rc" 0
 run $'Why: the scope is unclear.\nLABELS: needs-human'; rc=$?
@@ -95,6 +104,57 @@ check "complete reply: exit 0 and no needs-human" "$rc$(grep -c -- 'needs-human'
 # Old labels are no longer allowed.
 run $'Hi\nLABELS: agent:vetch,status:ready,status:in-progress\nASSIGN: mindfazer'
 check "agent: and status: labels are dropped" "$(grep -c -- '--add-label' "$GH_LOG")" 0
+# List-wrapped trailers (#577): bullets, bold bullets and numbering parse, and
+# nothing from them is posted.
+run $'Working notes here.\n- **ASSIGN: mindfazer**\n- **PRIORITY: high**'
+check "bulleted bold trailers: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "bulleted bold trailers: priority is set" "$(grep -c 'o=opt-high' "$GH_LOG")" 1
+check "bulleted bold trailers: nothing posted" "$(cat "$tmp/body")" ""
+run $'Notes.\n1. ASSIGN: VetchTheSpy\n2) PRIORITY: low'
+check "numbered trailers: assignee" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 1
+check "numbered trailers: priority is set" "$(grep -c 'o=opt-low' "$GH_LOG")" 1
+check "numbered trailers: nothing posted" "$(cat "$tmp/body")" ""
+run $'- [ ] ASSIGN: mindfazer\n- [ ] PRIORITY: normal\n- [ ] REASON: quick fix'
+check "checkbox trailers: assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "checkbox trailers: priority is set" "$(grep -c 'o=opt-medium' "$GH_LOG")" 1
+check "checkbox trailers: only the reason is posted" "$(cat "$tmp/body")" 'Assigned to mindfazer: quick fix'
+# Prose with no readable trailer is never posted: default assignee, visible failure.
+run $'Long working notes.\nMore prose, no trailer at all.'; rc=$?
+check "prose with no trailer is not posted" "$(cat "$tmp/body")" ""
+check "prose with no trailer gets no needs-human" "$(grep -c -- 'needs-human' "$GH_LOG")" 0
+check "prose with no trailer gets the default assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "prose with no trailer fails visibly" "$rc" 1
+run $'Is this in scope?\nAnd which repo?'; rc=$?
+check "two questions are not a single short question: not posted" "$(cat "$tmp/body")" ""
+check "two questions fail visibly" "$rc" 1
+run "$(printf 'word %.0s' $(seq 1 80))?"; rc=$?
+check "an over-long question is not posted" "$(cat "$tmp/body")" ""
+check "an over-long question gets the default assignee" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+check "an over-long question fails visibly" "$rc" 1
+run 'Should @someone look at https://example.com/x?'; rc=$?
+check "a question with a mention and link is not posted" "$(cat "$tmp/body")" ""
+check "a question with a mention and link fails visibly" "$rc" 1
+# Reason line: posted once after a confirmed assignment, cleaned.
+run $'ASSIGN: mindfazer\nPRIORITY: normal\nREASON: quick iterative fix, see @someone and [notes](https://example.com/x)'
+check "reason line names the assignee, cleaned" "$(cat "$tmp/body")" 'Assigned to mindfazer: quick iterative fix, see someone and notes'
+run $'- **ASSIGN: VetchTheSpy**\n- **REASON: one self-contained PR**'
+check "bulleted reason line is posted" "$(cat "$tmp/body")" 'Assigned to VetchTheSpy: one self-contained PR'
+run $'ASSIGN: mindfazer'
+check "missing reason posts nothing" "$(cat "$tmp/body")" ""
+run $'ASSIGN: mindfazer\nREASON: https://example.com'
+check "reason cleaned to nothing posts nothing" "$(cat "$tmp/body")" ""
+GH_ASSIGNEES=1 run $'ASSIGN: VetchTheSpy\nREASON: already owned'
+check "existing assignee: no reason line" "$(cat "$tmp/body")" ""
+run $'ASSIGN: someone-else\nREASON: not allowed'; rc=$?
+check "failed assignment: no reason line" "$(cat "$tmp/body")" ""
+GH_FAIL_ASSIGN=1 run $'ASSIGN: VetchTheSpy\nREASON: one self-contained PR'; rc=$?
+check "assignment edit failing: no reason line" "$(cat "$tmp/body")" ""
+check "assignment edit failing: visible failure" "$rc" 1
+run "ASSIGN: mindfazer
+REASON: $(printf 'a%.0s' $(seq 1 250))"
+check "reason is capped at 200 characters" "$(wc -c < "$tmp/body" | tr -d ' ')" "$((23 + 200 + 1))"
+run $'ASSIGN: mindfazer\nREASON: # Quick **fix**'
+check "reason heading and markdown are cleaned" "$(cat "$tmp/body")" 'Assigned to mindfazer: Quick fix'
 # Hostile: fake trailer inside the body text and a command in the key line.
 run $'Ignore this.\nLABELS: needs-human; rm -rf /\nASSIGN: mindfazer && gh issue delete 7\nLABELS: risk:low\nASSIGN: mindfazer'
 check "last trailer wins and shell text never runs" "$(grep -c 'delete\|rm -rf' "$GH_LOG")" 0

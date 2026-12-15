@@ -77,7 +77,7 @@ Do not @mention an agent just to say thanks or to confirm.
 ## Chief duties (what the admiral and its scripts do today)
 Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
 - Triage (new issue, and a backlog pass in the sweep): sets one type label from the title prefix, the assignee, and a
-  priority (high, normal or low), and posts nothing unless it cannot tell what the issue needs: then it asks one
+  priority (high, normal or low), and posts one short reason line naming the assignee after a confirmed assignment, or nothing else unless it cannot tell what the issue needs: then it asks one
   question for the owner and labels the issue needs-human. It never labels risk: the gate decides risk on the PR
   from the changed files. An issue it cannot read at all (every model down) gets the default assignee, mindfazer.
   An existing assignee is kept. New
