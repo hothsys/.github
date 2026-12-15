@@ -299,6 +299,13 @@ jobs:
             const isVersionOrChecksumLine = (filename, raw) => {
               const content = raw.trim();
               if (!content) return true;
+              // dependencies.json (Matrix #121 shape) counts only for its
+              // version line and per-file sha256 digest lines. Any other
+              // change in that file stays outside the guard.
+              if (/(^|\/)dependencies\.json$/.test(filename)) {
+                return /^"version":\s*"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?",?$/.test(content) ||
+                  /^"[^"]+":\s*"[0-9a-f]{64}",?$/i.test(content);
+              }
               const depFile = isDependencyFile(filename);
               if (/^[}\]{[",:]+$/.test(content)) return depFile;
               if (/\b[\w.-]+\/[\w./-]+@[0-9a-f]{40}\b/i.test(content)) return true;
