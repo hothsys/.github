@@ -27,5 +27,13 @@ check(
     "github.event.comment.body == '@admiral-worlock - re-assign to me'" not in text,
 )
 check("handler script is invoked for the command", "chief/handoff.py" in text)
+check(
+    "respond job excludes handoff candidates, so only one job fires",
+    "!contains(github.event.comment.body, '@admiral-worlock - re-assign to me')" in text,
+)
+check(
+    "respond job no longer uses the exact entire-body exclusion",
+    "github.event.comment.body != '@admiral-worlock - re-assign to me'" not in text,
+)
 
 raise SystemExit(1 if failures else 0)
