@@ -1,59 +1,193 @@
-"""Exercise the workflow's renderer and existing public-scope checks offline."""
+"""Run the hosted adapter with local fixtures; never call GitHub from these tests."""
 
 import io
 import textwrap
 import unittest
+from collections import Counter
 from pathlib import Path
 
-workflow = Path(__file__).resolve().parents[1] / '.github/workflows/board-sweep.yml'
-source = workflow.read_text().split("python3 - <<'PY'\n", 1)[1].rsplit('          PY\n', 1)[0]
-functions = {'__name__': 'board_sweep_fixture'}
-exec(compile(textwrap.dedent(source), str(workflow), 'exec'), functions)
+workflow = Path(__file__).resolve().parents[1] / ".github/workflows/board-sweep.yml"
+source = workflow.read_text().split("python3 - <<'PY'\n", 1)[1].rsplit("          PY\n", 1)[0]
+functions = {"__name__": "board_sweep_fixture"}
+exec(compile(textwrap.dedent(source), str(workflow), "exec"), functions)
+
+REPO = "https://api.github.com/repos/hothsys/example"
+STAMP = "2026-12-14T16:00:00Z"
+ASK = "## Action Items\n- [ ] mindfazer: Confirm the fix."
+INVENTORY = [{"full_name": "hothsys/example", "id": 4, "private": False, "visibility": "public"}]
+
+
+def candidate(n, body="", comments=0, pr=False):
+    item = {
+        "repository_url": REPO,
+        "node_id": f"I_{n}",
+        "number": n,
+        "title": f"Fixture [{n}]",
+        "state": "open",
+        "user": {"login": "VetchTheSpy"},
+        "body": body,
+        "created_at": STAMP,
+        "comments": comments,
+    }
+    if pr:
+        item["pull_request"] = {}
+    return item
+
+
+def comment(thread, n, login, body, minimized=None):
+    return {
+        "id": n,
+        "user": {"login": login},
+        "body": body,
+        "minimized": minimized,
+        "created_at": STAMP,
+        "issue_url": f"{REPO}/issues/{thread}",
+    }
+
+
+def pull(n, head="abc", reviewers=("mindfazer",)):
+    return {
+        "node_id": f"I_{n}",
+        "number": n,
+        "base": {"repo": {"visibility": "public", "full_name": "hothsys/example"}},
+        "head": {"sha": head},
+        "state": "open",
+        "requested_reviewers": [{"login": r} for r in reviewers],
+    }
 
 
 class BoardSweepSummary(unittest.TestCase):
+    def run_sweep(self, inputs=(), reviews=(), responses=None, done=(), incomplete=False):
+        calls = Counter()
+        responses = responses or {}
+
+        def read(path, params):
+            calls[path] += 1
+            if path == "/search/issues":
+                is_review = "review-requested:" in params["q"]
+                if not is_review:
+                    self.assertIn("mindfazer in:body,comments", params["q"])
+                    self.assertNotIn("mentions:", params["q"])
+                items = list(reviews if is_review else inputs)
+                return dict(items=items, total_count=len(items), incomplete_results=incomplete)
+            if path == "/orgs/hothsys/repos":
+                return INVENTORY
+            if path == functions["DONE_PATH"]:
+                self.assertEqual(params, {"q": "status:Done is:open", "per_page": 100})
+                return [
+                    dict(content_type="Issue", content=dict(state="open", node_id=i)) for i in done
+                ]
+            if path == "/rate_limit":
+                return {"resources": {"core": {"remaining": 50}}}
+            return responses[path]
+
+        return functions["report"](read, "slot", lambda: None), calls
+
     def render(self, data):
         output = io.StringIO()
-        functions['write_summary'](data, output)
+        functions["write_summary"](data, output)
         return output.getvalue()
 
-    def test_grouped_validated_results(self):
-        repo = 'https://api.github.com/repos/hothsys/example'
-        review = {'repository_url': repo, 'number': 2, 'pull_request': {}, 'title': 'Review [labels]'}
-        mention = {'repository_url': repo, 'number': 3, 'title': 'One\nline <title>'}
-        match = {
-            'object_url': f'{repo}/issues/comments/91', 'object_type': 'IssueComment',
-            'property': 'body', 'fragment': '@mindfazer fixture-only text',
-        }
-        other = {'repository_url': 'https://api.github.com/repos/hothsys/audit', 'number': 5,
-                 'title': 'Excluded title'}
-        responses = iter((
-            {'total_count': 1, 'items': [review]},
-            {'total_count': 3, 'items': [{**review, 'text_matches': [match]}, mention, other]},
-            [{'full_name': 'hothsys/example', 'id': 4, 'private': False, 'visibility': 'public'}],
-        ))
-        data = functions['report'](lambda *_: next(responses), 'cutoff', 'slot', lambda: None)
-        out = self.render(data)
-        self.assertIn('Sweep incomplete.', out)
-        self.assertIn('#### Review requested (1)', out)
-        self.assertIn('#### Mentions (1)', out)
-        self.assertEqual(out.count('[#2]('), 1)
-        self.assertEqual(out.count('##### example'), 2)
-        self.assertIn('[#2](https://github.com/hothsys/example/pull/2) | Review &#91;labels&#93;', out)
-        self.assertIn('also mentioned · [comment](https://github.com/hothsys/example/pull/2#issuecomment-91)', out)
-        self.assertIn('[#3](https://github.com/hothsys/example/issues/3) | One line &#60;title&#62;', out)
-        for text in ('Mention (item link)', 'fixture-only text', 'Excluded title'):
-            self.assertNotIn(text, out)
-
-    def test_empty_and_failed(self):
-        for state, warning, expected in (
-            ('complete', [], 'No matching review requests or mentions.'),
-            ('failed', ['Fixture failure'], 'Sweep failed. No results verified.\n\nFixture failure'),
+    def test_only_structured_checkbox_or_admiral_nudge(self):
+        ask_text = functions["ask_text"]
+        self.assertTrue(ask_text(ASK))
+        self.assertTrue(ask_text(ASK.replace("mindfazer", "@mindfazer")))
+        nudge = "No activity for about 3 hours. @mindfazer, please post a short status."
+        self.assertTrue(ask_text(nudge, "admiral-worlock[bot]"))
+        for text in (
+            nudge,
+            "@mindfazer: Confirm the fix.",
+            "- [ ] mindfazer: Confirm the fix.",
+            "## Action Items\n### Details\n- [ ] mindfazer: Confirm the fix.",
+            "## Action Items\n- [ ] mindfazer: FYI, the build passed.",
+            "## Action Items\n- [ ] mindfazer-team: Confirm the fix.",
+            "## Action Items\n- [x] mindfazer: Confirm the fix.",
+            "```md\n" + ASK + "\n```",
+            "> ## Action Items\n> - [ ] mindfazer: Confirm the fix.",
         ):
-            out = self.render({'state': state, 'items': [], 'warnings': warning})
-            self.assertIn(expected, out)
-            self.assertNotIn('#### Mentions', out)
+            with self.subTest(text=text):
+                self.assertFalse(ask_text(text))
+        self.assertFalse(ask_text("@mindfazer: FYI", "admiral-worlock[bot]"))
 
+    def test_bare_discovery_done_and_acknowledgment(self):
+        first, done, answered, minimized = 1, 2, 3, 4
+        out, calls = self.run_sweep(
+            inputs=[
+                candidate(first, ASK, 1),
+                candidate(done, ASK),
+                candidate(answered, ASK, 1),
+                candidate(minimized, "", 1),
+            ],
+            responses={
+                "/repos/hothsys/example/issues/1/comments": [
+                    comment(1, 90, "mindfazer", "Got it.")
+                ],
+                "/repos/hothsys/example/issues/3/comments": [
+                    comment(3, 91, "mindfazer", "Confirmed, the build passed.")
+                ],
+                "/repos/hothsys/example/issues/4/comments": [
+                    comment(4, 92, "VetchTheSpy", ASK, True)
+                ],
+            },
+            done=("I_2",),
+        )
+        self.assertEqual(out["state"], "complete")
+        self.assertEqual([item["number"] for item in out["items"]], [1])
+        self.assertEqual(calls["/repos/hothsys/example/issues/2/comments"], 0)
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_review_is_anchored_to_the_current_head(self):
+        item = candidate(1, pr=True)
+        for reviewed_head, expected in [("abc", []), ("older", [["review"]])]:
+            out, _ = self.run_sweep(
+                reviews=[item],
+                responses={
+                    "/repos/hothsys/example/pulls/1": pull(1),
+                    "/repos/hothsys/example/pulls/1/reviews": [
+                        {
+                            "user": {"login": "mindfazer"},
+                            "state": "APPROVED",
+                            "commit_id": reviewed_head,
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(out["state"], "complete")
+            self.assertEqual([item["signals"] for item in out["items"]], expected)
+
+    def test_partial_does_not_publish_items(self):
+        for item in (candidate(1, ASK, 41), candidate(1, ASK, 1)):
+            out, _ = self.run_sweep(inputs=[item])
+            self.assertEqual(out["state"], "partial")
+            self.assertIn("No report or checkpoint was published", self.render(out))
+            self.assertNotIn("Activity sweep complete", self.render(out))
+            self.assertNotIn("Fixture", self.render(out))
+
+    def test_digest_cutover_partial_and_later_delivery(self):
+        import sys
+
+        script_path = str(workflow.parents[1] / "scripts")
+        sys.path.insert(0, script_path)
+        try:
+            row = {
+                "signals": ["input"],
+                "key_prefix": "x/",
+                "head": None,
+                "anchor": 1,
+                "time": None,
+                "comment_time": None,
+                "blocking": False,
+            }
+            first = {"items": [row], "state": "complete"}
+            checkpoint = functions["build_digest"](first, None, 100, allow_bootstrap=True)
+            self.assertEqual(first["new_rows"], [])
+            changed = {**row, "anchor": 2}
+            failure = {"items": [changed], "state": "partial"}
+            self.assertIsNone(functions["build_digest"](failure, checkpoint, 200))
+            complete = {"items": [changed], "state": "complete"}
+            following = functions["build_digest"](complete, checkpoint, 300)
+            self.assertEqual(complete["new_rows"][0][0]["anchor"], 2)
+            repeat = {"items": [changed], "state": "complete"}
+            functions["build_digest"](repeat, following, 400)
+            self.assertEqual(repeat["new_rows"], [])
+        finally:
+            sys.path.remove(script_path)
