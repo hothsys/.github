@@ -15,6 +15,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      actions: read # Read only the last successful checkpoint from this workflow.
     steps:
       - name: Board activity sweep
         shell: bash
@@ -22,10 +24,22 @@ jobs:
           SWEEP_TOKEN: ${{ github.token }}
           SWEEP_SLOT: ${{ inputs.slot }}
         run: |
+          set -eu
+          test "${GITHUB_REPOSITORY}" = hothsys/.github
+          [[ "${GITHUB_SHA}" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p sweep-lib
+          for name in board_sweep_state.py board_sweep_checkpoint.py; do
+            curl --fail --silent --show-error --max-time 8 --max-filesize 65536 \
+              "https://raw.githubusercontent.com/hothsys/.github/${GITHUB_SHA}/.github/scripts/${name}" \
+              --output "sweep-lib/${name}"
+          done
+          export PYTHONPATH="$PWD/sweep-lib"
           python3 - <<'PY'
           import datetime as dt
+          import hashlib
           import json
           import os
+          from pathlib import Path
           import re
           import string
           import sys
@@ -34,29 +48,200 @@ jobs:
           import urllib.error
           import urllib.parse
           import urllib.request
+          import zipfile
+
+          REPO = 'hothsys/.github'
+          WORKFLOW_ID = 451342872
+          CUTOVER_RUN = 30 # The first scheduled run after the reviewed rollout.
+          CHECKPOINT_PREFIX = f'/repos/{REPO}/actions'
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
                   return None
 
-          def report(read, cutoff, slot, pace):
+          def directed_ask(body):
+              # Plain issue comments have no reply-target field. Only match a directed
+              # request, not arbitrary replies, quoted text or fenced code.
+              fence = None
+              for line in body.splitlines():
+                  line = line.lstrip()
+                  mark = re.match(r"(`{3,}|~{3,})", line)
+                  if mark:
+                      char = mark[1][0]
+                      if fence is None:
+                          fence = char
+                      elif fence == char:
+                          fence = None
+                      continue
+                  if fence or line.startswith('>'):
+                      continue
+                  line = re.sub(r'^[-*+]\s+|^\d+[.)]\s+', '', line)
+                  if re.match(r'^\[[xX]\]\s+', line):
+                      continue
+                  line = re.sub(r'^\[ \]\s+', '', line).strip()
+                  address = re.match(r'^\*{0,2}`?(@?mindfazer)`?\*{0,2}\s*[:,]\s*\*{0,2}\s*(\S.*)$',
+                                     line, re.IGNORECASE)
+                  if address and actionable(address[2]):
+                      return True
+                  # An address can follow a status sentence. Only read the phrase
+                  # immediately after the target, not requests for another participant.
+                  for mention in re.finditer(r'(?<![\w@/-])@mindfazer(?![\w/-])[, :]?\s*', line, re.IGNORECASE):
+                      phrase = re.split(r'(?<![\w@-])@[\w-]+', line[mention.end():], maxsplit=1)[0]
+                      if actionable(phrase):
+                          return True
+              return False
+
+          def actionable(line):
+              if re.match(r'^(?:fyi|for awareness|for visibility|heads.up|thanks|thank you|noted|agreed|done|none|no action)\b',
+                          line, re.IGNORECASE):
+                  return False
+              # Classify the addressed clause, not question marks elsewhere in the comment.
+              return bool(re.match(
+                  r'^(?:(?:could|can|would|will|should|did|do|are|is|has|have|what|when|where|why|how|which|who)\b[^.!?]*\?'
+                  r'|(?:please\s+)?(?:check|confirm|review|verify|test|reply|share|update|look|fix|add|remove|implement|post|recheck|re-review|start|say|ping)\b'
+                  r'|(?:feedback|input|thoughts)(?:\s+(?:on|about)|[?])'
+                  r'|(?:I|we) need your (?:review|feedback|input|confirmation)\b)', line, re.IGNORECASE))
+
+          def substantive(text):
+              visible = [line.strip() for line in text.splitlines()
+                         if line.strip() and not line.lstrip().startswith('>')]
+              body = ' '.join(visible)
+              # A receipt, promise or acknowledgment is not evidence of resolution, even
+              # if it contains a link back to the question.
+              if re.match(r'^(?:got it|thanks|thank you|noted|ack|acknowledged|will do|I.ll check|I.ll look)\b',
+                          body, re.IGNORECASE):
+                  return False
+              return bool(re.search(r'\b(?:verified|confirmed|tested|fixed|resolved|reviewed|passed|failed|because|blocked)\b'
+                                    r'|^(?:yes|no|status)[:,.]', body, re.IGNORECASE))
+
+          def explicitly_answers(comment, ask, thread_url):
+              text = comment['body']
+              if not substantive(text):
+                  return False
+              anchor = ask.get('databaseId')
+              if type(anchor) is int and anchor > 0:
+                  link = f'{thread_url}#issuecomment-{anchor}'
+                  if re.search(re.escape(link) + r'(?![0-9])', text):
+                      return True
+              # A verbatim quoted request gives a second explicit link. Generic short
+              # quotes and unlinked replies are not reliable answers to a flat thread.
+              asks = {line.strip() for line in ask['body'].splitlines()
+                      if len(line.strip()) >= 24 and directed_ask(line)}
+              quotes = {line.lstrip()[1:].strip() for line in text.splitlines() if line.lstrip().startswith('>')}
+              return bool(asks & quotes)
+
+          def ask_text(body):
+              return next((line.strip() for line in body.splitlines() if directed_ask(line)), '')
+
+          def adjacent_answer(comment):
+              body = comment['body'].split('## Action Items')[0].strip()
+              if re.search(r'\b(?:another|different|other) (?:issue|PR|pull request|thread)\b', body, re.IGNORECASE):
+                  return False
+              if re.match(r'^(?:yes|no|confirmed|status)[:,.]', body, re.IGNORECASE) and substantive(body):
+                  return True
+              if len(body.split()) >= 16 and substantive(body):
+                  return True
+              # Substantive agreement gives a position plus a condition or concrete
+              # recommendation; "Agreed" alone, or a promise, does not settle an ask.
+              if len(body.split()) >= 16 and re.match(r'^(?:fold|keep|use|add|remove|include|exclude|prefer)\b', body, re.IGNORECASE):
+                  return True
+              return bool(re.match(r'^agreed\b', body, re.IGNORECASE)
+                          and len(body.split()) >= 16
+                          and re.search(r'\b(?:keep|add|test|use|should|must|check|change|only|before|after|root-cause)\b',
+                                        body, re.IGNORECASE))
+
+          def review_answer(thread, request, ask):
+              if not re.match(r'^[-*+\s\[\]:@`]*mindfazer[`*]*[:,]\s*(?:please\s+)?(?:re-)?review\b',
+                              ask, re.IGNORECASE):
+                  return False
+              head = thread.get('headRefOid')
+              at = request.get('createdAt')
+              return bool(head and at and any(
+                  r.get('commit', {}).get('oid') == head and r.get('submittedAt', '') >= at
+                  and r.get('state') in ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED')
+                  and bool((r.get('body') or '').strip() or r['state'] != 'COMMENTED')
+                  and ((r.get('author') or {}).get('login') or '').lower() == 'mindfazer'
+                  for r in (thread.get('reviews') or {}).get('nodes', []) if r and r.get('commit')))
+
+          def outstanding(thread, thread_url, target='mindfazer'):
+              comments = [c for c in thread['comments']['nodes'] if not c.get('isMinimized')]
+              sequence = [thread] + comments
+              def login(comment):
+                  return ((comment.get('author') or {}).get('login') or '').lower()
+              for index in range(len(sequence) - 1, -1, -1):
+                  request = sequence[index]
+                  if not login(request) or login(request) == target:
+                      continue
+                  ask = ask_text(request['body']) if directed_ask(request['body']) else ''
+                  if not ask:
+                      continue
+                  if re.search(r'\b(?:not blocking|non.blocking)\b', ask, re.IGNORECASE):
+                      return 'none', None
+                  if re.search(r'\b(?:when it opens|once it opens|after the replay|when the PR opens)\b', ask, re.IGNORECASE):
+                      return 'unclear', None
+                  replies = [c for c in sequence[index + 1:] if login(c) == target]
+                  if review_answer(thread, request, ask) or any(explicitly_answers(r, request, thread_url) for r in replies):
+                      return 'answered', None
+                  if index + 1 < len(sequence) and login(sequence[index + 1]) == target and adjacent_answer(sequence[index + 1]):
+                      return 'answered', None
+                  if login(request).removesuffix('[bot]') == 'admiral-worlock':
+                      def signature(text):
+                          return re.sub(r'\b\d+\b', 'N', text.lower())
+                      for earlier in range(index):
+                          other = sequence[earlier]
+                          if login(other) == login(request) and signature(ask_text(other['body'])) == signature(ask):
+                              if any(login(c) == target and (adjacent_answer(c) or re.search(
+                                r'\b(?:parked|blocked|complete|no branch is in flight)\b', c['body'], re.IGNORECASE))
+                               for c in sequence[earlier + 1:index]):
+                                  return 'unclear', None
+                  if replies and any(substantive(r['body']) for r in replies):
+                      return 'unclear', None
+                  if index == 0 and thread['comments']['pageInfo']['hasPreviousPage']:
+                      return 'unknown', None
+                  anchor = request.get('databaseId')
+                  return 'outstanding', anchor if type(anchor) is int and anchor > 0 else None
+              if thread['comments']['pageInfo']['hasPreviousPage']:
+                  return 'unknown', None
+              return 'none', None
+
+          THREAD_LIMIT = 50
+          COMMENT_LIMIT = 40
+          DONE_PATH = '/orgs/hothsys/projectsV2/2/items'
+          THREAD_FIELDS = """id state body createdAt author { login } repository { nameWithOwner visibility }
+              comments(last: %d) { pageInfo { hasPreviousPage }
+                  nodes { databaseId createdAt author { login } body isMinimized } }""" % COMMENT_LIMIT
+          THREAD_QUERY = ("query($ids: [ID!]!) { nodes(ids: $ids) { "
+                          "... on Issue { " + THREAD_FIELDS + " } "
+                          "... on PullRequest { " + THREAD_FIELDS + " headRefOid "
+                          "reviews(last: 10, author: \"mindfazer\") { nodes { author { login } submittedAt state body commit { oid } } } "
+                          "reviewRequests(first: 25) { pageInfo { hasNextPage } nodes { requestedReviewer { ... on User { login } } } } } } }")
+
+          def report(read, slot, pace):
               result = {'slot': slot, 'state': 'complete',
-                        'attempts': 0, 'items': [], 'warnings': []}
+                        'attempts': 0, 'items': [], 'warnings': [], 'search_counts': {}, 'unclear': 0, 'uncertain': set()}
               selectors = 'org:hothsys is:public'
               allowed_urls = {}
               pending = []
               searches = [('review', 'is:open is:pr review-requested:mindfazer'),
-                          ('mention', f'is:open mentions:mindfazer updated:>={cutoff}')]
+                          ('input', 'is:open mindfazer in:body,comments')]
               seen = {}
               for kind, query in searches:
                   try:
                       if result['attempts']:
                           pace()
                       result['attempts'] += 1
-                      data = read('/search/issues', {'q': f'{selectors} {query}', 'per_page': 30})
-                      if data.get('incomplete_results') or data['total_count'] > len(data['items']):
+                      # Request one larger bounded page, keeping the same call and pacing budget.
+                      params = {'q': f'{selectors} {query}', 'per_page': 100}
+                      if kind == 'input':
+                          params.update(sort='updated', order='desc')
+                      data = read('/search/issues', params)
+                      total, items = data['total_count'], data['items']
+                      if type(total) is not int or total < 0 or not isinstance(items, list):
+                          raise ValueError('Invalid search count or item list')
+                      result['search_counts'][kind] = (len(items), total)
+                      if data.get('incomplete_results') or total != len(items):
                           result['warnings'].append(f'{kind}: results incomplete or truncated')
-                      pending.extend((kind, item) for item in data['items'])
+                      pending.extend((kind, item) for item in items)
                   except urllib.error.HTTPError as exc:
                       result['warnings'].append(f'{kind}: HTTP {exc.code}; no retry')
                       break
@@ -77,6 +262,7 @@ jobs:
                                       and re.fullmatch(r'hothsys/[A-Za-z0-9_.-]{1,100}', r.get('full_name', ''))}
                   except (OSError, KeyError, TypeError, ValueError):
                       result['warnings'].append('Could not verify public visibility; no item output')
+              candidates = {}
               for kind, item in pending:
                   repo_url = item.get('repository_url')
                   if repo_url not in allowed_urls:
@@ -90,36 +276,124 @@ jobs:
                   repo = repo_url.rsplit('/', 1)[-1]
                   resource = 'pull' if 'pull_request' in item else 'issues'
                   url = f'https://github.com/hothsys/{repo}/{resource}/{n}'
-                  anchors = set()
-                  if kind == 'mention':
-                      rid = allowed_urls[repo_url]
-                      prefixes = [repo_url + '/issues/comments/']
-                      if type(rid) is int and rid > 0:
-                          prefixes.append(f'https://api.github.com/repositories/{rid}/issues/comments/')
-                      for match in item.get('text_matches', []):
-                          remote = match.get('object_url', '')
-                          if (match.get('object_type') != 'IssueComment' or match.get('property') != 'body'
-                              or not re.search(r'(?<![A-Za-z0-9_@-])@mindfazer(?![A-Za-z0-9_-])',
-                                               match.get('fragment', ''), re.IGNORECASE)):
-                              continue
-                          for prefix in prefixes:
-                              if remote.startswith(prefix):
-                                  suffix = remote[len(prefix):]
-                                  if re.fullmatch(r'[1-9][0-9]*', suffix):
-                                      anchors.add(f'{url}#issuecomment-{suffix}')
                   key = (repo, n)
-                  row = seen.setdefault(key, {'repo': repo, 'number': n, 'url': url,
-                                              'signals': [], 'comments': []})
-                  title = item.get('title')
-                  if isinstance(title, str) and title.strip() and not row.get('title'):
-                      row['title'] = title
-                  row['comments'] = sorted(set(row['comments']) | anchors)
-                  if kind not in row['signals']:
-                      row['signals'].append(kind)
+                  node_id = item.get('node_id')
+                  if not isinstance(node_id, str) or not re.fullmatch(r'[A-Za-z0-9_+=/-]{1,160}', node_id):
+                      result['warnings'].append('Search candidates contained invalid thread IDs')
+                      continue
+                  entry = candidates.setdefault(node_id, (key, item, resource, url, set()))
+                  entry[4].add(kind)
+              if candidates and not any('no retry' in w for w in result['warnings']):
+                  try:
+                      pace()
+                      result['attempts'] += 1
+                      rows = read(DONE_PATH, {'q': 'status:Done is:open', 'per_page': 100})
+                      if not isinstance(rows, list) or len(rows) > 100:
+                          raise ValueError('Invalid Operations response')
+                      for row in rows:
+                          content = row.get('content')
+                          if (row.get('content_type') not in ('Issue', 'PullRequest') or not content
+                              or content.get('state') != 'open' or not isinstance(content.get('node_id'), str)):
+                              raise ValueError('Unverifiable Done item')
+                          candidates.pop(content['node_id'], None)
+                  except urllib.error.HTTPError as exc:
+                      result['warnings'].append(f'Operations Done status: HTTP {exc.code}; no retry')
+                  except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                      result['warnings'].append('Operations Done status unavailable or incomplete; no retry')
+              if len(candidates) > THREAD_LIMIT:
+                  result['warnings'].append(f'Search candidates exceed thread budget ({THREAD_LIMIT})')
+              if candidates and not any('no retry' in w for w in result['warnings']):
+                  ids = list(candidates)[:THREAD_LIMIT]
+                  try:
+                      pace()
+                      result['attempts'] += 1
+                      response = read('/graphql', {'query': THREAD_QUERY, 'variables': {'ids': ids}})
+                      nodes = response['data']['nodes']
+                      if response.get('errors') or not isinstance(nodes, list) or len(nodes) != len(ids):
+                          raise ValueError('Incomplete thread batch')
+                      for node_id, thread in zip(ids, nodes):
+                          (repo, n), item, resource, url, signals = candidates[node_id]
+                          if (thread is None or thread.get('id') != node_id
+                              or thread['repository']['visibility'] != 'PUBLIC'
+                              or thread['repository']['nameWithOwner'].lower() != f'hothsys/{repo}'.lower()):
+                              result['warnings'].append('Could not verify one or more candidate threads')
+                              continue
+                          if thread.get('state') != 'OPEN':
+                              continue
+                          keep = ['review'] if 'review' in signals else []
+                          if keep and 'headRefOid' in thread and not formal_review_pending(thread):
+                              keep = []
+                          anchor = None
+                          if 'input' in signals:
+                              status, anchor = outstanding(thread, url)
+                              if status == 'unknown':
+                                  result['warnings'].append('One or more input threads exceed the comment history budget')
+                              elif status == 'unclear':
+                                  result['unclear'] += 1
+                                  result['uncertain'].add(item_prefix(node_id))
+                              elif status == 'outstanding':
+                                  keep.append('input')
+                          if not keep:
+                              continue
+                          title = item.get('title')
+                          seen[repo, n] = {'repo': repo, 'number': n, 'url': url, 'signals': keep,
+                                           'comments': [f'{url}#issuecomment-{anchor}'] if anchor else [],
+                                           'kind': resource, 'title': title if isinstance(title, str) else '',
+                                           'key_prefix': item_prefix(node_id), 'head': thread.get('headRefOid'),
+                                           'anchor': anchor, 'time': thread.get('createdAt'),
+                                           'comment_time': next((c.get('createdAt') for c in thread['comments']['nodes']
+                                                                 if anchor and c.get('databaseId') == anchor), None),
+                                           'blocking': any('blocked' == str(x.get('name', '')).lower()
+                                                           for x in item.get('labels', []))}
+                  except urllib.error.HTTPError as exc:
+                      result['warnings'].append(f'Input thread lookup: HTTP {exc.code}; no retry')
+                  except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                      result['warnings'].append('Input thread lookup incomplete; no retry')
               result['items'] = [row for _, row in sorted(seen.items())]
               if result['warnings']:
                   result['state'] = 'partial'
               return result
+
+          def item_prefix(node_id):
+              return hashlib.sha256(node_id.encode()).hexdigest()[:32] + '/'
+
+          def formal_review_pending(thread):
+              requests = thread.get('reviewRequests')
+              if requests is None or requests['pageInfo']['hasNextPage']:
+                  raise ValueError('Cannot verify the current review request')
+              outstanding_review = any((r.get('requestedReviewer') or {}).get('login') == 'mindfazer'
+                                       for r in requests['nodes'])
+              return outstanding_review and not any(
+                  (r.get('commit') or {}).get('oid') == thread['headRefOid'] and
+                  ((r.get('author') or {}).get('login') or '').lower() == 'mindfazer' and
+                  (r['state'] in ('APPROVED', 'CHANGES_REQUESTED') or
+                   (r['state'] == 'COMMENTED' and (r.get('body') or '').strip()))
+                  for r in thread['reviews']['nodes'] if r)
+
+          def build_digest(data, previous, now, allow_bootstrap=False):
+              from board_sweep_state import Ask, plan
+
+              def when(stamp):
+                  if stamp is None:
+                      return now
+                  return int(dt.datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp())
+
+              entries = {}
+              for row in data['items']:
+                  for signal in row['signals']:
+                      suffix = (row['head'] or 'unknown') if signal == 'review' else str(row['anchor'] or 'body')
+                      key = row['key_prefix'] + signal + '/' + suffix
+                      stamp = row['comment_time'] or row['time'] if signal == 'input' else None
+                      entries[key] = (Ask(key, when(stamp), row['blocking']), row, signal)
+              uncertain = [key for key in (previous or {}).get('items', {})
+                           if key.split('/')[0] + '/' in data.get('uncertain', set()) and key not in entries]
+              new, overdue, state = plan(previous, [value[0] for value in entries.values()], uncertain,
+                                         complete=data['state'] == 'complete', now=now,
+                                         allow_bootstrap=allow_bootstrap)
+              data['bootstrap'] = allow_bootstrap
+              data['new_rows'] = [(entries[key][1], entries[key][2], state['items'][key]['since']) for key in new]
+              data['overdue_rows'] = [(entries[key][1], entries[key][2], state['items'][key]['since']) for key in overdue]
+              return state
 
           def main():
               token = os.environ.pop('SWEEP_TOKEN', '')
@@ -129,22 +403,77 @@ jobs:
                           'warnings': ['Workflow authentication token is missing or unsafe for HTTP.']}
               slot = os.environ.get('SWEEP_SLOT', '')
               now = dt.datetime.now(dt.timezone.utc)
-              cutoff = (now - dt.timedelta(hours=25)).strftime('%Y-%m-%dT%H:%M:%SZ')
               if slot != now.strftime('%Y-%m-%dT%H'):
                   return {'state': 'failed', 'attempts': 0, 'items': [],
                           'warnings': ['Run slot does not match the current UTC hour.']}
               client = urllib.request.build_opener(NoRedirect())
               def read(path, params):
-                  params = urllib.parse.urlencode(params)
-                  accept = ('application/vnd.github.text-match+json' if path == '/search/issues'
-                            else 'application/vnd.github+json')
-                  req = urllib.request.Request('https://api.github.com' + path + '?' + params,
-                          headers={'Accept': accept,
-                                   'Authorization': f'Bearer {token}',
-                                   'User-Agent': 'hothsys-board-activity-sweep'})
-                  with client.open(req, timeout=10) as res:
+                  headers = {'Accept': 'application/vnd.github+json',
+                             'User-Agent': 'hothsys-board-activity-sweep'}
+                  if path != DONE_PATH:
+                      headers['Authorization'] = f'Bearer {token}'
+                  if path == '/graphql':
+                      # Github's GraphQL read endpoint uses POST, but the query
+                      # contains no mutations and uses the existing token.
+                      headers['Content-Type'] = 'application/json'
+                      req = urllib.request.Request('https://api.github.com/graphql',
+                                                   data=json.dumps(params).encode(), headers=headers)
+                  else:
+                      req = urllib.request.Request('https://api.github.com' + path + '?'
+                                                   + urllib.parse.urlencode(params), headers=headers)
+                  with client.open(req, timeout=8) as res:
+                      if path == DONE_PATH and any('rel="next"' in link for link in res.headers.get_all('Link', [])):
+                          raise ValueError('Done items exceed one page')
                       return json.load(res)
-              return report(read, cutoff, slot, lambda: time.sleep(30))
+              result = report(read, slot, lambda: time.sleep(20))
+              result['now'] = int(now.timestamp())
+              if result['state'] != 'complete':
+                  return result
+              try:
+                  from board_sweep_checkpoint import artifact_for, decode_checkpoint
+                  run_id = int(os.environ['GITHUB_RUN_ID'])
+                  run_no = int(os.environ['GITHUB_RUN_NUMBER'])
+                  if os.environ.get('GITHUB_RUN_ATTEMPT') != '1' or os.environ.get('GITHUB_REPOSITORY') != REPO:
+                      raise ValueError('Checkpoint changes require a normal first-attempt run')
+                  if run_no == CUTOVER_RUN:
+                      previous = None
+                  else:
+                      runs = read(f'{CHECKPOINT_PREFIX}/workflows/{WORKFLOW_ID}/runs',
+                                  {'branch': 'main', 'status': 'success', 'event': 'workflow_dispatch', 'per_page': 12})
+                      artifact_id, digest = artifact_for(
+                          runs['workflow_runs'],
+                          lambda ident: read(f'{CHECKPOINT_PREFIX}/runs/{ident}/artifacts', {'per_page': 20}),
+                          repo=REPO, workflow_id=WORKFLOW_ID, current_run=run_id,
+                          current_number=run_no, cutover_run=CUTOVER_RUN)
+                      previous = decode_checkpoint(download_checkpoint(client, token, artifact_id), digest)
+                  state = build_digest(result, previous, result['now'], allow_bootstrap=run_no == CUTOVER_RUN)
+                  Path('checkpoint.json').write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
+              except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, zipfile.BadZipFile):
+                  result['state'] = 'partial'
+                  result['warnings'].append('Checkpoint unavailable or invalid; baseline did not advance')
+              return result
+
+          def download_checkpoint(client, token, artifact_id):
+              from board_sweep_checkpoint import MAX_BYTES
+
+              url = f'https://api.github.com{CHECKPOINT_PREFIX}/artifacts/{artifact_id}/zip'
+              req = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}',
+                                                         'User-Agent': 'hothsys-board-activity-sweep'})
+              try:
+                  with client.open(req, timeout=8) as response:
+                      return response.read(MAX_BYTES + 1)
+              except urllib.error.HTTPError as exc:
+                  if exc.code != 302:
+                      raise
+                  destination = exc.headers.get('Location', '')
+              parsed = urllib.parse.urlsplit(destination)
+              host = parsed.hostname or ''
+              if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None, 443)
+                  or not host.endswith(('.blob.core.windows.net', '.actions.githubusercontent.com'))):
+                  raise ValueError('Unexpected artifact download host')
+              # The redirect is short lived. Never forward the repository token.
+              with client.open(urllib.request.Request(destination), timeout=8) as response:
+                  return response.read(MAX_BYTES + 1)
 
           def title_text(title):
               # Keep untrusted titles on one line as literal text, not Markdown,
@@ -156,39 +485,91 @@ jobs:
 
           def write_summary(data, f):
               f.write('### Board activity sweep\n\n')
+              if 'new_rows' in data and data['state'] == 'complete':
+                  if data['bootstrap']:
+                      f.write('Cutover recorded. Older requests were not backfilled.\n')
+                  for heading, rows in (('New requests', data['new_rows']), ('Still waiting', data['overdue_rows'])):
+                      if not rows:
+                          continue
+                      f.write(f'\n#### {heading}\n\n')
+                      for repo in dict.fromkeys(row['repo'] for row, _, _ in rows):
+                          f.write(f"##### {title_text(repo)}\n\n")
+                          for kind, label in (('issues', 'Issues'), ('pull', 'Pull Requests')):
+                              group = [(row, signal, since) for row, signal, since in rows
+                                       if row['repo'] == repo and row['kind'] == kind]
+                              if not group:
+                                  continue
+                              f.write(f'###### {label}\n\n')
+                              for row, signal, since in group:
+                                  reason = 'Review requested' if signal == 'review' else 'Input requested'
+                                  link = row['comments'][0] if signal == 'input' and row['comments'] else row['url']
+                                  age = max(0, data['now'] - since) // 3600
+                                  f.write(f"- [#{row['number']}]({link}) | {reason} | {title_text(row['title'])} ({age}h)\n")
+                              f.write('\n')
+                  if not data['bootstrap'] and not (data['new_rows'] or data['overdue_rows']):
+                      f.write('No newly waiting or overdue requests.\n')
+                  if data.get('unclear'):
+                      f.write(f"\nNeeds a closer look: {data['unclear']} ambiguous thread(s).\n")
+                  f.write('\nActivity sweep complete\n')
+                  return
               if data['state'] == 'partial':
                   f.write('Sweep incomplete. The list may be missing items.\n\n')
               elif data['state'] == 'failed':
                   f.write('Sweep failed. No results verified.\n\n')
-                  f.write(data['warnings'][0] + '\n')
               elif not data['items']:
-                  f.write('No matching review requests or mentions.\n')
+                  f.write('No pending review requests or directed input found.\n')
+              if data['state'] != 'complete':
+                  f.write('Sweep diagnostic:\n\n')
+                  for warning in dict.fromkeys(data['warnings']):
+                      f.write(f'{warning}\n\n')
+                  for kind, (returned, total) in data.get('search_counts', {}).items():
+                      f.write(f'{kind}: received {returned} of {total} search results.\n\n')
               for heading, rows in (
                   ('Review requested', [r for r in data['items'] if 'review' in r['signals']]),
-                  ('Mentions', [r for r in data['items'] if 'review' not in r['signals']]),
+                  ('Input requested', [r for r in data['items'] if 'review' not in r['signals']]),
               ):
                   if not rows:
                       continue
                   f.write(f'\n#### {heading} ({len(rows)})\n\n')
                   for repo in sorted({row['repo'] for row in rows}):
                       f.write(f"##### {title_text(repo)}\n\n")
-                      for row in (r for r in rows if r['repo'] == repo):
-                          label = f"#{row['number']}"
-                          f.write(f"- [{label}]({row['url']})")
-                          title = title_text(row.get('title', ''))
-                          if title:
-                              f.write(f' | {title}')
-                          if 'review' in row['signals'] and 'mention' in row['signals']:
-                              f.write(' · also mentioned')
-                          for i, url in enumerate(row['comments'], 1):
-                              text = 'comment' if len(row['comments']) == 1 else f'comment {i}'
-                              f.write(f' · [{text}]({url})')
+                      for kind, label in (('issues', 'Issues'), ('pull', 'Pull Requests')):
+                          group = [r for r in rows if r['repo'] == repo and r['kind'] == kind]
+                          if not group:
+                              continue
+                          f.write(f'###### {label}\n\n')
+                          for row in group:
+                              label = f"#{row['number']}"
+                              f.write(f"- [{label}]({row['url']})")
+                              title = title_text(row.get('title', ''))
+                              if title:
+                                  f.write(f' | {title}')
+                              if 'review' in row['signals'] and 'input' in row['signals']:
+                                  f.write(' · also asked for input')
+                              for i, url in enumerate(row['comments'], 1):
+                                  text = 'comment' if len(row['comments']) == 1 else f'comment {i}'
+                                  f.write(f' · [{text}]({url})')
+                              f.write('\n')
                           f.write('\n')
-                      f.write('\n')
+              if data.get('unclear'):
+                  f.write(f"\nNeeds a closer look: {data['unclear']} ambiguous thread(s), not counted as pending work.\n")
+              if data['state'] == 'complete':
+                  f.write('\nActivity sweep complete\n')
 
           if __name__ == '__main__':
               data = main()
-              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              # Publish complete reports only after checkpoint upload succeeds.
+              target = 'sweep-summary.md' if data['state'] == 'complete' else os.environ['GITHUB_STEP_SUMMARY']
+              with open(target, 'a', encoding='utf-8') as f:
                   write_summary(data, f)
               sys.exit(0 if data['state'] == 'complete' else 1)
           PY
+      - name: Upload the completed checkpoint
+        uses: actions/upload-artifact@v7
+        with:
+          name: board-sweep-checkpoint-v1
+          path: checkpoint.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish the completed summary
+        run: cat sweep-summary.md >> "$GITHUB_STEP_SUMMARY"
