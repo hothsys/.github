@@ -35,6 +35,8 @@ DEPENDENCY_BOTS = {"dependabot[bot]", "renovate[bot]"}
 
 HIGH_GLOBS = [
     ".github/**",
+    # Instruction files steer the automation itself; they never take the low-risk path.
+    "**/AGENTS.md",
     "**/auth/**",
     "**/migrations/**",
     "infra/**",
