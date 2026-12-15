@@ -130,7 +130,19 @@ with (
         return_value=SimpleNamespace(
             returncode=0,
             stdout=json.dumps(
-                {"data": {"organization": {"projectV2": {"items": {"nodes": nodes}}}}}
+                {
+                    "data": {
+                        "organization": {
+                            "projectV2": {
+                                "items": {
+                                    "totalCount": len(nodes),
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": nodes,
+                                }
+                            }
+                        }
+                    }
+                }
             ),
         ),
     ),

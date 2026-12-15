@@ -62,6 +62,95 @@ def median(xs):
     return f"{statistics.median(xs):.1f}h" if xs else "n/a"
 
 
+BOARD_QUERY = """query($org:String!,$after:String){organization(login:$org){projectV2(number:2){
+  items(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{
+    status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    content{... on Issue{id repository{visibility}} ... on PullRequest{id repository{visibility}}}}}}}}"""
+BOARD_PAGE_SIZE = 100
+BOARD_MAX_PAGES = 100
+
+
+def board_cards():
+    """Public board cards as content id -> lane, following every page cursor.
+
+    Returns None when any page cannot be read completely, so the caller
+    reports depth and lane flips as unavailable instead of counting a
+    partial board as complete. Paging metadata must be explicit and
+    consistent: a boolean hasNextPage, a fresh non-empty cursor while
+    more pages remain, and a totalCount the rows read add up to. The
+    read is bounded, and a malformed row fails the whole read instead
+    of raising or being silently skipped.
+    """
+    cards, after, seen_cursors, total, rows = {}, None, set(), None, 0
+    for _ in range(BOARD_MAX_PAGES):
+        cmd = ["gh", "api", "graphql", "-f", f"query={BOARD_QUERY}", "-f", f"org={ORG}"]
+        if after:
+            cmd += ["-f", f"after={after}"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True)
+        except OSError:
+            return None
+        if r.returncode != 0:
+            return None
+        try:
+            payload = json.loads(r.stdout)
+            items = payload["data"]["organization"]["projectV2"]["items"]
+            nodes, page, count = items["nodes"], items["pageInfo"], items["totalCount"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        if not isinstance(payload, dict) or payload.get("errors"):
+            return None
+        if not isinstance(nodes, list) or len(nodes) > BOARD_PAGE_SIZE:
+            return None
+        if not isinstance(page, dict) or type(page.get("hasNextPage")) is not bool:
+            return None
+        if type(count) is not int or count < 0 or (total is not None and count != total):
+            return None
+        total = count
+        if total > BOARD_MAX_PAGES * BOARD_PAGE_SIZE:
+            return None
+        rows += len(nodes)
+        if rows > total:
+            return None
+        for item in nodes:
+            if not isinstance(item, dict):
+                return None
+            status, content = item.get("status"), item.get("content")
+            if status is not None and not isinstance(status, dict):
+                return None
+            lane = status.get("name") if status else None
+            if lane is not None and not isinstance(lane, str):
+                return None
+            if content is None:
+                continue
+            if not isinstance(content, dict):
+                return None
+            repo = content.get("repository")
+            if repo is not None and not isinstance(repo, dict):
+                return None
+            visibility = repo.get("visibility") if repo else None
+            if visibility is not None and not isinstance(visibility, str):
+                return None
+            if visibility != "PUBLIC":
+                continue
+            cid = content.get("id")
+            if not isinstance(cid, str) or not cid:
+                return None
+            if cid in cards and cards[cid] != lane:
+                return None
+            cards[cid] = lane
+        cursor = page.get("endCursor")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            return None
+        if not page["hasNextPage"]:
+            return cards if rows == total else None
+        if not nodes or rows >= total or not cursor or cursor in seen_cursors:
+            return None
+        seen_cursors.add(cursor)
+        after = cursor
+    return None
+
+
 def main(dry):
     week_start = NOW - dt.timedelta(days=7)
     week_ago = week_start.isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -115,23 +204,13 @@ def main(dry):
                     (ts(pr["merged_at"]) - ts(pr["created_at"])).total_seconds() / 3600
                 )
 
-    # owner-queue depth: Blocked cards on the org board
-    q = """query($org:String!){organization(login:$org){projectV2(number:2){items(first:100){
-      nodes{status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-        content{... on Issue{id repository{visibility}} ... on PullRequest{id repository{visibility}}}}}}}}"""
-    r = subprocess.run(
-        ["gh", "api", "graphql", "-f", f"query={q}", "-f", f"org={ORG}"],
-        capture_output=True,
-        text=True,
+    # owner-queue depth: Blocked cards on the org board, every page
+    public_cards = board_cards()
+    depth = (
+        sum(status == "Blocked" for status in public_cards.values())
+        if public_cards is not None
+        else None
     )
-    public_cards = {}
-    if r.returncode == 0 and not json.loads(r.stdout).get("errors"):
-        items = json.loads(r.stdout)["data"]["organization"]["projectV2"]["items"]["nodes"]
-        for item in items:
-            content = item.get("content") or {}
-            if (content.get("repository") or {}).get("visibility") == "PUBLIC":
-                public_cards[content["id"]] = (item.get("status") or {}).get("name")
-    depth = sum(status == "Blocked" for status in public_cards.values())
 
     # lane flips in 24h, from the board state file
     flips, flags = {}, []
@@ -139,7 +218,7 @@ def main(dry):
         with open(STATE) as fh:
             state = json.load(fh)
         for cid, st in state.get("cards", {}).items():
-            if cid not in public_cards:
+            if public_cards is None or cid not in public_cards:
                 continue
             recent = [t for t in st.get("flips", []) if NOW.timestamp() - t < 86400]
             if recent:
@@ -177,11 +256,18 @@ def main(dry):
     lines.append(
         f"- Review turnaround: open to first review {median(open_to_review)}, open to merge {median(open_to_merge)}"
     )
-    lines.append(f"- Owner-queue depth: {depth} card{'s' if depth != 1 else ''} in Blocked")
-    lines.append(
-        "- Lane flips in 24h: "
-        + (", ".join(f"{n} cards at {c}" for n, c in sorted(flips.items(), reverse=True)) or "none")
-    )
+    if depth is None:
+        lines.append("- Owner-queue depth: unavailable (board read incomplete)")
+        lines.append("- Lane flips in 24h: unavailable (board read incomplete)")
+    else:
+        lines.append(f"- Owner-queue depth: {depth} card{'s' if depth != 1 else ''} in Blocked")
+        lines.append(
+            "- Lane flips in 24h: "
+            + (
+                ", ".join(f"{n} cards at {c}" for n, c in sorted(flips.items(), reverse=True))
+                or "none"
+            )
+        )
     # Historical cache flags can contain identifiers from earlier board runs.
     for kind in sorted(
         {
