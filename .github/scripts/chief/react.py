@@ -51,6 +51,47 @@ def api(path, method="GET", payload=None):
     return json.loads(r.stdout or "{}")
 
 
+def api_pages(path, key):
+    """Return complete list pages or fail before treating the list as authoritative."""
+    try:
+        result = subprocess.run(
+            ["gh", "api", "--method", "GET", "--paginate", "--slurp", path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"complete GitHub list timed out: {path}") from exc
+    if result.returncode:
+        raise RuntimeError(f"gh api {path}: {(result.stderr or result.stdout).strip()[:300]}")
+    try:
+        pages = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"invalid response for complete GitHub list: {path}") from exc
+    if not isinstance(pages, list) or not pages or not all(isinstance(p, list) for p in pages):
+        raise RuntimeError(f"incomplete response for GitHub list: {path}")
+    seen = set()
+    for page in pages:
+        for row in page:
+            identity = row.get(key) if isinstance(row, dict) else None
+            if type(identity) is not int or identity <= 0 or identity in seen:
+                raise RuntimeError(f"invalid or repeated item in GitHub list: {path}")
+            seen.add(identity)
+    return pages
+
+
+def api_list(path, key):
+    return [item for page in api_pages(path, key) for item in page]
+
+
+def latest_comment(comments):
+    if not comments:
+        return None
+    if any(not isinstance(c.get("created_at"), str) or not c["created_at"] for c in comments):
+        raise RuntimeError("GitHub comments did not contain complete creation timestamps")
+    return max(comments, key=lambda c: (c["created_at"], c["id"]))
+
+
 def new_reactions(reactions, content, seen):
     """Unrecorded reactions of one kind from the Boss. Only his account counts."""
     return [
@@ -116,21 +157,30 @@ def main():
     actions = 0
 
     # Issue mapping: thumbs-up on the latest comment = ready/proceed.
-    issues = api(f"repos/{REPO}/issues?state=open&per_page=100")
+    issues = api_list(f"repos/{REPO}/issues?state=open&per_page=100", "number")
+    pr_pages = api_pages(f"repos/{REPO}/pulls?state=open&per_page=100", "number")
+    open_nums = {pr["number"] for page in pr_pages for pr in page}
     for i in issues:
         if "pull_request" in i or actions >= MAX_ACTIONS:
             continue
         labels = {lb["name"] for lb in i.get("labels", [])}
         if "digest" in labels:
             continue
-        comments = api(f"repos/{REPO}/issues/{i['number']}/comments?per_page=100")
-        if not comments:
+        comment_path = f"repos/{REPO}/issues/{i['number']}/comments?per_page=100"
+        latest = latest_comment(api_list(comment_path, "id"))
+        if latest is None:
             continue
-        latest = max(comments, key=lambda c: c["created_at"])
         hits = new_reactions(
-            api(f"repos/{REPO}/issues/comments/{latest['id']}/reactions"), READY, seen
+            api_list(f"repos/{REPO}/issues/comments/{latest['id']}/reactions?per_page=100", "id"),
+            READY,
+            seen,
         )
+        if hits and latest_comment(api_list(comment_path, "id")) != latest:
+            # A new comment or another change landed during discovery.
+            continue
         for r in hits:
+            if actions >= MAX_ACTIONS:
+                break
             print(f"issue #{i['number']}: Boss thumbs-up on the latest comment -> ready")
             if not DRY:
                 comment(i["number"], "Unblocked.\n\n## Action Items\nNone")
@@ -138,9 +188,9 @@ def main():
             actions += 1
 
     # PR mapping: rocket on the body = merge when green.
-    prs = api(f"repos/{REPO}/pulls?state=open&per_page=100")
-    open_nums = {pr["number"] for pr in prs}
-    for pr in prs:
+    # Preserve the existing discovery boundary for new merge approvals. All
+    # pages only determine whether a previously bound pending PR is still open.
+    for pr in pr_pages[0]:
         if actions >= MAX_ACTIONS:
             break
         hits = new_reactions(api(f"repos/{REPO}/issues/{pr['number']}/reactions"), MERGE, seen)

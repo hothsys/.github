@@ -113,9 +113,11 @@ with patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, std
 # A rejected POST exits visibly before saving or marking the reaction seen.
 responses = iter(
     [
-        CompletedProcess([], 0, stdout='[{"number":373}]'),
-        CompletedProcess([], 0, stdout='[{"id":17,"created_at":"2026-12-11T17:28:38Z"}]'),
-        CompletedProcess([], 0, stdout='[{"id":99,"content":"+1","user":{"login":"hgosalia"}}]'),
+        CompletedProcess([], 0, stdout='[[{"number":373}]]'),
+        CompletedProcess([], 0, stdout="[[]]"),
+        CompletedProcess([], 0, stdout='[[{"id":17,"created_at":"2026-12-11T17:28:38Z"}]]'),
+        CompletedProcess([], 0, stdout='[[{"id":99,"content":"+1","user":{"login":"hgosalia"}}]]'),
+        CompletedProcess([], 0, stdout='[[{"id":17,"created_at":"2026-12-11T17:28:38Z"}]]'),
         CompletedProcess([], 1, stdout="", stderr="HTTP 422"),
     ]
 )
@@ -157,6 +159,9 @@ class FakeAPI:
         self.merged = []
         self.commented = []
 
+    def pages(self, path, key):
+        return [self(path)]
+
     def __call__(self, path, method="GET", payload=None):
         if path.endswith("/issues?state=open&per_page=100"):
             return []
@@ -187,6 +192,7 @@ def run_pending(reaction_head, latest_head):
     out = io.StringIO()
     with (
         patch.object(cr, "api", side_effect=fake),
+        patch.object(cr, "api_pages", side_effect=fake.pages),
         patch.object(
             cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")
         ) as cli,
@@ -253,6 +259,7 @@ fake = FreshAPI("bbb222")
 out = io.StringIO()
 with (
     patch.object(cr, "api", side_effect=fake),
+    patch.object(cr, "api_pages", side_effect=fake.pages),
     patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
     patch.object(cr, "load_state", side_effect=second.load),
     patch.object(cr, "save_state", side_effect=second.save),
@@ -279,6 +286,7 @@ def run_pending_legacy():
     out = io.StringIO()
     with (
         patch.object(cr, "api", side_effect=fake),
+        patch.object(cr, "api_pages", side_effect=fake.pages),
         patch.object(
             cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")
         ) as cli,
@@ -300,6 +308,137 @@ check(
     [
         "This merge was queued before the reviewed head was recorded, so there is no commit on record to merge safely. React again on the current head to approve it.\n\n## Action Items\nNone"
     ],
+)
+
+
+# Exercise actual pagination, then the ready handler, with a mocked transport.
+class PagedRead:
+    def __init__(self, hit_id, *, shifted=False, truncated=False):
+        self.hit_id = hit_id
+        self.shifted = shifted
+        self.truncated = truncated
+        self.comment_calls = 0
+        self.posts = []
+        self.reaction_paths = []
+        self.gh_calls = []
+
+    def __call__(self, cmd, **options):
+        self.gh_calls.append(cmd)
+        path = cmd[-1]
+        if "/issues?state=open" in path:
+            assert "--paginate" in cmd and "--slurp" in cmd
+            pages = [[{"number": n, "pull_request": {}} for n in range(1, 101)], [{"number": 373}]]
+        elif "/pulls?state=open" in path:
+            assert "--paginate" in cmd and "--slurp" in cmd
+            pages = [[]]
+        elif "/issues/373/comments?" in path:
+            assert "--paginate" in cmd and "--slurp" in cmd
+            self.comment_calls += 1
+            comment = {"id": 101, "created_at": "2026-01-01T00:00:01Z"}
+            if self.shifted and self.comment_calls > 1:
+                comment = {"id": 102, "created_at": "2026-01-01T00:00:02Z"}
+            pages = [
+                [{"id": n, "created_at": "2026-01-01T00:00:00Z"} for n in range(1, 101)],
+                [comment],
+            ]
+            if self.truncated:
+                return CompletedProcess(
+                    cmd, 1, stdout=json.dumps(pages[:1]), stderr="page read failed"
+                )
+        elif "/reactions?" in path:
+            assert "--paginate" in cmd and "--slurp" in cmd
+            self.reaction_paths.append(path)
+            pages = [
+                [rxn(n, "+1", "another-user") for n in range(1, 101)],
+                [rxn(501, "+1", "hgosalia")] if f"comments/{self.hit_id}/" in path else [],
+            ]
+        elif "POST" in cmd and any(arg.endswith("/issues/373/comments") for arg in cmd):
+            self.posts.append(json.loads(options["input"]))
+            return CompletedProcess(cmd, 0, stdout="{}")
+        else:
+            raise AssertionError(cmd)
+        return CompletedProcess(cmd, 0, stdout=json.dumps(pages))
+
+
+def run_paged(fake):
+    state = {"seen": {}, "pending_merges": {}}
+    code = None
+    with (
+        patch.object(cr.subprocess, "run", side_effect=fake),
+        patch.object(cr, "load_state", return_value=state),
+        patch.object(cr, "save_state") as save,
+        redirect_stdout(io.StringIO()),
+    ):
+        try:
+            cr.run()
+        except SystemExit as exc:
+            code = exc.code
+    return code, state, save.called
+
+
+paged = PagedRead(101)
+code, state, saved = run_paged(paged)
+check("newest comment and Boss reaction on later pages post once", len(paged.posts), 1)
+check(
+    "only the actual latest comment's reactions were consulted",
+    paged.reaction_paths,
+    ["repos/hothsys/x/issues/comments/101/reactions?per_page=100"],
+)
+check("only the accepted reaction is recorded", set(state["seen"]), {"501"})
+check("complete read saves progress", (code, saved), (None, True))
+
+older = PagedRead(100)
+run_paged(older)
+check("a thumbs-up on comment 100 never clears the actual latest comment", older.posts, [])
+shifted = PagedRead(101, shifted=True)
+run_paged(shifted)
+check("a new latest comment during the scan invalidates the old selection", shifted.posts, [])
+partial = PagedRead(100, truncated=True)
+code, state, saved = run_paged(partial)
+check(
+    "a failed later page never uses earlier rows, writes, or marks the reaction seen",
+    (code, saved, partial.posts, state["seen"]),
+    (1, False, [], {}),
+)
+
+
+class LaterPR(FakeAPI):
+    def pages(self, path, key):
+        if path.endswith("/pulls?state=open&per_page=100"):
+            return [
+                [pr_view(n, "untouched", draft=True) for n in range(10, 110)],
+                [pr_view(9, self.pr_head)],
+            ]
+        return super().pages(path, key)
+
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/issues/9/reactions"):
+            raise AssertionError("pagination must not widen which new rockets authorize a merge")
+        if path.endswith("/reactions"):
+            return []
+        return super().__call__(path, method, payload)
+
+
+later = LaterPR("aaa111")
+state = {"seen": {"99": 1}, "pending_merges": {"9": {"reaction_id": 99, "at": 1, "sha": "aaa111"}}}
+with (
+    patch.object(cr, "api", side_effect=later),
+    patch.object(cr, "api_pages", side_effect=later.pages),
+    patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+    patch.object(cr, "load_state", return_value=state),
+    patch.object(cr, "save_state"),
+    redirect_stdout(io.StringIO()),
+):
+    cr.run()
+check(
+    "a previously bound pending merge on a later page still uses the exact SHA",
+    cli.call_args.args[0][-2:],
+    ["--match-head-commit", "aaa111"],
+)
+check(
+    "the already-bound entry leaves pending only after successful action",
+    state["pending_merges"],
+    {},
 )
 
 if fails:
