@@ -1,13 +1,19 @@
 """Offline fixtures for grounded PR summaries (#612).
 
-The summary text comes from a model, so its output cannot be asserted
-offline. These fixtures pin the contract the model is given instead:
-the grounding rule in the system prompt, the PR body supplied as the
-source for linked upstream notes, and the unchanged marked-comment
-update, model footer, and caller permissions. Stdlib only.
+The prompt contract is pinned as text, and the publication path is
+executed for real: the grounding block is extracted from the workflow
+between its markers and run under node, so the assembled comment (not
+just prompt strings) is observed for a version and checksum only diff
+whose PR body and candidate model response both carry an unsupported
+benefit claim. That sentence must not be published. Stdlib plus node,
+which the test workflow runner already provides.
 """
 
+import json
 import os
+import shutil
+import subprocess
+import textwrap
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,16 +30,26 @@ def check(name, ok):
 
 text = Path(WORKFLOW).read_text()
 
-# Fixture 1: a dependency bump with only a version and checksum change,
-# no upstream notes anywhere. The prompt must tell the model to state
-# the confirmed change and stop, with no benefit claim or filler.
-bump_diff = "-maplibre-gl 5.24.1 sha256:aaaa\n+maplibre-gl 5.24.2 sha256:bbbb"
-bump_body = ""
-check("fixture 1 is version and checksum only", "5.24.2" in bump_diff and not bump_body)
+# Prompt contract: the diff is the only evidence. The editable PR body
+# is author-written context, never a verified upstream source.
 check(
-    "claims must be supported by the diff or quoted upstream notes",
-    "Every factual claim must be supported by the diff, or by upstream "
-    "release notes quoted in the PR body" in text,
+    "claims must be supported by the diff",
+    "Every factual claim must be supported by the diff." in text,
+)
+check(
+    "PR body is not labelled as an upstream evidence source",
+    "source for linked upstream release notes" not in text
+    and "upstream release notes quoted in the PR body" not in text,
+)
+check(
+    "PR body is labelled author-written context, not evidence",
+    "PR body (author-written context only, not verified evidence; "
+    "do not repeat upstream claims from it)" in text,
+)
+check(
+    "quoted upstream claims must not be repeated as fact",
+    "never repeat an upstream claim or benefit from the PR body as "
+    "fact, even when it is quoted there" in text,
 )
 check(
     "no inferring behavior from a version number",
@@ -43,63 +59,150 @@ check(
 check(
     "no generic performance, reliability, or experience claims",
     "never add generic claims about performance, reliability, or user "
-    "experience that those sources do not state" in text,
+    "experience that the diff does not state" in text,
 )
 check(
     "no behavioral effect means one sentence and stop",
-    "If the sources show no behavioral effect, describe the confirmed "
+    "If the diff shows no behavioral effect, describe the confirmed "
     "change in one sentence and stop" in text,
-)
-check(
-    "version and checksum bump example carries no benefit claim",
-    "a dependency bump with only a version and checksum change is "
-    "summarized as that bump, with no benefit claim" in text,
 )
 check(
     "sentence floor no longer forces filler",
     "Write 2-4 sentences describing" not in text
     and "Otherwise write 2-4 sentences" in text,
 )
-
-# Fixture 2: the same bump, but the PR body quotes upstream notes with
-# a specific supported fact. The body must reach the model, labelled
-# as the notes source, and unsupported claims must be omitted.
-notes_body = "Upstream notes: fixes a tile loading race on slow networks."
-check("fixture 2 quotes upstream notes in the body", "tile loading race" in notes_body)
 check(
-    "PR body is supplied to the model",
-    "const prBody = (pr.body || '').slice(0, 4000);" in text
-    and "${prBody}" in text,
-)
-check(
-    "PR body is labelled as the upstream notes source",
-    "PR body (source for linked upstream release notes" in text,
-)
-check(
-    "specific supported facts from quoted notes may be retained",
-    "When the PR body quotes upstream notes, you may retain their "
-    "specific, supported facts" in text,
-)
-check(
-    "absent or unsupporting notes mean the claim is omitted",
-    "if the notes are absent or do not support a claim, omit the claim" in text,
-)
-
-# Acceptance 3: post/update behavior, model footer, and caller
-# permissions are unchanged.
-check("one marked comment is updated", "const marker = '<!-- pr-summary -->';" in text)
-check(
-    "existing summary comment is updated, not duplicated",
-    "github.rest.issues.updateComment" in text
-    and "github.rest.issues.createComment" in text,
+    "caller permissions unchanged",
+    "permissions:\n      pull-requests: write" in text,
 )
 check(
     "footer still names the actual model",
     "Generated by \\`${run.usedModel}\\`" in text,
 )
+
+# Publication path: extract the grounding block and run it under node.
+start = text.index("// pr-summary-grounding:start")
+end = text.index("// pr-summary-grounding:end")
+block = textwrap.dedent(text[start:end])
+
+unsupported = "This makes map rendering noticeably faster for everyone."
+bump_files = [
+    {
+        "filename": "vendor/manifest.txt",
+        "patch": (
+            "@@ -1 +1 @@\n"
+            "-maplibre-gl 5.24.1 sha256:" + "a" * 64 + "\n"
+            "+maplibre-gl 5.24.2 sha256:" + "b" * 64
+        ),
+    },
+    {
+        "filename": "package-lock.json",
+        "patch": (
+            "@@ -3,3 +3,3 @@\n"
+            '-    "version": "5.24.1",\n'
+            '-    "integrity": "sha512-' + "A" * 40 + '",\n'
+            '+    "version": "5.24.2",\n'
+            '+    "integrity": "sha512-' + "B" * 40 + '",'
+        ),
+    },
+]
+code_files = [
+    {
+        "filename": "src/map.js",
+        "patch": (
+            "@@ -1 +1 @@\n"
+            "-const zoom = 10;\n"
+            "+const zoom = 12; // closer default view"
+        ),
+    }
+]
+harness = (
+    block
+    + """
+const bumpFiles = %s;
+const codeFiles = %s;
+const unsupported = %s;
+const footer = '<sub>Generated by `test-model`</sub>';
+// The unsupported benefit sits in both the PR description and the
+// candidate model response. Publication takes the candidate only
+// through groundedSummary, and the body is never an input to it.
+const prBody = 'Upstream notes: ' + unsupported;
+const candidate = 'This PR bumps maplibre-gl to 5.24.2. ' + unsupported;
+const bumpComment = assembleSummaryComment({
+  title: 'Dependency update: maplibre-gl 5.24.1 to 5.24.2',
+  changedFiles: bumpFiles.length,
+  description: groundedSummary({
+    files: bumpFiles, totalChangedFiles: bumpFiles.length, candidate,
+  }),
+  footer,
+});
+const codeCandidate = 'This PR opens the map at a closer default zoom.';
+const codeComment = assembleSummaryComment({
+  title: 'Closer default zoom',
+  changedFiles: codeFiles.length,
+  description: groundedSummary({
+    files: codeFiles, totalChangedFiles: codeFiles.length,
+    candidate: codeCandidate,
+  }),
+  footer,
+});
+const previous = previousSummaryComment([
+  { id: 1, user: { login: 'mindfazer' }, body: SUMMARY_MARKER + ' spoof' },
+  { id: 2, user: { login: 'github-actions[bot]' }, body: 'unrelated' },
+  { id: 3, user: { login: 'github-actions[bot]' },
+    body: SUMMARY_MARKER + '\\nold summary' },
+]);
+console.log(JSON.stringify({
+  bumpComment, codeComment, prBody,
+  previousId: previous && previous.id,
+  marker: SUMMARY_MARKER,
+}));
+"""
+    % (json.dumps(bump_files), json.dumps(code_files), json.dumps(unsupported))
+)
+
+node = shutil.which("node")
+check("node is available to run the publication path", node is not None)
+result = {}
+if node:
+    proc = subprocess.run(
+        [node, "-e", harness], capture_output=True, text=True, timeout=30
+    )
+    check("grounding block runs under node", proc.returncode == 0)
+    if proc.returncode != 0:
+        print(proc.stderr)
+    else:
+        result = json.loads(proc.stdout)
+
+bump_comment = result.get("bumpComment", "")
 check(
-    "caller permissions unchanged",
-    "permissions:\n      pull-requests: write" in text,
+    "assembled bump comment states only the confirmed change",
+    "updates dependency version and checksum metadata in 2 files" in bump_comment
+    and "vendor/manifest.txt" in bump_comment
+    and "added versions: 5.24.2" in bump_comment,
+)
+check(
+    "unsupported benefit from body and candidate is not published",
+    unsupported not in bump_comment
+    and "faster" not in bump_comment
+    and unsupported in result.get("prBody", ""),
+)
+check(
+    "assembled comment keeps marker, title, count, and footer",
+    bump_comment.startswith(result.get("marker", "missing"))
+    and "**Title:** Dependency update" in bump_comment
+    and "**2** files changed" in bump_comment
+    and "Generated by `test-model`" in bump_comment,
+)
+check(
+    "non-dependency candidate still publishes unchanged",
+    "opens the map at a closer default zoom" in result.get("codeComment", ""),
+)
+check(
+    "marked bot comment is picked for update in place",
+    result.get("previousId") == 3
+    and "github.rest.issues.updateComment" in text
+    and "github.rest.issues.createComment" in text,
 )
 
 raise SystemExit(1 if failures else 0)
