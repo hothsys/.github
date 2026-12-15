@@ -54,7 +54,7 @@ jobs:
           REPO = 'hothsys/.github'
           WORKFLOW_ID = 451342872
           # Explicit rollout window; confirm it against the run list before merge.
-          CUTOVER_RUN = 31
+          CUTOVER_RUN = 30
           CUTOVER_LAST = 32
           CHECKPOINT_PREFIX = f'/repos/{REPO}/actions'
 
