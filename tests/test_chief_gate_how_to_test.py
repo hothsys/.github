@@ -3,29 +3,49 @@
 The note is limited to maintainer-authored app changes. The note is guidance,
 never a gate: it does not change the PR's state or action.
 """
-import importlib.util, pathlib, sys
+
+import importlib.util
+import pathlib
+import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("chief_gate", root / ".github/scripts/chief/gate.py")
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 fails = 0
+
+
 def check(name, a, b):
     global fails
-    if a == b: print("ok  ", name)
+    if a == b:
+        print("ok  ", name)
     else:
         fails += 1
         print("FAIL", name, "got", repr(a), "want", repr(b))
 
+
 CFG = {"bot": "admiral-worlock[bot]", "approvers": ["VetchTheSpy", "mindfazer"], "stage": "1"}
 
+
 def pr(body, author):
-    return {"number": 7, "title": "fix: x", "user": {"login": author},
-            "labels": [], "head": {"sha": "abc123"}, "additions": 10, "deletions": 2,
-            "body": body, "assignees": [], "requested_reviewers": [], "mergeable_state": "clean"}
+    return {
+        "number": 7,
+        "title": "fix: x",
+        "user": {"login": author},
+        "labels": [],
+        "head": {"sha": "abc123"},
+        "additions": 10,
+        "deletions": 2,
+        "body": body,
+        "assignees": [],
+        "requested_reviewers": [],
+        "mergeable_state": "clean",
+    }
+
 
 def decide(body, files, author="mindfazer"):
     return g.decide(pr(body, author), files, [], 0, [], [], [], CFG)
+
 
 NOTE = "no How to test section"
 
