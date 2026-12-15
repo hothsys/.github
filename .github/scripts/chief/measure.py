@@ -63,7 +63,8 @@ def median(xs):
 
 
 def main(dry):
-    week_ago = (NOW - dt.timedelta(days=7)).isoformat().replace("+00:00", "Z")
+    week_start = NOW - dt.timedelta(days=7)
+    week_ago = week_start.isoformat(timespec="seconds").replace("+00:00", "Z")
     day_ago = NOW - dt.timedelta(hours=24)
     repos = [
         r["name"]
@@ -88,7 +89,7 @@ def main(dry):
             who = i["assignee"]["login"] if i.get("assignee") else None
             if i["state"] == "open" and who and ts(i["updated_at"]) < day_ago:
                 stalls[repo] = stalls.get(repo, 0) + 1
-            if i["state"] == "closed" and who and ts(i["closed_at"]) > ts(week_ago):
+            if i["state"] == "closed" and who and ts(i["closed_at"]) > week_start:
                 wait.setdefault(who, []).append(
                     (ts(i["closed_at"]) - ts(i["created_at"])).total_seconds() / 3600
                 )
@@ -96,7 +97,7 @@ def main(dry):
             f"repos/{ORG}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=30",
             paginate=True,
         ):
-            if ts(pr["updated_at"]) < ts(week_ago):
+            if ts(pr["updated_at"]) < week_start:
                 continue
             reviews = api(f"repos/{ORG}/{repo}/pulls/{pr['number']}/reviews?per_page=100")
             first = min(
