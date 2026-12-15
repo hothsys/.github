@@ -53,6 +53,35 @@ def api(path, method="GET", payload=None, quiet=False):
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
 
+def api_list(path):
+    """Return every page of a list endpoint, or raise before acting on a partial read."""
+    try:
+        r = subprocess.run(
+            ["gh", "api", "--method", "GET", "--paginate", "--slurp", path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"complete GitHub list timed out: {path}") from exc
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[:300])
+    try:
+        pages = json.loads(r.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"invalid response for complete GitHub list: {path}") from exc
+    if not isinstance(pages, list) or not pages or not all(isinstance(p, list) for p in pages):
+        raise RuntimeError(f"incomplete response for GitHub list: {path}")
+    seen = set()
+    for page in pages:
+        for row in page:
+            identity = row.get("id") if isinstance(row, dict) else None
+            if type(identity) is not int or identity <= 0 or identity in seen:
+                raise RuntimeError(f"invalid or repeated item in GitHub list: {path}")
+            seen.add(identity)
+    return [item for page in pages for item in page]
+
+
 def find_questions(comments):
     """Dismissal questions from the agents, newest last, skipping answered ones.
     The DONE marker is scoped per question, so a second question on the same PR
@@ -75,7 +104,7 @@ def find_questions(comments):
 
 def approved(pr_comments, question):
     """The owner's thumbs-up on the question, or his 'yes' reply after it."""
-    reacts = api(f"repos/{REPO}/issues/comments/{question['id']}/reactions", quiet=True) or []
+    reacts = api_list(f"repos/{REPO}/issues/comments/{question['id']}/reactions?per_page=100")
     for r in reacts:
         if r["user"]["login"] == BOSS and r["content"] == "+1":
             return "thumbs-up"
@@ -141,9 +170,9 @@ def dismiss_for(pr, question, how):
 
 
 def main():
-    prs = api(f"repos/{REPO}/pulls?state=open&per_page=50")
+    prs = api_list(f"repos/{REPO}/pulls?state=open&per_page=100")
     for pr in prs:
-        comments = api(f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
+        comments = api_list(f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
         for q in find_questions(comments):
             how = approved(comments, q)
             if how:
