@@ -21,7 +21,8 @@ once, since no recorded lane exists to compare a human move against.
 
 Adds a card for every open issue and PR in every non-archived public org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
-  Blocked     needs the Boss: an open, non-draft PR that is approved and waits for his merge, or an open issue labelled needs-human, or an open issue whose latest
+  Blocked     needs the Boss: an open, non-draft PR whose current head is approved with green required
+              checks and a verified human-merge route (#628), or an open issue labelled needs-human, or an open issue whose latest
               non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped), or an assigned open issue that says
               "blocked by #N" or "depends on #N" while #N (same repo) is still an open issue or PR. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
@@ -332,13 +333,29 @@ def lane_for_issue(issue, branches, open_nums=frozenset(), *, ignore_blockers=Fa
     return "Backlog"
 
 
+def pr_merge_ready(pr):
+    """Current-head merge evidence (#628): an approval bound to the exact head and a fully
+    green check rollup. Stale approvals and red, pending or unverified checks are not ready."""
+    head = pr.get("headRefOid") or ""
+    reviews = [r["state"] for r in pr["latestReviews"]["nodes"]]
+    if "CHANGES_REQUESTED" in reviews:
+        return False
+    if not any(
+        r["state"] == "APPROVED" and (r.get("commit") or {}).get("oid") == head
+        for r in pr["latestReviews"]["nodes"]
+    ):
+        return False
+    nodes = (pr.get("commits") or {}).get("nodes") or []
+    rollup = nodes and (nodes[0].get("commit") or {}).get("statusCheckRollup")
+    return bool(rollup) and rollup.get("state") == "SUCCESS"
+
+
 def lane_for_pr(pr):
     if pr["state"] != "OPEN":
         return "Done"
-    states = [r["state"] for r in pr["latestReviews"]["nodes"]]
-    if not pr["isDraft"] and "APPROVED" in states and "CHANGES_REQUESTED" not in states:
-        return "Blocked"
-    return "In Review"
+    if pr["isDraft"] or not pr_merge_ready(pr):
+        return "In Review"
+    return "Blocked"
 
 
 def paged(query, path, **v):
@@ -458,7 +475,8 @@ REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
  issues(states:OPEN,first:100){nodes{id number state url body author{login} comments(last:20){nodes{url body createdAt author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
- pullRequests(states:OPEN,first:100){nodes{id number state isDraft headRefOid latestReviews(first:10){nodes{state}}}}}}"""
+ pullRequests(states:OPEN,first:100){nodes{id number state isDraft headRefOid latestReviews(first:10){nodes{state commit{oid}}}
+  commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}"""
 ADD = (
     """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
 )
@@ -532,7 +550,7 @@ def main():
             lane = lane_for_pr(pr)
             label = f"{r['name']}#{pr['number']} (PR)"
             cur = cards.get(pr["id"], (None, None, None))[1]
-            if lane == "Blocked" and cur != "Blocked" and "Blocked" in opts:
+            if lane == "Blocked" and "Blocked" in opts:
                 try:
                     detail = gql(PR_BLOCKER_THREAD, id=pr["id"])["node"]
                     source = (
@@ -542,14 +560,20 @@ def main():
                     )
                 except (RuntimeError, KeyError, TypeError, ValueError):
                     source = None
-                if not allow_blocked(label, cur, source):
+                if source is None:
+                    lane = "In Review"
+                elif cur != "Blocked" and not allow_blocked(label, cur, source):
                     continue
+            pr_nodes = (pr.get("commits") or {}).get("nodes") or []
+            pr_rollup = pr_nodes and (pr_nodes[0].get("commit") or {}).get("statusCheckRollup")
             ev = hashlib.sha1(
                 json.dumps(
                     {
                         "lane": lane,
                         "state": pr["state"],
                         "draft": pr["isDraft"],
+                        "head": pr["headRefOid"],
+                        "rollup": (pr_rollup or {}).get("state"),
                         "reviews": sorted(r["state"] for r in pr["latestReviews"]["nodes"]),
                     },
                     sort_keys=True,
