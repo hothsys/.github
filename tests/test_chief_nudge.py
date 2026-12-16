@@ -126,21 +126,22 @@ def run_nudges(ready_result):
         if "/pulls?" in path:
             return [dict(pr, number=30, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z")]
         return []
-    def writes(args):
-        posts.append(args[3])
-    with patch.dict(n.os.environ, {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy"}, clear=True), patch.object(n, "api_list", items), patch.object(n, "gh", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
+    def writes(repo, number, body):
+        posts.append(f"repos/{repo}/issues/{number}/comments")
+        return True, None
+    with patch.dict(n.os.environ, {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy"}, clear=True), patch.object(n, "api_list", items), patch.object(n, "post_nudge", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
         n.main()
     return posts
 
 check("only actual Ready branchless items post", run_nudges(lambda _: {"I_10"}), [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
 check("unverified board makes zero branchless posts, keeps normal nudges", run_nudges(ValueError("incomplete")), [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
-# Keep the real gh wrapper to exercise subprocess error handling, but stub all I/O.
+# Keep the real delivery path to exercise subprocess error handling, but stub all I/O.
 import contextlib
 import io
 import subprocess
 
 
-def delivery(dry=False):
+def delivery(dry=False, failure_stdout="", launch_error=False):
     posts = []
 
     def items(path):
@@ -148,11 +149,14 @@ def delivery(dry=False):
             return [dict(pr, number=num, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z") for num in (30, 31)]
         return []
 
-    def post(args, *, capture_output, text):
+    def post(args, *, capture_output, text, errors):
         assert args[:4] == ["gh", "api", "-X", "POST"]
+        assert args[5] == "--include" and capture_output and text and errors == "replace"
         posts.append(args[4])
         if args[4].endswith("/30/comments"):
-            return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 403\nPRIVATE_FIXTURE_DATA\n::error::untrusted")
+            if launch_error:
+                raise OSError("PRIVATE_LAUNCH_ERROR")
+            return subprocess.CompletedProcess(args, 1, failure_stdout, "gh: HTTP 403\nPRIVATE_FIXTURE_DATA\n::error::untrusted")
         return subprocess.CompletedProcess(args, 0, "{}", "")
 
     output = io.StringIO()
@@ -162,11 +166,26 @@ def delivery(dry=False):
     return posts, output.getvalue()
 
 
-posts, output = delivery()
+def warnings(output):
+    return [line for line in output.splitlines() if line.startswith("::warning::")]
+
+
+response = "HTTP/2.0 403 PRIVATE_REASON\r\nX-Private: PRIVATE_HEADER\r\n\r\nPRIVATE_BODY\nHTTP/2.0 500 spoofed"
+posts, output = delivery(failure_stdout=response)
 check("403 does not consume the delivery cap or stop the next post", posts, [f"repos/{repo}/issues/{i}/comments" for i in (30, 31)])
-check("403 produces exactly one fixed warning for the rejected item", [line for line in output.splitlines() if line.startswith("::warning::")], ["::warning::#30: nudge delivery failed"])
-check("failed write output does not expose subprocess text", any(marker in output for marker in ("PRIVATE_FIXTURE_DATA", "::error::untrusted", "HTTP 403")), False)
+check("403 logs only the status from the response line", warnings(output), ["::warning::#30: nudge delivery failed (HTTP 403)"])
+check("no output from response or subprocess reaches the log", any(marker in output for marker in ("PRIVATE_", "::error::untrusted", "HTTP 500", "X-Private")), False)
 check("one accepted and one rejected post are counted separately", output.splitlines()[-1], "done, 1 nudge(s) delivered, 1 rejected")
+for name, raw, launch_error in (
+    ("no HTTP response", "", False),
+    ("status-looking text in body", "PRIVATE_BODY\nHTTP/2.0 403 Forbidden", False),
+    ("malformed or overlong status", "HTTP/2.0 4039 PRIVATE_BODY", False),
+    ("success status on command failure", "HTTP/2 201 PRIVATE_BODY", False),
+    ("no subprocess could launch", "", True),
+):
+    _, output = delivery(failure_stdout=raw, launch_error=launch_error)
+    check(name + " uses only the fixed fallback", warnings(output), ["::warning::#30: nudge delivery failed"])
+    check(name + " leaks no diagnostic text", any(marker in output for marker in ("PRIVATE_", "::error::untrusted", "HTTP 403")), False)
 posts, output = delivery(dry=True)
 check("dry run never posts", posts, [])
 check("dry run counts selections rather than deliveries", output.splitlines()[-1], "done, 1 nudge(s) selected (dry run)")
