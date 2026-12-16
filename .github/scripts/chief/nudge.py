@@ -253,7 +253,11 @@ def nudge_text(login, idle, cfg, branchless=False, reviewer=False):
 
 # ---------- GitHub I/O ----------
 def gh(args, check=True, token=None):
-    env = {**os.environ, "GH_TOKEN": token} if token else None
+    # The dedicated PR token never reaches a child process as itself; it is
+    # handed over only as GH_TOKEN, and only for the PR nudge comment POST.
+    env = {k: v for k, v in os.environ.items() if k != "PR_NUDGE_TOKEN"}
+    if token:
+        env["GH_TOKEN"] = token
     r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
         raise RuntimeError(

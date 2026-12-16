@@ -141,23 +141,34 @@ check("issue posts keep the shared token, only the PR post uses the dedicated to
 check("unverified board makes zero branchless posts, keeps normal nudges", [p for p, _ in run_nudges(ValueError("incomplete"))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
 check("missing dedicated token: PR post fails closed, issue posts still go out on the shared token", run_nudges(lambda _: {"I_10"}, pr_token=None), [(f"repos/{repo}/issues/{i}/comments", None) for i in (10, 20)])
 check("empty dedicated token: no fallback to the shared token", [p for p, _ in run_nudges(lambda _: {"I_10"}, pr_token="  ")], [f"repos/{repo}/issues/{i}/comments" for i in (10, 20)])
-# The dedicated token reaches gh only as GH_TOKEN for that one call.
+# Actual child environments: the dedicated token is stripped from every
+# child and reaches gh only as GH_TOKEN for the PR post call.
 import subprocess as _sp
-seen_env = {}
+child_envs = []
 def fake_run(args, capture_output, text, env=None):
-    seen_env.update(env or {})
+    child_envs.append(dict(env or {}))
     return _sp.CompletedProcess(args, 0, "{}", "")
-with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
-    n.gh(["api", "repos/x"], token="pr-fixture-token")
-check("gh token override replaces GH_TOKEN for the PR post call", seen_env.get("GH_TOKEN"), "pr-fixture-token")
-seen_env.clear()
-with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
-    n.gh(["api", "repos/x"])
-check("gh without an override inherits the shared token", seen_env, {})
+with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token", "PR_NUDGE_TOKEN": "pr-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
+    n.gh(["api", "repos/x/y/issues?state=open"])  # read
+    n.post_nudge("x/y", 10, "body", False)  # issue POST
+    n.post_nudge("x/y", 30, "body", True)  # PR POST
+check("read, issue POST and PR POST each spawn a child", len(child_envs), 3)
+check("dedicated token stripped from every child environment", ["PR_NUDGE_TOKEN" in e for e in child_envs], [False, False, False])
+check("child GH_TOKEN is shared for read and issue POST, dedicated only for PR POST", [e.get("GH_TOKEN") for e in child_envs], ["shared-fixture-token", "shared-fixture-token", "pr-fixture-token"])
+child_envs.clear()
+try:
+    with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
+        n.post_nudge("x/y", 30, "body", True)
+    missing_raised = False
+except RuntimeError:
+    missing_raised = True
+check("missing dedicated token: PR POST raises before any child runs", (missing_raised, child_envs), (True, []))
 # Workflow wiring: caller-repository scope, Pull requests write only, wired into
 # the nudge step alone so conflicts and other consumers stay on the shared token.
 workflow = (root / ".github/workflows/reusable-chief-sweep.yml").read_text()
-check("dedicated token is scoped to the caller repository", 'repositories: "${{ github.event.repository.name }}"' in workflow, True)
+mint = workflow[workflow.index("- id: chief-pr-nudge"):workflow.index("- uses: actions/checkout", workflow.index("- id: chief-pr-nudge"))]
+check("dedicated mint has no target override, so it defaults to the caller repository", ("owner:" in mint, "repositories:" in mint), (False, False))
+check("dedicated mint requests only Pull requests write", (mint.count("permission-"), "permission-pull-requests: write" in mint), (1, True))
 check("dedicated token requests only Pull requests write", workflow.count("permission-pull-requests: write"), 1)
 check("dedicated token is passed to the nudge step only", workflow.count("PR_NUDGE_TOKEN"), 1)
 check("nudge step receives the dedicated token output", "PR_NUDGE_TOKEN: ${{ steps.chief-pr-nudge.outputs.token }}" in workflow, True)

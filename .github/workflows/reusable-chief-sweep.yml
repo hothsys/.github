@@ -39,7 +39,8 @@ jobs:
           permission-actions: write
 
       # Dedicated token for the PR nudge comment POST only (#635): scoped to the
-      # caller repository, Pull requests write and nothing else. Issue posts,
+      # caller repository (no owner/repositories target inputs, so the action
+      # defaults to the caller repository), Pull requests write and nothing else. Issue posts,
       # reads, conflicts and every other step keep the shared token above. If
       # this token cannot be minted, the nudge step gets an empty value and PR
       # posts fail closed in nudge.py instead of falling back to the shared token.
@@ -49,8 +50,6 @@ jobs:
         with:
           client-id: "${{ vars.APP_CLIENT_ID }}"
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
-          owner: "${{ github.repository_owner }}"
-          repositories: "${{ github.event.repository.name }}"
           permission-pull-requests: write
 
       # opencode needs a git repo at the workspace root. Check out the caller repo
