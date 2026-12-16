@@ -38,6 +38,27 @@ check "assignee is added when none" "$(grep -c -- '--add-assignee mindfazer' "$G
 check "no label is applied on a normal triage" "$(grep -c -- '--add-label' "$GH_LOG")" 0
 check "a normal triage notifies the new assignee" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
 
+# A trailing parenthetical explanation is not part of the assignment or priority.
+run $'**ASSIGN:** VetchTheSpy (closest to the work)\n**PRIORITY:** normal (follow-up for a later stage)'; rc=$?
+check "annotated trailers are accepted" "$rc" 0
+check "annotated assignee is applied rather than defaulted" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 1
+check "annotated priority is set" "$(grep -c 'o=opt-medium' "$GH_LOG")" 1
+check "annotation text never appears in the notice" "$(cat "$tmp/body")" 'Assigned to @VetchTheSpy.'
+run $'ASSIGN: someone-else (mentions VetchTheSpy)\nPRIORITY: urgent (mentions high)'; rc=$?
+check "annotation cannot supply an allowed assignee" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 0
+check "annotation cannot supply an allowed priority" "$(grep -c 'setIssueFieldValue' "$GH_LOG")" 0
+check "unknown assignee still uses visible fallback" "$rc:$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" '1:1'
+run $'ASSIGN: VetchTheSpy (note) and mindfazer'; rc=$?
+check "ambiguous assignee still fails visibly" "$rc:$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" '1:0'
+
+run $'ASSIGN: VetchTheSpy (one (nested) note)\nPRIORITY: normal (one (nested) note)'; rc=$?
+check "nested annotation still fails visibly" "$rc:$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" '1:0'
+check "nested priority annotation is not set" "$(grep -c 'setIssueFieldValue' "$GH_LOG")" 0
+run $'ASSIGN: VetchTheSpy (note) (another note)'; rc=$?
+check "multiple annotations still fail visibly" "$rc:$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" '1:0'
+GH_ASSIGNEES=1 run $'ASSIGN: VetchTheSpy (leave existing owner alone)'; rc=$?
+check "annotated assignment never replaces an existing owner" "$rc:$(grep -c -- '--add-assignee' "$GH_LOG")" '0:0'
+
 # A legacy LABELS line is still read, but risk labels are the gate's call now.
 run $'Hi\nLABELS: risk:low\nASSIGN: mindfazer'
 check "a risk label on the LABELS line is dropped" "$(grep -c -- '--add-label' "$GH_LOG")" 0

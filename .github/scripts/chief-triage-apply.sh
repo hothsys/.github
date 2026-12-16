@@ -18,8 +18,12 @@ case "$num" in ''|*[!0-9]*) echo "::error::numeric issue number needed" >&2; exi
 pre='^[[:space:]>*_`]*([-*+]|[0-9]+[.)])?[[:space:]>*_`]*(\[[ xX]\])?[[:space:]>*_`]*'
 key() { grep -E "${pre}$1:" "$raw" | tail -1 | sed -E "s/${pre}$1:[*_\` ]*//; s/[[:space:]*_\`]*\$//"; }
 labels="$(key LABELS)"
-assign="$(key ASSIGN)"
-priority="$(key PRIORITY)"
+# The model sometimes adds one parenthetical explanation after a trailer value.
+# Strip only that exact shape from an otherwise single token; the fixed
+# allowlists below still decide whether the remaining token is valid.
+trailer_token() { printf '%s' "$1" | sed -E 's/^([a-zA-Z0-9-]+)[[:blank:]]+\([^()]+\)$/\1/'; }
+assign="$(trailer_token "$(key ASSIGN)")"
+priority="$(trailer_token "$(key PRIORITY)")"
 reason="$(key REASON)"
 grep -vE "${pre}(LABELS|ASSIGN|PRIORITY|REASON):" "$raw" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "$out"
 # The reason is posted only after a confirmed assignment (below), cleaned to one
