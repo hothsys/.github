@@ -11,8 +11,10 @@ existing PR and branched issue reminders.
 A nudge is a plain reminder. It is NOT an order, and it never pre-approves anything.
 At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps of our own earlier nudges.
 
-Environment: GH_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
+Environment: GH_TOKEN, PR_NUDGE_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
 MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (3), NO_BRANCH_MAX (5). Flag: --dry-run
+PR_NUDGE_TOKEN is a separate App token scoped to the caller repository with only Pull requests write;
+only the PR nudge comment POST uses it, with no fallback to GH_TOKEN. Issue posts and reads use GH_TOKEN.
 """
 
 import datetime as dt
@@ -250,8 +252,13 @@ def nudge_text(login, idle, cfg, branchless=False, reviewer=False):
 
 
 # ---------- GitHub I/O ----------
-def gh(args, check=True):
-    r = subprocess.run(["gh", *args], capture_output=True, text=True)
+def gh(args, check=True, token=None):
+    # The dedicated PR token never reaches a child process as itself; it is
+    # handed over only as GH_TOKEN, and only for the PR nudge comment POST.
+    env = {k: v for k, v in os.environ.items() if k != "PR_NUDGE_TOKEN"}
+    if token:
+        env["GH_TOKEN"] = token
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
         raise RuntimeError(
             "gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300])
@@ -259,8 +266,23 @@ def gh(args, check=True):
     return r.stdout
 
 
-def post_nudge(repo, number, body):
-    """Return (delivered, HTTP error code if known) without exposing command output."""
+def post_nudge(repo, number, body, is_pr):
+    """Post one nudge comment; return (delivered, HTTP error code if known).
+
+    A PR post uses only the dedicated caller-repository token and fails
+    closed when it is missing, never falling back to GH_TOKEN. Issue posts
+    keep the shared token. The dedicated token never reaches a child as
+    itself; it is handed over only as GH_TOKEN for the PR post. Command
+    output is never exposed: only the status from the response line.
+    """
+    token = None
+    if is_pr:
+        token = os.environ.get("PR_NUDGE_TOKEN", "").strip()
+        if not token:
+            return False, None
+    env = {k: v for k, v in os.environ.items() if k != "PR_NUDGE_TOKEN"}
+    if token:
+        env["GH_TOKEN"] = token
     try:
         result = subprocess.run(
             [
@@ -276,6 +298,7 @@ def post_nudge(repo, number, body):
             capture_output=True,
             text=True,
             errors="replace",
+            env=env,
         )
     except OSError:
         return False, None
@@ -374,7 +397,7 @@ def main():
             body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
             print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
             if not dry:
-                delivered, status = post_nudge(repo, n, body)
+                delivered, status = post_nudge(repo, n, body, item["is_pr"])
                 if not delivered:
                     rejected += 1
                     suffix = f" (HTTP {status})" if status else ""

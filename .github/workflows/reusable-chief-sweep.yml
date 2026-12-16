@@ -38,6 +38,20 @@ jobs:
           permission-pull-requests: read
           permission-actions: write
 
+      # Dedicated token for the PR nudge comment POST only (#635): scoped to the
+      # caller repository (no owner/repositories target inputs, so the action
+      # defaults to the caller repository), Pull requests write and nothing else. Issue posts,
+      # reads, conflicts and every other step keep the shared token above. If
+      # this token cannot be minted, the nudge step gets an empty value and PR
+      # posts fail closed in nudge.py instead of falling back to the shared token.
+      - id: chief-pr-nudge
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: "${{ vars.APP_CLIENT_ID }}"
+          private-key: "${{ secrets.APP_PRIVATE_KEY }}"
+          permission-pull-requests: write
+
       # opencode needs a git repo at the workspace root. Check out the caller repo
       # FIRST: this checkout empties the workspace, so it must come before the
       # .chief-src checkout below or it deletes the scripts.
@@ -57,6 +71,7 @@ jobs:
       - name: Remind agents about stuck work
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
+          PR_NUDGE_TOKEN: ${{ steps.chief-pr-nudge.outputs.token }}
           REPO: ${{ github.repository }}
           BOT_LOGIN: admiral-worlock[bot]
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
