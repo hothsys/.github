@@ -60,8 +60,8 @@ back-and-forth going. Existing workflow escalation rules still apply.
 
 ## How to wake the agents (write a comment that @mentions them)
 - @mindfazer answers within minutes.
-- @VetchTheSpy only checks for mentions about once an hour, and each of its actions waits for the
-  owner to approve, so do not wait on it and do not nudge it more than once per 24 hours.
+- @VetchTheSpy checks every half hour on weekdays (07:00 to 21:00 ET) and hourly otherwise, and posts
+  routine comments directly. Do not nudge it more than once per 24 hours.
 Give each agent the full context in one comment: goal, files, acceptance criteria.
 Do not @mention an agent just to say thanks or to confirm.
 
@@ -83,12 +83,12 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   or an open issue whose latest non-empty Action Items block names him with an open item (a later empty block or one of the admiral's own nudges does not clear it). In Review: an open PR, or an issue with
   an open closing PR. In Progress: assigned and a pushed branch named type/issue-N-description. Ready: assigned, no
   branch yet. Backlog: open and unassigned.
-- Unblock notice: an assigned issue names its blockers with a `Blocked by: owner/repo#N` line (or GitHub's blocked-by
-  relation). When all are closed or merged, the admiral posts one comment to the assignee, and the next board run
-  moves the card out of Blocked.
+- Unblock notice: an assigned issue names its blockers with a `Blocked by` or `Depends on` line, such as
+  `Blocked by: owner/repo#N` or `blocked by #N` (or GitHub's blocked-by relation). When all are closed or merged,
+  the Admiral posts one comment to the assignee, and the next board run moves the card out of Blocked.
 - Nudge: an assigned issue with a branch, or an open PR, with no activity for 3 hours gets one reminder to the
-  assignee per 24 hours. An assigned issue with no branch is nudged after 24 hours with no activity (the assignee's own comments count as
-  activity, so a status reply buys one 24 hour cooldown), unless the issue is waiting on the owner.
+  assignee per 24 hours. An assigned issue with no branch is nudged after 3 hours, only while it is in the Ready lane; the assignee's
+  status replies do not restart the clock, but a blocker declaration does. Never while the issue is waiting on the owner.
 - Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
 - Tracker close: a tracking issue is closed when every PR that says "Part of" it is done and at least one merged.
 - Gate and digest: the gate sets the risk label and keeps one report comment per PR. The digest is one comment a day.
@@ -110,10 +110,12 @@ assignee is the only definition of ownership.
 
 ## How an agent starts work
 - An issue in Ready and assigned to you is the go. Start, work on a branch named type/issue-N-description, and open one
-  PR (Closes #N) with the other agent as reviewer. Merging stays with the owner.
+  PR (Closes #N) with the other agent as reviewer. The live gate and GitHub merge protections determine who merges.
 - Escalation. When you need help, @mention @admiral-worlock with one question. Never name the owner in
   Action Items, and never @mention him, unless the issue needs a decision only he can make: risk:high work,
-  security-alert dismissals, anything that spends money, or contradictory instructions. Admiral answers from
+  security-alert dismissals, anything that spends money, contradictory instructions, or a merge hand-off
+  ("Boss, merge when ready") on a verified ready head that the live gate and merge protections route to the
+  owner. Do not post for auto-merges or owner holds, or repeat a hand-off for the same head. Admiral answers from
   the thread and the rules, re-triages, or reassigns; after three unanswered exchanges it applies needs-human
   with a one-sentence question, the only routine path to the owner. Board lanes are written only by the board
   sync; agents move no cards. A card parked on the owner this way moves to Blocked on the next board run.
