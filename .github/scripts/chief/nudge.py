@@ -11,8 +11,10 @@ existing PR and branched issue reminders.
 A nudge is a plain reminder. It is NOT an order, and it never pre-approves anything.
 At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps of our own earlier nudges.
 
-Environment: GH_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
+Environment: GH_TOKEN, PR_NUDGE_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
 MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (3), NO_BRANCH_MAX (5). Flag: --dry-run
+PR_NUDGE_TOKEN is a separate App token scoped to the caller repository with only Pull requests write;
+only the PR nudge comment POST uses it, with no fallback to GH_TOKEN. Issue posts and reads use GH_TOKEN.
 """
 
 import datetime as dt
@@ -250,13 +252,27 @@ def nudge_text(login, idle, cfg, branchless=False, reviewer=False):
 
 
 # ---------- GitHub I/O ----------
-def gh(args, check=True):
-    r = subprocess.run(["gh", *args], capture_output=True, text=True)
+def gh(args, check=True, token=None):
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
         raise RuntimeError(
             "gh {} failed: {}".format(" ".join(args[:3]), (r.stderr or r.stdout).strip()[:300])
         )
     return r.stdout
+
+
+def post_nudge(repo, number, body, is_pr):
+    """Post one nudge comment. A PR post uses only the dedicated caller-repository
+    token and fails closed when it is missing; it never falls back to GH_TOKEN."""
+    args = ["api", "-X", "POST", f"repos/{repo}/issues/{number:d}/comments", "-f", "body=" + body]
+    if not is_pr:
+        gh(args)
+        return
+    token = os.environ.get("PR_NUDGE_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("PR nudge token is missing; not falling back to the shared token")
+    gh(args, token=token)
 
 
 def api_list(path):
@@ -346,16 +362,7 @@ def main():
             body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
             print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
             if not dry:
-                gh(
-                    [
-                        "api",
-                        "-X",
-                        "POST",
-                        f"repos/{repo}/issues/{n:d}/comments",
-                        "-f",
-                        "body=" + body,
-                    ]
-                )
+                post_nudge(repo, n, body, item["is_pr"])
             sent += 1
             if branchless:
                 no_branch_sent += 1

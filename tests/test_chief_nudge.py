@@ -116,7 +116,7 @@ check("ordinary reviews retain Vetch's extra time", n.decide_nudge(pr, now, ago(
 from unittest.mock import patch
 
 
-def run_nudges(ready_result):
+def run_nudges(ready_result, pr_token="pr-fixture-token"):
     posts = []
     def items(path):
         if "/branches?" in path:
@@ -126,12 +126,39 @@ def run_nudges(ready_result):
         if "/pulls?" in path:
             return [dict(pr, number=30, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z")]
         return []
-    def writes(args):
-        posts.append(args[3])
-    with patch.dict(n.os.environ, {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy"}, clear=True), patch.object(n, "api_list", items), patch.object(n, "gh", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
+    def writes(args, token=None):
+        posts.append((args[3], token))
+    env = {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy", "GH_TOKEN": "shared-fixture-token"}
+    if pr_token is not None:
+        env["PR_NUDGE_TOKEN"] = pr_token
+    with patch.dict(n.os.environ, env, clear=True), patch.object(n, "api_list", items), patch.object(n, "gh", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
         n.main()
     return posts
 
-check("only actual Ready branchless items post", run_nudges(lambda _: {"I_10"}), [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
-check("unverified board makes zero branchless posts, keeps normal nudges", run_nudges(ValueError("incomplete")), [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+posts = run_nudges(lambda _: {"I_10"})
+check("only actual Ready branchless items post", [p for p, _ in posts], [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
+check("issue posts keep the shared token, only the PR post uses the dedicated token", [t for _, t in posts], [None, None, "pr-fixture-token"])
+check("unverified board makes zero branchless posts, keeps normal nudges", [p for p, _ in run_nudges(ValueError("incomplete"))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+check("missing dedicated token: PR post fails closed, issue posts still go out on the shared token", run_nudges(lambda _: {"I_10"}, pr_token=None), [(f"repos/{repo}/issues/{i}/comments", None) for i in (10, 20)])
+check("empty dedicated token: no fallback to the shared token", [p for p, _ in run_nudges(lambda _: {"I_10"}, pr_token="  ")], [f"repos/{repo}/issues/{i}/comments" for i in (10, 20)])
+# The dedicated token reaches gh only as GH_TOKEN for that one call.
+import subprocess as _sp
+seen_env = {}
+def fake_run(args, capture_output, text, env=None):
+    seen_env.update(env or {})
+    return _sp.CompletedProcess(args, 0, "{}", "")
+with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
+    n.gh(["api", "repos/x"], token="pr-fixture-token")
+check("gh token override replaces GH_TOKEN for the PR post call", seen_env.get("GH_TOKEN"), "pr-fixture-token")
+seen_env.clear()
+with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
+    n.gh(["api", "repos/x"])
+check("gh without an override inherits the shared token", seen_env, {})
+# Workflow wiring: caller-repository scope, Pull requests write only, wired into
+# the nudge step alone so conflicts and other consumers stay on the shared token.
+workflow = (root / ".github/workflows/reusable-chief-sweep.yml").read_text()
+check("dedicated token is scoped to the caller repository", 'repositories: "${{ github.event.repository.name }}"' in workflow, True)
+check("dedicated token requests only Pull requests write", workflow.count("permission-pull-requests: write"), 1)
+check("dedicated token is passed to the nudge step only", workflow.count("PR_NUDGE_TOKEN"), 1)
+check("nudge step receives the dedicated token output", "PR_NUDGE_TOKEN: ${{ steps.chief-pr-nudge.outputs.token }}" in workflow, True)
 sys.exit(1 if fails else 0)
