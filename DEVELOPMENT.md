@@ -73,7 +73,7 @@ Anti-flip protection: a card re-moves only when its evidence changed; a move bac
 * PR title: `type: description (#N)`. No person names in PR titles, ever.
 * PR body includes the closing keyword, one per line: `Closes #N`.
 * For app behavior a person can verify, fill **How to test** with numbered steps and expected results. Workflow or CI-only PRs do not need manual steps. Admiral reminds hgosalia, mindfazer, and VetchTheSpy only, never automation accounts. Screenshots only for visual changes.
-* Every PR requests VetchTheSpy as reviewer and assigns the implementer.
+* Every PR requests the other agent as reviewer (Vetch on mindfazer's PRs, mindfazer on Vetch's) and assigns the implementer.
 * Issues, PRs and comments end with an **Action Items** section naming who owes what. List the Boss only for a real decision from him, addressed as `Boss (@hgosalia)`; otherwise write "None".
 
 ## 7. The gate (automatic referee, no AI)
@@ -88,8 +88,8 @@ The gate keeps one report comment up to date per PR and, from stage 2, sets the 
 
 ## 8. Merge authority and stages
 
-* **The Boss merges.** The one exception: at CHIEF_STAGE=2 the Admiral merges risk:low dependency-bot PRs (dependabot, renovate) that are fully green: patch or minor bump, risk not high, CI passing. Major bumps stay human.
-* `CHIEF_STAGE` is an org variable. Stage 1: the gate reports only. Stage 2 (current): commit status plus the risk:low bot merge. Stage 3 (proposed in [#440](https://github.com/hothsys/.github/issues/440), **not live**): adds an explicit up-front auto-approve for dependabot and renovate risk:low PRs before the merge.
+* **The Boss merges, with two exceptions from CHIEF_STAGE=2.** The Admiral merges risk:low PRs that are peer-approved on the latest commit with no open review threads and CI passing (a docs-only PR may have no CI), and risk:low dependency-bot PRs (dependabot, renovate) with a patch or minor bump and CI passing. Major bumps, risk:medium and risk:high stay human. The gate report on the current head and GitHub merge protections determine the actual route; a risk label alone does not. Do not treat an owner hold or unmet required review as a merge hand-off.
+* `CHIEF_STAGE` is an org variable. Stage 1: the gate reports only. Stage 2 (current): commit status plus the risk:low merges above. Stage 3 (proposed in [#440](https://github.com/hothsys/.github/issues/440), **not live**): adds an explicit up-front auto-approve for dependabot and renovate risk:low PRs before the merge.
 * The normal `main` push path runs `move-tag.yml` to promote the active major (`v3`) to that commit. This does not change any manual dispatch or merge authority.
 
 ## 9. While a review is pending: never idle
@@ -99,8 +99,8 @@ The gate keeps one report comment up to date per PR and, from stage 2, sets the 
 
 ## 10. Stuck work and nudges
 
-* An item is stuck when it is in flight and has seen no activity from anyone but the Admiral for 3 hours (Muse gets 5). An assigned issue with no branch gets 24 hours.
-* At most one nudge per item per 24 hours. A status reply counts as activity and buys one cooldown, not silence forever.
+* An item is stuck when it is in flight and has seen no activity from anyone but the Admiral for 3 hours (Muse gets 5). An assigned issue with no branch is nudged after 3 hours, and only while it is in the Ready lane.
+* At most one nudge per item per 24 hours. On a branchless issue the assignee's status replies do not restart the clock; a `Blocked by #N` or `Depends on #N` declaration does. The nudge asks for a branch or the blocker.
 * Never nudged: `needs-human` or `no-chief` items, draft PRs, and branchless issues whose latest non-empty Action Items names the Boss. His queue is never nagged; the board already shows it Blocked.
 
 ## 11. Priorities
