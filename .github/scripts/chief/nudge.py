@@ -309,7 +309,7 @@ def main():
             ready = ready_for_repo(repo)
         except (OSError, ValueError, TypeError, AttributeError):
             print("::warning::could not verify the complete Ready lane; skipping branchless nudges")
-    sent = no_branch_sent = 0
+    sent = no_branch_sent = rejected = 0
     for item in items:
         if sent >= cfg["max"]:
             break
@@ -346,22 +346,30 @@ def main():
             body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
             print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
             if not dry:
-                gh(
-                    [
-                        "api",
-                        "-X",
-                        "POST",
-                        f"repos/{repo}/issues/{n:d}/comments",
-                        "-f",
-                        "body=" + body,
-                    ]
-                )
+                try:
+                    gh(
+                        [
+                            "api",
+                            "-X",
+                            "POST",
+                            f"repos/{repo}/issues/{n:d}/comments",
+                            "-f",
+                            "body=" + body,
+                        ]
+                    )
+                except (RuntimeError, OSError):
+                    rejected += 1
+                    print(f"::warning::#{n:d}: nudge delivery failed")
+                    continue
             sent += 1
             if branchless:
                 no_branch_sent += 1
         except Exception as e:
             print(f"#{n:d}: error: {e}")
-    print(f"done, {sent:d} nudge(s){' (dry run)' if dry else ''}")
+    if dry:
+        print(f"done, {sent:d} nudge(s) selected (dry run)")
+    else:
+        print(f"done, {sent:d} nudge(s) delivered, {rejected:d} rejected")
 
 
 def run():

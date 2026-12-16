@@ -134,4 +134,41 @@ def run_nudges(ready_result):
 
 check("only actual Ready branchless items post", run_nudges(lambda _: {"I_10"}), [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
 check("unverified board makes zero branchless posts, keeps normal nudges", run_nudges(ValueError("incomplete")), [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+# Keep the real gh wrapper to exercise subprocess error handling, but stub all I/O.
+import contextlib
+import io
+import subprocess
+
+
+def delivery(dry=False):
+    posts = []
+
+    def items(path):
+        if "/pulls?" in path:
+            return [dict(pr, number=num, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z") for num in (30, 31)]
+        return []
+
+    def post(args, *, capture_output, text):
+        assert args[:4] == ["gh", "api", "-X", "POST"]
+        posts.append(args[4])
+        if args[4].endswith("/30/comments"):
+            return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 403\nPRIVATE_FIXTURE_DATA\n::error::untrusted")
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    output = io.StringIO()
+    argv = ["test", "--dry-run"] if dry else ["test"]
+    with patch.dict(n.os.environ, {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy", "MAX_NUDGES": "1"}, clear=True), patch.object(n, "api_list", items), patch.object(n.subprocess, "run", post), patch.object(n.sys, "argv", argv), contextlib.redirect_stdout(output):
+        n.main()
+    return posts, output.getvalue()
+
+
+posts, output = delivery()
+check("403 does not consume the delivery cap or stop the next post", posts, [f"repos/{repo}/issues/{i}/comments" for i in (30, 31)])
+check("403 produces exactly one fixed warning for the rejected item", [line for line in output.splitlines() if line.startswith("::warning::")], ["::warning::#30: nudge delivery failed"])
+check("failed write output does not expose subprocess text", any(marker in output for marker in ("PRIVATE_FIXTURE_DATA", "::error::untrusted", "HTTP 403")), False)
+check("one accepted and one rejected post are counted separately", output.splitlines()[-1], "done, 1 nudge(s) delivered, 1 rejected")
+posts, output = delivery(dry=True)
+check("dry run never posts", posts, [])
+check("dry run counts selections rather than deliveries", output.splitlines()[-1], "done, 1 nudge(s) selected (dry run)")
+
 sys.exit(1 if fails else 0)
