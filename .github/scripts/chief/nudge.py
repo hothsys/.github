@@ -267,16 +267,47 @@ def gh(args, check=True, token=None):
 
 
 def post_nudge(repo, number, body, is_pr):
-    """Post one nudge comment. A PR post uses only the dedicated caller-repository
-    token and fails closed when it is missing; it never falls back to GH_TOKEN."""
-    args = ["api", "-X", "POST", f"repos/{repo}/issues/{number:d}/comments", "-f", "body=" + body]
-    if not is_pr:
-        gh(args)
-        return
-    token = os.environ.get("PR_NUDGE_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("PR nudge token is missing; not falling back to the shared token")
-    gh(args, token=token)
+    """Post one nudge comment; return (delivered, HTTP error code if known).
+
+    A PR post uses only the dedicated caller-repository token and fails
+    closed when it is missing, never falling back to GH_TOKEN. Issue posts
+    keep the shared token. The dedicated token never reaches a child as
+    itself; it is handed over only as GH_TOKEN for the PR post. Command
+    output is never exposed: only the status from the response line.
+    """
+    token = None
+    if is_pr:
+        token = os.environ.get("PR_NUDGE_TOKEN", "").strip()
+        if not token:
+            return False, None
+    env = {k: v for k, v in os.environ.items() if k != "PR_NUDGE_TOKEN"}
+    if token:
+        env["GH_TOKEN"] = token
+    try:
+        result = subprocess.run(
+            [
+                "gh",
+                "api",
+                "-X",
+                "POST",
+                f"repos/{repo}/issues/{number:d}/comments",
+                "--include",
+                "-f",
+                "body=" + body,
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=env,
+        )
+    except OSError:
+        return False, None
+    if result.returncode == 0:
+        return True, None
+    # --include places the response status first. Never inspect headers, body, or stderr.
+    first_line = result.stdout.partition("\n")[0].rstrip("\r")
+    status = re.match(r"HTTP/[123](?:\.[0-9])? ([45][0-9]{2})(?: |$)", first_line)
+    return False, status[1] if status else None
 
 
 def api_list(path):
@@ -329,7 +360,7 @@ def main():
             ready = ready_for_repo(repo)
         except (OSError, ValueError, TypeError, AttributeError):
             print("::warning::could not verify the complete Ready lane; skipping branchless nudges")
-    sent = no_branch_sent = 0
+    sent = no_branch_sent = rejected = 0
     for item in items:
         if sent >= cfg["max"]:
             break
@@ -366,13 +397,21 @@ def main():
             body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
             print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
             if not dry:
-                post_nudge(repo, n, body, item["is_pr"])
+                delivered, status = post_nudge(repo, n, body, item["is_pr"])
+                if not delivered:
+                    rejected += 1
+                    suffix = f" (HTTP {status})" if status else ""
+                    print(f"::warning::#{n:d}: nudge delivery failed{suffix}")
+                    continue
             sent += 1
             if branchless:
                 no_branch_sent += 1
         except Exception as e:
             print(f"#{n:d}: error: {e}")
-    print(f"done, {sent:d} nudge(s){' (dry run)' if dry else ''}")
+    if dry:
+        print(f"done, {sent:d} nudge(s) selected (dry run)")
+    else:
+        print(f"done, {sent:d} nudge(s) delivered, {rejected:d} rejected")
 
 
 def run():

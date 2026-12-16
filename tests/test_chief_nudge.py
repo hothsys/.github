@@ -114,6 +114,7 @@ check("Vetch branchless Ready wait is 3h", n.decide_nudge(issue(["VetchTheSpy"],
 check("ordinary reviews retain Vetch's extra time", n.decide_nudge(pr, now, ago(4), None, dcfg), None)
 # Exercise the whole nudge run with inert offline fixtures before any posting.
 from unittest.mock import patch
+import subprocess
 
 
 def run_nudges(ready_result, pr_token="pr-fixture-token"):
@@ -126,43 +127,41 @@ def run_nudges(ready_result, pr_token="pr-fixture-token"):
         if "/pulls?" in path:
             return [dict(pr, number=30, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z")]
         return []
-    def writes(args, token=None):
-        posts.append((args[3], token))
+    def writes(args, *, capture_output, text, errors, env):
+        assert args[:4] == ["gh", "api", "-X", "POST"] and args[5] == "--include"
+        posts.append((args[4], env.get("GH_TOKEN"), "PR_NUDGE_TOKEN" in env))
+        return subprocess.CompletedProcess(args, 0, "{}", "")
     env = {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy", "GH_TOKEN": "shared-fixture-token"}
     if pr_token is not None:
         env["PR_NUDGE_TOKEN"] = pr_token
-    with patch.dict(n.os.environ, env, clear=True), patch.object(n, "api_list", items), patch.object(n, "gh", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
+    with patch.dict(n.os.environ, env, clear=True), patch.object(n, "api_list", items), patch.object(n.subprocess, "run", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
         n.main()
     return posts
 
 posts = run_nudges(lambda _: {"I_10"})
-check("only actual Ready branchless items post", [p for p, _ in posts], [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
-check("issue posts keep the shared token, only the PR post uses the dedicated token", [t for _, t in posts], [None, None, "pr-fixture-token"])
-check("unverified board makes zero branchless posts, keeps normal nudges", [p for p, _ in run_nudges(ValueError("incomplete"))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
-check("missing dedicated token: PR post fails closed, issue posts still go out on the shared token", run_nudges(lambda _: {"I_10"}, pr_token=None), [(f"repos/{repo}/issues/{i}/comments", None) for i in (10, 20)])
-check("empty dedicated token: no fallback to the shared token", [p for p, _ in run_nudges(lambda _: {"I_10"}, pr_token="  ")], [f"repos/{repo}/issues/{i}/comments" for i in (10, 20)])
+check("only actual Ready branchless items post", [p for p, _, _ in posts], [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
+check("issue posts keep the shared token, only the PR post uses the dedicated token", [t for _, t, _ in posts], ["shared-fixture-token", "shared-fixture-token", "pr-fixture-token"])
+check("dedicated token name reaches no child environment", [flag for _, _, flag in posts], [False, False, False])
+check("unverified board makes zero branchless posts, keeps normal nudges", [p for p, _, _ in run_nudges(ValueError("incomplete"))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+check("missing dedicated token: PR post fails closed, issue posts still go out on the shared token", [(p, t) for p, t, _ in run_nudges(lambda _: {"I_10"}, pr_token=None)], [(f"repos/{repo}/issues/{i}/comments", "shared-fixture-token") for i in (10,20)])
+check("empty dedicated token: no fallback to the shared token", [p for p, _, _ in run_nudges(lambda _: {"I_10"}, pr_token="")], [f"repos/{repo}/issues/{i}/comments" for i in (10,20)])
 # Actual child environments: the dedicated token is stripped from every
 # child and reaches gh only as GH_TOKEN for the PR post call.
-import subprocess as _sp
 child_envs = []
-def fake_run(args, capture_output, text, env=None):
+def fake_run(args, capture_output, text, errors=None, env=None):
     child_envs.append(dict(env or {}))
-    return _sp.CompletedProcess(args, 0, "{}", "")
+    return subprocess.CompletedProcess(args, 0, "{}", "")
 with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token", "PR_NUDGE_TOKEN": "pr-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
     n.gh(["api", "repos/x/y/issues?state=open"])  # read
-    n.post_nudge("x/y", 10, "body", False)  # issue POST
-    n.post_nudge("x/y", 30, "body", True)  # PR POST
+    check("issue POST delivered on the shared token", n.post_nudge("x/y", 10, "body", False), (True, None))
+    check("PR POST delivered on the dedicated token", n.post_nudge("x/y", 30, "body", True), (True, None))
 check("read, issue POST and PR POST each spawn a child", len(child_envs), 3)
 check("dedicated token stripped from every child environment", ["PR_NUDGE_TOKEN" in e for e in child_envs], [False, False, False])
 check("child GH_TOKEN is shared for read and issue POST, dedicated only for PR POST", [e.get("GH_TOKEN") for e in child_envs], ["shared-fixture-token", "shared-fixture-token", "pr-fixture-token"])
 child_envs.clear()
-try:
-    with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
-        n.post_nudge("x/y", 30, "body", True)
-    missing_raised = False
-except RuntimeError:
-    missing_raised = True
-check("missing dedicated token: PR POST raises before any child runs", (missing_raised, child_envs), (True, []))
+with patch.dict(n.os.environ, {"GH_TOKEN": "shared-fixture-token"}, clear=True), patch.object(n.subprocess, "run", fake_run):
+    missing_result = n.post_nudge("x/y", 30, "body", True)
+check("missing dedicated token: PR POST rejected before any child runs", (missing_result, child_envs), ((False, None), []))
 # Workflow wiring: caller-repository scope, Pull requests write only, wired into
 # the nudge step alone so conflicts and other consumers stay on the shared token.
 workflow = (root / ".github/workflows/reusable-chief-sweep.yml").read_text()
@@ -172,4 +171,59 @@ check("dedicated mint requests only Pull requests write", (mint.count("permissio
 check("dedicated token requests only Pull requests write", workflow.count("permission-pull-requests: write"), 1)
 check("dedicated token is passed to the nudge step only", workflow.count("PR_NUDGE_TOKEN"), 1)
 check("nudge step receives the dedicated token output", "PR_NUDGE_TOKEN: ${{ steps.chief-pr-nudge.outputs.token }}" in workflow, True)
+# Keep the real delivery path to exercise subprocess error handling, but stub all I/O.
+import contextlib
+import io
+
+
+def delivery(dry=False, failure_stdout="", launch_error=False):
+    posts = []
+
+    def items(path):
+        if "/pulls?" in path:
+            return [dict(pr, number=num, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z") for num in (30, 31)]
+        return []
+
+    def post(args, *, capture_output, text, errors, env):
+        assert args[:4] == ["gh", "api", "-X", "POST"]
+        assert args[5] == "--include" and capture_output and text and errors == "replace"
+        assert env.get("GH_TOKEN") == "pr-fixture-token" and "PR_NUDGE_TOKEN" not in env
+        posts.append(args[4])
+        if args[4].endswith("/30/comments"):
+            if launch_error:
+                raise OSError("PRIVATE_LAUNCH_ERROR")
+            return subprocess.CompletedProcess(args, 1, failure_stdout, "gh: HTTP 403\nPRIVATE_FIXTURE_DATA\n::error::untrusted")
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    output = io.StringIO()
+    argv = ["test", "--dry-run"] if dry else ["test"]
+    with patch.dict(n.os.environ, {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy", "MAX_NUDGES": "1", "GH_TOKEN": "shared-fixture-token", "PR_NUDGE_TOKEN": "pr-fixture-token"}, clear=True), patch.object(n, "api_list", items), patch.object(n.subprocess, "run", post), patch.object(n.sys, "argv", argv), contextlib.redirect_stdout(output):
+        n.main()
+    return posts, output.getvalue()
+
+
+def warnings(output):
+    return [line for line in output.splitlines() if line.startswith("::warning::")]
+
+
+response = "HTTP/2.0 403 PRIVATE_REASON\r\nX-Private: PRIVATE_HEADER\r\n\r\nPRIVATE_BODY\nHTTP/2.0 500 spoofed"
+posts, output = delivery(failure_stdout=response)
+check("403 does not consume the delivery cap or stop the next post", posts, [f"repos/{repo}/issues/{i}/comments" for i in (30, 31)])
+check("403 logs only the status from the response line", warnings(output), ["::warning::#30: nudge delivery failed (HTTP 403)"])
+check("no output from response or subprocess reaches the log", any(marker in output for marker in ("PRIVATE_", "::error::untrusted", "HTTP 500", "X-Private")), False)
+check("one accepted and one rejected post are counted separately", output.splitlines()[-1], "done, 1 nudge(s) delivered, 1 rejected")
+for name, raw, launch_error in (
+    ("no HTTP response", "", False),
+    ("status-looking text in body", "PRIVATE_BODY\nHTTP/2.0 403 Forbidden", False),
+    ("malformed or overlong status", "HTTP/2.0 4039 PRIVATE_BODY", False),
+    ("success status on command failure", "HTTP/2 201 PRIVATE_BODY", False),
+    ("no subprocess could launch", "", True),
+):
+    _, output = delivery(failure_stdout=raw, launch_error=launch_error)
+    check(name + " uses only the fixed fallback", warnings(output), ["::warning::#30: nudge delivery failed"])
+    check(name + " leaks no diagnostic text", any(marker in output for marker in ("PRIVATE_", "::error::untrusted", "HTTP 403")), False)
+posts, output = delivery(dry=True)
+check("dry run never posts", posts, [])
+check("dry run counts selections rather than deliveries", output.splitlines()[-1], "done, 1 nudge(s) selected (dry run)")
+
 sys.exit(1 if fails else 0)
