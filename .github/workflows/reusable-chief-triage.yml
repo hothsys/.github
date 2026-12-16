@@ -253,6 +253,7 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: read
           permission-issues: write
+          permission-issue-fields: read
       # A fresh runner and a fresh checkout of the pinned scripts: nothing the model touched.
       - uses: actions/checkout@v6
         with:
