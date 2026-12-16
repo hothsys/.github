@@ -259,6 +259,34 @@ def gh(args, check=True):
     return r.stdout
 
 
+def post_nudge(repo, number, body):
+    """Return (delivered, HTTP error code if known) without exposing command output."""
+    try:
+        result = subprocess.run(
+            [
+                "gh",
+                "api",
+                "-X",
+                "POST",
+                f"repos/{repo}/issues/{number:d}/comments",
+                "--include",
+                "-f",
+                "body=" + body,
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except OSError:
+        return False, None
+    if result.returncode == 0:
+        return True, None
+    # --include places the response status first. Never inspect headers, body, or stderr.
+    first_line = result.stdout.partition("\n")[0].rstrip("\r")
+    status = re.match(r"HTTP/[123](?:\.[0-9])? ([45][0-9]{2})(?: |$)", first_line)
+    return False, status[1] if status else None
+
+
 def api_list(path):
     out, dec, i = [], json.JSONDecoder(), 0
     text = gh(["api", path, "--paginate"]).strip()
@@ -309,7 +337,7 @@ def main():
             ready = ready_for_repo(repo)
         except (OSError, ValueError, TypeError, AttributeError):
             print("::warning::could not verify the complete Ready lane; skipping branchless nudges")
-    sent = no_branch_sent = 0
+    sent = no_branch_sent = rejected = 0
     for item in items:
         if sent >= cfg["max"]:
             break
@@ -346,22 +374,21 @@ def main():
             body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
             print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
             if not dry:
-                gh(
-                    [
-                        "api",
-                        "-X",
-                        "POST",
-                        f"repos/{repo}/issues/{n:d}/comments",
-                        "-f",
-                        "body=" + body,
-                    ]
-                )
+                delivered, status = post_nudge(repo, n, body)
+                if not delivered:
+                    rejected += 1
+                    suffix = f" (HTTP {status})" if status else ""
+                    print(f"::warning::#{n:d}: nudge delivery failed{suffix}")
+                    continue
             sent += 1
             if branchless:
                 no_branch_sent += 1
         except Exception as e:
             print(f"#{n:d}: error: {e}")
-    print(f"done, {sent:d} nudge(s){' (dry run)' if dry else ''}")
+    if dry:
+        print(f"done, {sent:d} nudge(s) selected (dry run)")
+    else:
+        print(f"done, {sent:d} nudge(s) delivered, {rejected:d} rejected")
 
 
 def run():
