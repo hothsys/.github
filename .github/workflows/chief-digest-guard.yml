@@ -1,7 +1,7 @@
 name: admiral-worlock-digest-guard
 # The Factory Digest issue is written by the chief only. Agent accounts must not comment on it:
 # this hides any such comment (reversible, shown as "off topic"). The chief's triage and respond
-# workflows skip the issue by its digest label (or by title if the label is ever removed), and the sweep skips it in its backlog.
+# workflows skip the issue by its digest label, and the sweep skips it in its backlog.
 on:
   issue_comment:
     types: [created]
@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 10
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
-      (contains(github.event.issue.labels.*.name, 'digest') || endsWith(github.event.issue.title, 'Factory Digest')) &&
+      contains(github.event.issue.labels.*.name, 'digest') &&
       contains(fromJSON(vars.AGENT_ACTORS || '[]'), github.actor)
     runs-on: ubuntu-latest
     environment:

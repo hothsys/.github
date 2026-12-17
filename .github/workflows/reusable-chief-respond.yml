@@ -56,7 +56,6 @@ jobs:
        startsWith(github.event.comment.body, '@admiral-worlock ready') ||
        startsWith(github.event.comment.body, '@admiral-worlock unblocked')) &&
       !contains(github.event.issue.labels.*.name, 'digest') &&
-      !endsWith(github.event.issue.title, 'Factory Digest') &&
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
        contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
     runs-on: ubuntu-latest
@@ -134,7 +133,6 @@ jobs:
       github.actor != 'admiral-worlock[bot]' &&
       contains(github.event.comment.body, '@admiral-worlock') &&
       !contains(github.event.issue.labels.*.name, 'digest') &&
-      !endsWith(github.event.issue.title, 'Factory Digest') &&
       !startsWith(github.event.comment.body, '@admiral-worlock ping') &&
       !startsWith(github.event.comment.body, '@admiral-worlock queued') &&
       !startsWith(github.event.comment.body, '@admiral-worlock ready') &&

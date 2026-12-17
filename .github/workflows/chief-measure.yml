@@ -48,7 +48,7 @@ jobs:
           # Attach to today's digest, else the most recent open one; skip if neither.
           TODAY=$(TZ=America/New_York date +%F)
           num=$(gh api "repos/hothsys/.github/issues?state=open&labels=digest&per_page=100" --paginate \
-            --jq '.[] | select(.pull_request == null) | select(.title | endswith("Factory Digest")) | .number' | sort -rn | head -1)
+            --jq '.[] | select(.pull_request == null) | .number' | sort -rn | head -1)
           if [ -z "$num" ]; then
             echo "::notice::no open Factory Digest issue; skipping weekly measurement post"
             exit 0
