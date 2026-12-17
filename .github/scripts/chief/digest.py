@@ -245,7 +245,9 @@ def compute(repo, boss, idle_h):
             active.append(label)
     open_issues, no_owner = [], []
     for i in api(f"repos/{repo}/issues?state=open&per_page=100"):
-        if i.get("pull_request") or i["title"].endswith("Factory Digest"):
+        if i.get("pull_request") or any(
+            label.get("name") == "digest" for label in i.get("labels", [])
+        ):
             continue
         n = i["number"]
         label = f"#{n} {title(i['title'])}"

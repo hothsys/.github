@@ -21,7 +21,6 @@ jobs:
       vars.FACTORY_PAUSED != 'true' &&
       github.actor != 'admiral-worlock[bot]' &&
       !contains(github.event.issue.labels.*.name, 'digest') &&
-      !endsWith(github.event.issue.title, 'Factory Digest') &&
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
        contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
     runs-on: ubuntu-latest
@@ -122,7 +121,7 @@ jobs:
             0. Before you answer, reason about this issue against the open backlog:
                run gh issue list --state open --limit 100 --json number,title and read
                the titles and numbers only (never fetch another issue's body, and skip
-               any issue titled "Factory Digest"). Weigh this issue's priority against
+               issues with the `digest` label). Weigh this issue's priority against
                that backlog, flag likely duplicates by number with a link, and name
                related issues by number so the assignee starts with context.
             1. Current assignees: "${{ join(github.event.issue.assignees.*.login, ',') }}".

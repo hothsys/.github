@@ -8,6 +8,7 @@ cat > "$d/gh" <<'MOCK'
 #!/usr/bin/env bash
 if [[ "$2" != *'/issues?'* ]]; then printf '%s\n' "$VISIBILITY"; exit; fi
 if [[ "${MODE:-}" == failed ]]; then printf '0\n'; exit 1; fi
+if [[ "${MODE:-}" == filter ]]; then jq -er "$5" <<< "$COUNTS"; exit $?; fi
 printf '%s' "$COUNTS"
 MOCK
 chmod +x "$d/gh"
@@ -26,6 +27,9 @@ check 1 '' unknown ''
 check 1 '' public ''
 check 1 '' public $'0\ninvalid\n'
 check 1 '' public $'0\n' failed
+check 0 $'publish=true\nactive=false' public '[{"title":"Arbitrary labeled title","labels":[{"name":"digest"}]}]' filter
+check 0 $'publish=true\nactive=true' public '[{"title":"Fix Factory Digest","labels":[]}]' filter
+check 5 '' public '[{"title":"Incomplete record"}]' filter
 grep -A3 'name: Pick the model list' "$wf" | grep -q "outputs.active == 'true'"
 grep -q "vars.FACTORY_PAUSED != 'true'" "$wf"
 echo 'Digest activity fixtures passed.'

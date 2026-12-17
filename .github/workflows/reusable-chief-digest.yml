@@ -50,8 +50,8 @@ jobs:
           # REST list (issues and PRs together, updated since), not search: the search API
           # rejects a query without is:issue or is:pull-request, which made this step read 0.
           page_counts=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=all&since=$since&per_page=100" --paginate --jq '
-            if type == "array" and all(.[]; (.title | type) == "string")
-            then [.[] | select(.title | endswith("Factory Digest") | not)] | length
+            if type == "array" and all(.[]; (.labels | type == "array" and all(.[]; (.name | type) == "string")))
+            then [.[] | select(([.labels[].name] | index("digest")) == null)] | length
             else error("Incomplete digest activity page") end')
           if ! grep -Eq '^[0-9]+$' <<< "$page_counts" || grep -qvE '^[0-9]+$' <<< "$page_counts"; then
             echo "::error::Digest activity check returned no complete counts."
@@ -68,6 +68,8 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           BOSS_LOGIN: hgosalia
         run: |
+          # find-labeled-digest:begin
+          set -euo pipefail
           # One issue per day, org-wide: "YYYY-MM-DD Factory Digest" on the ET date.
           TODAY=$(TZ=America/New_York date +%F)
           TITLE="$TODAY Factory Digest"
@@ -75,9 +77,18 @@ jobs:
           # so concurrent repo runs see each other's issue immediately.
           list_titles() {
             gh api "repos/hothsys/.github/issues?state=all&per_page=100" --paginate \
-              --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv'
+              --jq '.[] | select(.pull_request == null) | [.number, .title, ([.labels[].name] | index("digest") != null)] | @tsv'
           }
-          num=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
+          find_today() {
+            local matches
+            matches=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1 " " $3}') || return 1
+            if grep -qE ' false$' <<< "$matches"; then
+              echo "::error::An existing daily digest has no digest label." >&2
+              return 1
+            fi
+            awk '$2 == "true" {print $1}' <<< "$matches" | sort -n | sed -n '1p'
+          }
+          num=$(find_today)
           if [ -z "$num" ]; then
             # One-line body, e.g. "Daily Digest for Hothsys (Dec 4th, 2026)." on the ET date.
             day=$(TZ=America/New_York date +%-d)
@@ -89,15 +100,20 @@ jobs:
               *) sfx=th ;;
             esac
             BODY="Daily Digest for Hothsys ($(TZ=America/New_York date +%b) ${day}${sfx}, $(TZ=America/New_York date +%Y))."
-            # The digest label (created in the repo, not by this workflow) is what the chief's other
-            # workflows skip; the title match is the fallback. If the label were ever missing, still
-            # create the issue so the digest is not lost.
-            url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --label digest --assignee "$BOSS_LOGIN") ||
-              url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --assignee "$BOSS_LOGIN")
+            # Include the label in the create operation, never in a follow-up step.
+            # Fail visibly rather than create a digest that normal triage would see.
+            if ! url=$(gh issue create --repo hothsys/.github --title "$TITLE" --body "$BODY" --label digest --assignee "$BOSS_LOGIN"); then
+              echo "::error::Could not create the Factory Digest with its digest label."
+              exit 1
+            fi
             num=${url##*/}
             # Race recheck: if a same-title issue with a lower number now exists,
             # close ours as the duplicate and use the lower. Both racers converge.
-            winner=$(list_titles | awk -F'\t' -v t="$TITLE" '$2 == t {print $1}' | sort -n | head -1)
+            winner=$(find_today)
+            if [ -z "$winner" ]; then
+              echo "::error::Could not verify the new Factory Digest label."
+              exit 1
+            fi
             if [ -n "$winner" ] && [ "$winner" != "$num" ]; then
               gh issue close "$num" --repo hothsys/.github \
                 --comment "Duplicate of #$winner: two digest runs created today's issue at the same time; using #$winner."
@@ -106,12 +122,14 @@ jobs:
           fi
           echo "DIGEST_ISSUE_NUMBER=$num" >> "$GITHUB_ENV"
           echo "Today's Factory Digest issue: #$num"
+          # find-labeled-digest:end
           # Close older digests: any other open issue with the digest label and a dated digest title.
           # Today's issue is never touched, and a closed digest still takes comment updates.
           # close-old-digests:begin
           gh api "repos/hothsys/.github/issues?state=open&labels=digest&per_page=100" --paginate \
-            --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv' |
-          while IFS=$'\t' read -r old title; do
+            --jq '.[] | select(.pull_request == null) | [.number, .title, ([.labels[].name] | index("digest") != null)] | @tsv' |
+          while IFS=$'\t' read -r old title labeled; do
+            [ "$labeled" = true ] || continue
             [ "$old" = "$num" ] && continue
             echo "$title" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} Factory Digest$' || continue
             gh issue close "$old" --repo hothsys/.github --reason completed || echo "could not close #$old"

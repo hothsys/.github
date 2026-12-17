@@ -9,7 +9,6 @@ jq -sr --argjson trusted "$trusted" '
     ($login != null and $login != "admiral-worlock[bot]") and
     ((["OWNER", "MEMBER", "COLLABORATOR"] | index($association)) != null or
       ($trusted | index($login)) != null) and
-    ((.title | endswith("Factory Digest")) | not) and
     (([.labels[].name] | any(. == "digest" or . == "needs-human")) | not) and
     (.assignees | length == 0);
   if ($trusted | type) != "array" then error("trusted actor list must be an array") else . end |
