@@ -1,7 +1,9 @@
 name: Admiral App permission audit
 
-# Manual baseline only. Add the weekly schedule after verifying coverage and output.
+# Weekly check on main, with manual dispatch still available.
 on:
+  schedule:
+    - cron: "17 15 * * 1"
   workflow_dispatch:
 
 permissions:
