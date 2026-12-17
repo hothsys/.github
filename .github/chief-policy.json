@@ -15,9 +15,13 @@
   },
   "app_permissions": {
     "actions": "write",
+    "checks": "write",
     "contents": "write",
+    "issue_fields": "write",
     "issues": "write",
+    "organization_projects": "write",
     "pull_requests": "write",
+    "security_events": "write",
     "statuses": "write"
   },
   "merge": {
