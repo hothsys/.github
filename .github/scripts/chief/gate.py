@@ -13,7 +13,7 @@ Qualifying dependency-bot PRs may merge without peer approval when the checked h
 low-risk, CI is passing, and the bump is patch or minor. Other bumps use normal review.
 The bump comes from the verified manifest diff; unclear changes use normal review.
 
-Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2" or "3"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
+Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2", "3", or "4"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
 BOT_LOGIN, ADVISORY (comma-separated exact check names treated as advisory, #459; unset means every check is required).
 Optional flag: --dry-run (print decisions, change nothing).
 """
@@ -30,6 +30,7 @@ MARK_REPORT = "<!-- admiral-worlock-gate -->"
 MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
+STAGE4_HOLDS = {"hold", "on-hold", "do-not-merge", "no-chief"}
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 DEPENDENCY_BOTS = {"dependabot[bot]", "renovate[bot]"}
 MANUAL_TEST_NOTE_AUTHORS = frozenset({"hgosalia", "mindfazer", "vetchthespy"})
@@ -229,6 +230,13 @@ def latest_reviews(reviews, author, bot, approvers):
     return latest
 
 
+def is_own_check(check):
+    name = (check.get("name") or "").lower()
+    return name in {OWN_CHECK_PREFIX, "admiral-worlock-gate"} or name.endswith(
+        " / admiral-worlock-gate"
+    )
+
+
 def ci_state(check_runs, statuses):
     bad, wait, total = 0, 0, 0
     for c in check_runs or []:
@@ -384,7 +392,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and verified
         and bool(files)
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
-        and cfg["stage"] in ("2", "3")
+        and cfg["stage"] in ("2", "3", "4")
         and risk == "low"
         and bump in ("patch", "minor")
     )
@@ -412,7 +420,9 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     n_reviews = len(counted)
     n_changes = len([r for r in counted if r["state"] == "CHANGES_REQUESTED"])
     ci = ci_state(check_runs, statuses)
-    held = "needs-human" in labels
+    held = "needs-human" in labels or (
+        cfg["stage"] == "4" and bool({name.casefold() for name in labels} & STAGE4_HOLDS)
+    )
     # #459: a configured list of advisory check names (CHIEF_GATE_ADVISORY, exact check names,
     # not job ids). Unset means every check is required. An approved PR whose only red checks
     # are advisory is awaiting a human merge, not "waiting", and gets no red-CI nudge.
@@ -473,7 +483,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         action = "escalate"
     elif state == "success" and dep_bot:
         action = "merge" if dependency_exception and ci == "passing" and not held else "wait_human"
-        auto3 = action == "merge" and cfg["stage"] == "3"
+        auto3 = action == "merge" and cfg["stage"] in ("3", "4")
     elif state == "success":
         docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
         if (
@@ -481,12 +491,14 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             and risk == "low"
             and (ci == "passing" or (ci == "none" and docs_only))
             and not held
-        ):
+        ) or (cfg["stage"] == "4" and risk in ("low", "medium") and ci == "passing" and not held):
             action = "merge"
         else:
             action = "wait_human"
     if risk == "high" and state == "success":
         action = "wait_human" if action != "escalate" else action
+    if cfg["stage"] == "4" and action == "merge" and not pr.get("_stage4_proven"):
+        action, auto3 = "wait_human", False
     # Ask only the three maintainers who can add manual app test steps.
     # Workflow-only changes are proved in CI. This note never changes the gate.
     needs_manual_steps = author.casefold() in MANUAL_TEST_NOTE_AUTHORS and any(
@@ -496,6 +508,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     return {
         "number": pr["number"],
         "head": head,
+        "base": (pr.get("base") or {}).get("sha"),
         "author": author,
         "state": state,
         "why": why,
@@ -562,7 +575,7 @@ def next_step_text(d, stage):
             )
         )
     if d["action"] == "merge":
-        return "Admiral Worlock will merge this one (risk:low, everything green)."
+        return f"Admiral Worlock will merge this one (risk:{d['risk']}, everything green)."
     if d["action"] == "wait_human" and d.get("dep_bot"):
         if d["bump"] == "major":
             return "Major version bump: a human merges."
@@ -590,10 +603,10 @@ def next_step_text(d, stage):
             if d["risk"] == "high"
             else "Ready for a human to press Merge."
         )
-        if d["risk"] == "low" and stage not in ("2", "3"):
+        if d["risk"] == "low" and stage not in ("2", "3", "4"):
             who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
         if d["held"]:
-            who += " (Held: the needs-human label is on.)"
+            who += " (A hold label is set.)"
         return who
     return "Waiting. Nothing for the Boss to do yet."
 
@@ -747,6 +760,135 @@ def verified_dependency_head(pr, commits):
     return None
 
 
+def stage4_required_green(rules, check_runs, statuses):
+    """Verify every named ruleset check, including its provider if specified."""
+    if not isinstance(rules, list):
+        return False
+    for rule in rules:
+        if rule["type"] == "required_workflows":
+            # GitHub's workflow objects cannot be safely mapped to check names here.
+            return False
+        if rule["type"] != "required_status_checks":
+            continue
+        for needed in rule["parameters"]["required_status_checks"]:
+            name = needed["context"]
+            integration = needed.get("integration_id")
+            if name == OWN_STATUS:
+                # The gate posts this status before rechecking and merging.
+                continue
+            greens = [
+                c
+                for c in check_runs
+                if c.get("name") == name
+                and c.get("status") == "completed"
+                and c.get("conclusion") == "success"
+                and (not integration or (c.get("app") or {}).get("id") == integration)
+            ]
+            if not greens and (
+                integration
+                or not any(
+                    s.get("context") == name and s.get("state") == "success" for s in statuses
+                )
+            ):
+                return False
+    return True
+
+
+def stage4_codeowners(repo, base):
+    # Locations and order from GitHub CODEOWNERS. Distinguish a real 404 from
+    # authorization, throttling or transport errors; none of those prove absence.
+    for name in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
+        response = subprocess.run(
+            [
+                "gh",
+                "api",
+                "-i",
+                "-H",
+                "Accept: application/vnd.github.raw",
+                f"repos/{repo}/contents/{name}?ref={base}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        status = response.stdout.splitlines()[0].split() if response.stdout else []
+        if response.returncode == 0 and len(status) > 1 and status[1] == "200":
+            parts = response.stdout.split("\n\n", 1)
+            if len(parts) == 2:
+                body = parts[1]
+                # Refuse patterns the legacy approximate matcher cannot prove safe.
+                if any(
+                    re.search(r"[!\[\]\\]", row.split()[0])
+                    for row in body.splitlines()
+                    if row.strip() and not row.lstrip().startswith("#")
+                ):
+                    return None
+                return body
+        if len(status) < 2 or status[1] != "404":
+            return None
+    return ""
+
+
+def stage4_evidence(repo, pr, entries, threads, check_runs, statuses):
+    base = pr["base"]
+    if (
+        not entries
+        or len(entries) != pr.get("changed_files")
+        or (not check_runs and not statuses)
+        or threads.get("pageInfo", {}).get("hasNextPage") is not False
+        or pr.get("state") != "open"
+        or pr.get("draft") is not False
+        or base.get("repo", {}).get("full_name") != repo
+        or base.get("ref") != base["repo"].get("default_branch")
+        or not re.fullmatch(r"[0-9a-f]{40}", base.get("sha") or "")
+        or any(e.get("status") == "renamed" and not e.get("previous_filename") for e in entries)
+    ):
+        return False, ""
+    owners = stage4_codeowners(repo, base["sha"])
+    if owners is None:
+        return False, ""
+    branch = base["ref"]
+    from urllib.parse import quote
+
+    rules = api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}")
+    # A green gate self-status and neutral/skipped checks alone aren't CI evidence.
+    real_green = any(
+        c.get("status") == "completed" and c.get("conclusion") == "success" and not is_own_check(c)
+        for c in check_runs
+    ) or any(s.get("context") != OWN_STATUS and s.get("state") == "success" for s in statuses)
+    return real_green and stage4_required_green(rules, check_runs, statuses), owners
+
+
+def stage4_recheck(repo, d, cfg):
+    data, skipped = collect(repo, d["number"], cfg)
+    if skipped or not data or data[0].get("mergeable_state") != "clean":
+        return False
+    fresh = decide(*data, cfg)
+    return fresh["action"] == "merge" and all(
+        fresh[name] == d[name]
+        for name in ("head", "base", "risk", "approved_by", "dependency_exception", "bump")
+    )
+
+
+def stage4_merge(repo, d, cfg):
+    # Recheck again after a possible dependency-bot approval. The merge itself
+    # uses an expected SHA and no administrative override or deferred auto-merge.
+    link = f"https://github.com/{repo}/pull/{d['number']:d}"
+    if not stage4_recheck(repo, d, cfg):
+        print(f"Stage 4: no merge for {link}, fresh evidence changed")
+        return
+    print(f"Stage 4: {link} at {d['head']}; risk={d['risk']}; reviewers={d['approved_by']}")
+    try:
+        outcome = api(
+            f"repos/{repo}/pulls/{d['number']:d}/merge",
+            method="PUT",
+            fields={"sha": d["head"], "merge_method": "squash"},
+        )
+    except RuntimeError:
+        print(f"Stage 4: merge not confirmed for {link}; inspect the PR, don't reissue blindly")
+        return
+    print(f"Stage 4: {'merged' if (outcome or {}).get('merged') else 'not merged'} {link}")
+
+
 def collect(repo, number, cfg):
     pr = api(f"repos/{repo}/pulls/{number:d}")
     if pr["state"] != "open" or pr.get("draft"):
@@ -765,7 +907,7 @@ def collect(repo, number, cfg):
             pr["_verified_dependency_head"] = None
     reviews = api(f"repos/{repo}/pulls/{number:d}/reviews?per_page=100", paginate=True)
     owner, name = repo.split("/")
-    q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}"
+    q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}"
     g = json.loads(
         gh(
             [
@@ -782,7 +924,8 @@ def collect(repo, number, cfg):
             ]
         )
     )
-    threads = g["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    thread_page = g["data"]["repository"]["pullRequest"]["reviewThreads"]
+    threads = thread_page["nodes"]
     unresolved = len([t for t in threads if not t["isResolved"]])
     sha = pr["head"]["sha"]
     check_runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True)
@@ -812,6 +955,11 @@ def collect(repo, number, cfg):
     )
     if r.returncode == 0:
         owners_txt = r.stdout
+    if cfg["stage"] == "4":
+        pr["_stage4_proven"], owners_txt = stage4_evidence(
+            repo, pr, entries, thread_page, check_runs, statuses
+        )
+        files += [f["previous_filename"] for f in entries if f.get("previous_filename")]
     return (
         pr,
         files,
@@ -952,7 +1100,7 @@ def apply(repo, d, stage, dry, cfg):
             method="POST",
             fields={"body": "{}\n\n## Action Items\n{}".format(*escalation(d))},
         )
-    if stage in ("2", "3"):
+    if stage in ("2", "3", "4"):
         api(
             f"repos/{repo}/statuses/{sha}",
             method="POST",
@@ -960,6 +1108,11 @@ def apply(repo, d, stage, dry, cfg):
         )
         if d["action"] == "merge":
             time.sleep(3)
+            if stage == "4" and not stage4_recheck(repo, d, cfg):
+                print(
+                    f"PR #{n:d}: Stage 4 merge skipped: fresh gate evidence changed or is incomplete"
+                )
+                return
             if d.get("dependency_exception"):
                 try:
                     done = (
@@ -986,6 +1139,9 @@ def apply(repo, d, stage, dry, cfg):
                 except RuntimeError as e:
                     print(f"approve PR #{n:d}: not approved: {e}")
                     return
+            if stage == "4":
+                stage4_merge(repo, d, cfg)
+                return
             r = subprocess.run(
                 [
                     "gh",

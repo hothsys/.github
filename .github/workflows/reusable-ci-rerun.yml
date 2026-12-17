@@ -20,7 +20,13 @@ jobs:
   rerun:
     timeout-minutes: 10
     name: ci-rerun
-    if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt == 1
+    # Matrix PR Tests move to the shared Stage 4 retry controller. Do not race it
+    # with this legacy bulk retry, even for native GitHub cancellation outcomes.
+    if: >-
+      github.event.workflow_run.conclusion == 'cancelled' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      !(vars.CHIEF_STAGE == '4' && github.repository == 'hothsys/matrix' &&
+        github.event.workflow_run.name == 'Tests' && github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     permissions:
       actions: write

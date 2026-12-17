@@ -1,17 +1,31 @@
 {
   "version": 1,
   "labels": {
-    "chief_only": ["risk:*", "needs-human"],
-    "chief_actors": ["admiral-worlock[bot]", "hgosalia"],
-    "dropped": ["agent:*", "status:*"]
+    "chief_only": [
+      "risk:*",
+      "needs-human"
+    ],
+    "chief_actors": [
+      "admiral-worlock[bot]",
+      "hgosalia"
+    ],
+    "dropped": [
+      "agent:*",
+      "status:*"
+    ]
   },
   "tags": {
-    "movable": ["v3"],
+    "movable": [
+      "v3"
+    ],
     "mover": ".github/workflows/move-tag.yml in hothsys/.github promotes the active major on pushes to main"
   },
   "triggers": {
     "rule": "caller workflows must not carry schedule:",
-    "allowed": ["workflow_dispatch", "event triggers"]
+    "allowed": [
+      "workflow_dispatch",
+      "event triggers"
+    ]
   },
   "app_permissions": {
     "actions": "write",
@@ -26,6 +40,13 @@
   },
   "merge": {
     "merger": "hgosalia",
-    "gate_auto_merge": "Stages 2 and 3: Admiral Worlock may merge eligible low-risk PRs with exact-head peer approval, no open review threads, and passing required checks (docs-only changes may have no checks). Verified low-risk Dependabot or Renovate patch/minor updates limited to dependency manifests or lockfiles may merge with passing CI without peer approval; Stage 3 adds a formal Admiral approval on the exact head before merge. Holds and merge protections still apply. Other PRs stay on the human merge route."
+    "gate_auto_merge": "Stages 2 and 3: Admiral Worlock may merge eligible low-risk PRs with exact-head peer approval, no open review threads, and passing required checks (docs-only changes may have no checks). Verified low-risk Dependabot or Renovate patch/minor updates limited to dependency manifests or lockfiles may merge with passing CI without peer approval; Stage 3 adds a formal Admiral approval on the exact head before merge. Holds and merge protections still apply. Other PRs stay on the human merge route. Stage 4 keeps the verified dependency exception and permits low- and medium-risk PRs after exact-head approval, verified green CI, resolved threads, no hold, and a fresh recheck. Unknown evidence and high risk stay manual.",
+    "tracker_close": "Part of #N links work only. The Admiral does not close issues from those links."
+  },
+  "stage4_retries": {
+    "pilot": "hothsys/matrix Tests on a current same-repo PR only; approved single-job read-only workflow version",
+    "capacity": "one total attempt after an unassigned runner, zero steps, and an explicit GitHub capacity annotation; no second lane",
+    "comment": "one exact run/job request from mindfazer or Vetch; two sequential eligible preflight-only infrastructure retries, stop at success, ask owner at the retry limit; no test failures or release jobs",
+    "switch": "CHIEF_STAGE=4; rollback to CHIEF_STAGE=3"
   }
 }

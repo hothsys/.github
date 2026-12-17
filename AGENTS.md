@@ -90,7 +90,7 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   assignee per 24 hours. An assigned issue with no branch is nudged after 3 hours, only while it is in the Ready lane; the assignee's
   status replies do not restart the clock, but a blocker declaration does. Never while the issue is waiting on the owner.
 - Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
-- Tracker close: a tracking issue is closed when every PR that says "Part of" it is done and at least one merged.
+- Tracker closure: `Part of #N` links work without closing the issue. Only the final PR uses `Closes #N`; the Admiral does not close trackers based on related PRs.
 - Gate and digest: the gate sets the risk label and keeps one report comment per PR. The digest is one comment a day.
 - Anti-flip: the board sync records each card's lane history and evidence. A card re-moves only when its evidence
   changed, a move back to the previous lane needs a 60-minute cooldown, and at 3 lane moves in 24 hours the card
