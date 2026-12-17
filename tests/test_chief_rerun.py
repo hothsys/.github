@@ -28,20 +28,27 @@ class Fake:
         self.confirm = True
         self.race = False
         self.capacity = capacity
+        self.first_run = deepcopy(self.run)
+        self.first_job = deepcopy(self.job)
 
     def get(self, path):
+        if f'/runs/{RUN}/attempts/1' in path:
+            return deepcopy(self.first_run)
         if f'/runs/{RUN}' in path:
             return deepcopy(self.run)
         if '/pulls/' in path:
             return deepcopy(self.pr)
         if '/check-runs/' in path:
-            return {'head_sha':HEAD,'status':'completed','conclusion':self.job['conclusion'],
-                    'app':{'slug':'github-actions'},'details_url':f'https://github.com/{r.REPO}/actions/runs/{RUN}/job/{self.job["id"]}'}
+            job_id = int(path.split('/')[-1])
+            job = self.first_job if job_id == JOB and self.run['run_attempt'] > 1 else self.job
+            return {'head_sha':HEAD,'status':'completed','conclusion':job['conclusion'],
+                    'app':{'slug':'github-actions'},'details_url':f'https://github.com/{r.REPO}/actions/runs/{RUN}/job/{job_id}'}
         raise AssertionError(path)
 
     def list(self, path, key=None):
         if path.endswith('/jobs'):
-            return [{**self.job,'check_run_url':f'https://api.github.com/{r.ROOT}/check-runs/101'}]
+            job = self.first_job if '/attempts/1/' in path and self.run['run_attempt'] > 1 else self.job
+            return [{**job,'check_run_url':f'https://api.github.com/{r.ROOT}/check-runs/{job["id"]}'}]
         if path.endswith('/pulls'):
             return [deepcopy(self.pr)]
         if path.endswith('/comments'):
@@ -86,57 +93,72 @@ class Stage4Retry(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_one_capacity_retry_even_when_run_says_failure(self):
+    def test_capacity_waits_for_agent_attempt_then_admiral_then_digest(self):
         f = Fake(capacity=True)
-        self.assertIn('would queue capacity', r.handle(f,f.event(),'completed',dry=True))
+        self.assertIn('ignored', r.handle(f,f.event(),'completed'))
+        self.assertIn('ignored', r.handle(f,command(),'comment'))
         self.assertFalse(f.calls or f.comments)
-        r.handle(f,f.event(),'completed')
-        r.handle(f,f.event(),'completed')
-        r.handle(f,command(),'comment')
-        f.complete(2)
+        f.complete(2, actor='mindfazer')
+        self.assertIn('ignored', r.handle(f,f.event(),'completed'))  # No command yet.
+        self.assertIn('would queue capacity try 2',r.handle(f,command(job=JOB+1),'comment',dry=True))
+        self.assertFalse(f.calls or f.comments)
+        r.handle(f,command(job=JOB+1),'comment')
+        r.handle(f,command(job=JOB+1),'comment')
+        self.assertEqual(f.calls,[JOB+1])
+        f.complete(3)
         original_visible = f.comments[0]['body'].partition('\n')[2]
         self.assertIn('digest only',r.handle(f,f.event(),'completed'))
         r.handle(f,f.event(),'completed')
-        self.assertEqual(f.calls,[JOB])
+        self.assertEqual(f.calls,[JOB+1])
         self.assertEqual(len(f.comments), 1)
         self.assertIn('state=exhausted', f.comments[0]['body'].partition('\n')[0])
         self.assertEqual(f.comments[0]['body'].partition('\n')[2], original_visible)
         self.assertNotIn('@hgosalia', f.comments[0]['body'])
 
-    def test_two_serial_retries_then_owner(self):
+    def test_capacity_denies_an_outside_actor_or_unverified_original(self):
+        for actor, original in [('outsider','cancelled'), ('VetchTheSpy','failure')]:
+            f = Fake(capacity=True)
+            f.first_job['conclusion'] = original
+            f.complete(2, actor=actor)
+            self.assertIn('ignored', r.handle(f,command(job=JOB+1),'comment'))
+            self.assertFalse(f.calls or f.comments)
+
+    def test_preflight_also_requires_agent_retry_then_owner_if_still_red(self):
         f = Fake()
         r.handle(f,command(),'comment')
-        r.handle(f,command(),'comment')
-        self.assertEqual(f.calls,[JOB])
-        f.complete(2)
-        r.handle(f,f.event(),'completed')
-        self.assertEqual(f.calls,[JOB,JOB+1])
+        self.assertFalse(f.calls or f.comments)
+        f.complete(2,actor='VetchTheSpy')
+        r.handle(f,command(job=JOB+1),'comment')
+        self.assertEqual(f.calls,[JOB+1])
         f.complete(3)
         r.handle(f,f.event(),'completed')
         r.handle(f,f.event(),'completed')
-        self.assertEqual(len(f.comments),3)
+        self.assertEqual(len(f.comments),2)
         self.assertIn('@hgosalia', f.comments[-1]['body'])
 
     def test_pass_or_different_actor_stops(self):
         for passed, actor in [(True, r.BOT), (False, 'someone-else')]:
             f = Fake()
-            r.handle(f,command(),'comment')
-            f.complete(2,passed,actor)
+            f.complete(2,actor='mindfazer')
+            r.handle(f,command(job=JOB+1),'comment')
+            f.complete(3,passed,actor)
             r.handle(f,f.event(),'completed')
-            self.assertEqual(f.calls,[JOB])
+            self.assertEqual(f.calls,[JOB+1])
+            self.assertEqual(len(f.comments),1)
 
     def test_unknown_infra_test_failure_hold_stale_head_and_unauthorized(self):
         for change, req in (
-            (lambda f:setattr(f,'annotation','AssertionError'), command()),
-            (lambda f:f.job['steps'].append({'name':'Verify required vendor files before installing Playwright','conclusion':'failure'}), command()),
-            (lambda f:f.pr.update(labels=[{'name':'hold'}]), command()),
-            (lambda f:f.pr['head'].update(sha=BASE), command()),
-            (lambda f:None, command('outsider')),
+            (lambda f:setattr(f,'annotation','AssertionError'), command(job=JOB+1)),
+            (lambda f:f.job['steps'].append({'name':'Verify required vendor files before installing Playwright','conclusion':'failure'}), command(job=JOB+1)),
+            (lambda f:f.pr.update(labels=[{'name':'hold'}]), command(job=JOB+1)),
+            (lambda f:f.pr['head'].update(sha=BASE), command(job=JOB+1)),
+            (lambda f:None, command('outsider',job=JOB+1)),
             (lambda f:None, command(job=999)),
             (lambda f:None, command(body='@admiral-worlock rerun all')),
-            (lambda f:f.run.update(name='Release'), command()),
+            (lambda f:f.run.update(name='Release'), command(job=JOB+1)),
         ):
             f = Fake()
+            f.complete(2,actor='mindfazer')
             change(f)
             r.handle(f,req,'comment')
             self.assertFalse(f.calls or f.comments)
@@ -144,14 +166,16 @@ class Stage4Retry(unittest.TestCase):
     def test_stale_after_reservation_and_unconfirmed_write_do_not_repeat(self):
         f = Fake()
         f.race = True
-        self.assertIn('changed', r.handle(f,command(),'comment'))
+        f.complete(2,actor='mindfazer')
+        self.assertIn('changed', r.handle(f,command(job=JOB+1),'comment'))
         self.assertFalse(f.calls)
         f = Fake()
         f.confirm = False
+        f.complete(2,actor='mindfazer')
         with self.assertRaises(RuntimeError):
-            r.handle(f,command(),'comment')
-        r.handle(f,command(),'comment')
-        self.assertEqual(f.calls,[JOB])
+            r.handle(f,command(job=JOB+1),'comment')
+        r.handle(f,command(job=JOB+1),'comment')
+        self.assertEqual(f.calls,[JOB+1])
 
 
 if __name__ == '__main__':

@@ -169,7 +169,7 @@ with patch.dict(os.environ, {'CHIEF_STAGE':'4'}, clear=True):
     matrix = 'hothsys/matrix'
     head = 'a'*40
     pr = {'number': 42, 'draft': False, 'head': {'sha': head}, 'user': {'login': 'mindfazer'}}
-    marker = f'<!-- stage4-rerun run=1001 head={head} lane=capacity try=1 state=exhausted -->'
+    marker = f'<!-- stage4-rerun run=1001 head={head} lane=capacity try=2 state=exhausted -->'
     receipt = {'body': marker + '\nQueued capacity retry 1.', 'user': {'login': 'admiral-worlock[bot]'}}
     d.api = fake_api({'repos/hothsys/matrix/pulls?state=closed': [], 'repos/hothsys/matrix/pulls?state=open': [pr],
                       'repos/hothsys/matrix/issues/42/comments': [receipt], 'repos/hothsys/matrix/issues?state=open': [],

@@ -231,12 +231,12 @@ def capacity_notice(repo, pr):
             continue
         first = (comment.get("body") or "").partition("\n")[0]
         marker = re.fullmatch(
-            rf"<!-- stage4-rerun run=([1-9][0-9]{{0,18}}) head={sha} lane=capacity try=1 state=exhausted -->",
+            rf"<!-- stage4-rerun run=([1-9][0-9]{{0,18}}) head={sha} lane=capacity try=2 state=exhausted -->",
             first,
         )
         if marker:
             return (
-                f"PR #{number}: Tests still could not get a runner after one retry. No owner action.",
+                f"PR #{number}: Tests still could not get a runner after both retries. No owner action.",
                 f"https://github.com/{repo}/actions/runs/{marker[1]}",
             )
     return None

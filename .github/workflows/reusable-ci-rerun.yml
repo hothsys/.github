@@ -20,7 +20,7 @@ jobs:
   rerun:
     timeout-minutes: 10
     name: ci-rerun
-    # Matrix PR Tests move to the shared Stage 4 retry controller. Do not race it
+    # Matrix PR Tests use Agent first, then Admiral in Stage 4. Do not race them
     # with this legacy bulk retry, even for native GitHub cancellation outcomes.
     if: >-
       github.event.workflow_run.conclusion == 'cancelled' &&

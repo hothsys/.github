@@ -275,58 +275,49 @@ def handle(api, event, mode, dry=False):
     if run.get("conclusion") not in {"cancelled", "failure"}:
         return "ignored: ineligible run conclusion"
     lane = failure_type(api, job)
+    actor = (run.get("triggering_actor") or {}).get("login")
     if mode == "comment":
-        if attempt != 1 or lane != "comment" or history:
-            return "ignored: no eligible first-attempt comment retry"
-        counter = 1
-    elif attempt == 1 and lane == "capacity" and not history:
-        counter = 1
-    elif (
-        attempt == 2
-        and history == {("comment", 1): "accepted"}
-        and (run.get("triggering_actor") or {}).get("login") == BOT
-    ):
-        if job["conclusion"] != "failure" or lane != "comment":
+        # Both categories use exactly the same handoff. The agent owns retry 1;
+        # Admiral may perform retry 2 only after a matching failure on both attempts.
+        if attempt != 2 or not lane or history or actor not in AUTHORS:
+            return "ignored: no verified first retry by mindfazer or Vetch"
+        initial = api.get(f"{path}/attempts/1")
+        if (
+            not original_run(initial, run_id)
+            or initial.get("run_attempt") != 1
+            or initial["head_sha"] != run["head_sha"]
+            or initial["head_branch"] != run["head_branch"]
+            or initial.get("conclusion") not in {"failure", "cancelled"}
+        ):
+            return "ignored: no verified original failure"
+        first_job = one_job(api, initial)
+        if not first_job or failure_type(api, first_job) != lane:
+            return "ignored: original failure and first retry do not match"
+    elif attempt == 3 and actor == BOT and len(history) == 1:
+        (prior_lane, counter), state = next(iter(history.items()))
+        if counter != 2 or state != "accepted":
+            return "ignored: no verified Admiral retry"
+        if lane == "capacity":
+            # Same private-state mechanism for both lanes. Only the final
+            # reporting differs: capacity is a quiet Digest note, never a ping.
+            receipt = receipts[(prior_lane, 2)]
+            first, sep, rest = receipt["body"].partition("\n")
+            mark = first.replace(f"lane={prior_lane}", "lane=capacity").replace(
+                "state=accepted", "state=exhausted"
+            )
+            if not dry:
+                api.update_comment(receipt["id"], mark + sep + rest)
+            return "exhausted: capacity, digest only, no more retries"
+        if prior_lane == "comment" and job["conclusion"] == "failure":
             if not dry:
                 api.comment(
-                    number,
-                    note(
-                        run,
-                        "comment",
-                        0,
-                        "exhausted",
-                        "Try 1 did not end in a verified retryable infrastructure failure",
-                        True,
-                    ),
+                    number, note(run, "comment", 0, "exhausted", "Retry limit reached", True)
                 )
-            return "stopped: no verified infrastructure failure on try 1"
-        lane, counter = "comment", 2
-    elif (
-        attempt == 2
-        and history == {("capacity", 1): "accepted"}
-        and lane == "capacity"
-        and (run.get("triggering_actor") or {}).get("login") == BOT
-    ):
-        # Update the existing hidden receipt for the digest. Do not post a new PR
-        # comment, change visible text, add an Action Item, or ping the owner.
-        receipt = receipts[("capacity", 1)]
-        first, sep, rest = receipt["body"].partition("\n")
-        if not dry:
-            api.update_comment(
-                receipt["id"], first.replace("state=accepted", "state=exhausted") + sep + rest
-            )
-        return "exhausted: capacity, digest only, no more retries"
-    elif (
-        attempt == 3
-        and history == {("comment", 1): "accepted", ("comment", 2): "accepted"}
-        and job["conclusion"] == "failure"
-        and (run.get("triggering_actor") or {}).get("login") == BOT
-    ):
-        if not dry:
-            api.comment(number, note(run, "comment", 0, "exhausted", "Retry limit reached", True))
-        return "exhausted: owner review, no more retries"
+            return "exhausted: owner review, no more retries"
+        return "stopped: no additional retry"
     else:
         return "ignored: no eligible next attempt"
+    counter = 2
     if dry:
         return f"would queue {lane} try {counter} for run {run_id} job {job['id']}"
     receipt = api.comment(

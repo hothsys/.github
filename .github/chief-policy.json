@@ -45,8 +45,8 @@
   },
   "stage4_retries": {
     "pilot": "hothsys/matrix Tests on a current same-repo PR only; approved single-job read-only workflow version",
-    "capacity": "one total attempt after an unassigned runner, zero steps, and an explicit GitHub capacity annotation; continued runner shortage is digest-only, no owner escalation and no further retry",
-    "comment": "one exact run/job request from mindfazer or Vetch; two sequential eligible preflight-only infrastructure retries, stop at success, ask owner at the retry limit; no test failures or release jobs",
+    "capacity": "mindfazer or Vetch retries an exact current-head job with an unassigned runner, zero steps and an explicit GitHub capacity annotation once; if both initial and agent tries got no runner, an exact comment lets Admiral retry once; continued shortage is digest-only",
+    "comment": "same handoff for eligible preflight failures: one exact current-head retry by mindfazer or Vetch, then their exact comment can authorize one final Admiral retry; stop on success, ask owner if the non-capacity failure persists; no ordinary test failures or release jobs",
     "switch": "CHIEF_STAGE=4; rollback to CHIEF_STAGE=3"
   }
 }
