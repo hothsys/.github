@@ -45,7 +45,7 @@
   },
   "stage4_retries": {
     "pilot": "hothsys/matrix Tests on a current same-repo PR only; approved single-job read-only workflow version",
-    "capacity": "one total attempt after an unassigned runner, zero steps, and an explicit GitHub capacity annotation; no second lane",
+    "capacity": "one total attempt after an unassigned runner, zero steps, and an explicit GitHub capacity annotation; continued runner shortage is digest-only, no owner escalation and no further retry",
     "comment": "one exact run/job request from mindfazer or Vetch; two sequential eligible preflight-only infrastructure retries, stop at success, ask owner at the retry limit; no test failures or release jobs",
     "switch": "CHIEF_STAGE=4; rollback to CHIEF_STAGE=3"
   }

@@ -211,7 +211,7 @@ def request(event):
 
 
 def records(api, number, run):
-    result = {}
+    result, receipts = {}, {}
     for comment in api.list(f"{ROOT}/issues/{number}/comments"):
         if (comment.get("user") or {}).get("login") != BOT:
             continue
@@ -221,7 +221,8 @@ def records(api, number, run):
             if key in result:
                 raise ValueError("duplicate retry record")
             result[key] = marker[5]
-    return result
+            receipts[key] = comment
+    return result, receipts
 
 
 def note(run, lane, counter, state, message, human=False):
@@ -265,7 +266,7 @@ def handle(api, event, mode, dry=False):
     ):
         return "ignored: no exact live PR or approved workflow version"
     number = pr["number"]
-    history = records(api, number, run)
+    history, receipts = records(api, number, run)
     job = one_job(api, run)
     if not job or (job_id is not None and job["id"] != job_id):
         return "ignored: unverified job identity"
@@ -301,20 +302,28 @@ def handle(api, event, mode, dry=False):
             return "stopped: no verified infrastructure failure on try 1"
         lane, counter = "comment", 2
     elif (
-        mode == "completed"
-        and (
-            (attempt == 2 and history == {("capacity", 1): "accepted"} and lane == "capacity")
-            or (
-                attempt == 3
-                and history == {("comment", 1): "accepted", ("comment", 2): "accepted"}
-                and job["conclusion"] == "failure"
-            )
-        )
+        attempt == 2
+        and history == {("capacity", 1): "accepted"}
+        and lane == "capacity"
         and (run.get("triggering_actor") or {}).get("login") == BOT
     ):
-        stop_lane = "capacity" if attempt == 2 else "comment"
+        # Update the existing hidden receipt for the digest. Do not post a new PR
+        # comment, change visible text, add an Action Item, or ping the owner.
+        receipt = receipts[("capacity", 1)]
+        first, sep, rest = receipt["body"].partition("\n")
         if not dry:
-            api.comment(number, note(run, stop_lane, 0, "exhausted", "Retry limit reached", True))
+            api.update_comment(
+                receipt["id"], first.replace("state=accepted", "state=exhausted") + sep + rest
+            )
+        return "exhausted: capacity, digest only, no more retries"
+    elif (
+        attempt == 3
+        and history == {("comment", 1): "accepted", ("comment", 2): "accepted"}
+        and job["conclusion"] == "failure"
+        and (run.get("triggering_actor") or {}).get("login") == BOT
+    ):
+        if not dry:
+            api.comment(number, note(run, "comment", 0, "exhausted", "Retry limit reached", True))
         return "exhausted: owner review, no more retries"
     else:
         return "ignored: no eligible next attempt"

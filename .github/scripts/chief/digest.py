@@ -218,9 +218,34 @@ def silent_sweep(repo):
     return [f"last sweep run was {int(hours)}h ago"] if hours >= SWEEP_SILENT_H else []
 
 
+def capacity_notice(repo, pr):
+    """Read a quiet Stage 4 capacity receipt on the current head, never issue an ask."""
+    if repo != "hothsys/matrix" or os.environ.get("CHIEF_STAGE") != "4" or pr.get("draft"):
+        return None
+    sha = (pr.get("head") or {}).get("sha") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    number = pr["number"]
+    for comment in reversed(api(f"repos/{repo}/issues/{number}/comments?per_page=100")):
+        if (comment.get("user") or {}).get("login") != "admiral-worlock[bot]":
+            continue
+        first = (comment.get("body") or "").partition("\n")[0]
+        marker = re.fullmatch(
+            rf"<!-- stage4-rerun run=([1-9][0-9]{{0,18}}) head={sha} lane=capacity try=1 state=exhausted -->",
+            first,
+        )
+        if marker:
+            return (
+                f"PR #{number}: Tests still could not get a runner after one retry. No owner action.",
+                f"https://github.com/{repo}/actions/runs/{marker[1]}",
+            )
+    return None
+
+
 def compute(repo, boss, idle_h):
     since = NOW - dt.timedelta(hours=24)
     merged, waiting, stuck, active, dep_merged, dep_wait = [], [], [], [], [], []
+    capacity = []
     closed = api(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50")
     for p in closed:
         if p.get("merged_at") and ts(p["merged_at"]) >= since:
@@ -228,6 +253,10 @@ def compute(repo, boss, idle_h):
     open_prs = api(f"repos/{repo}/pulls?state=open&per_page=100")
     for p in open_prs:
         n = p["number"]
+        quiet = capacity_notice(repo, p)
+        if quiet:
+            capacity.append(quiet)
+            continue
         reviews = api(f"repos/{repo}/pulls/{n}/reviews?per_page=100")
         decided = [r for r in reviews if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
         approved = bool(decided) and decided[-1]["state"] == "APPROVED"
@@ -285,10 +314,11 @@ def compute(repo, boss, idle_h):
         no_owner,
         failing_checks(repo),
         silent_sweep(repo),
+        capacity,
     )
 
 
-def section(repo, data, prose, boss, prose_model=None):
+def section(repo, data, prose, boss, prose_model=None, *, include_capacity=True):
     """Numbered sections with lettered items.
 
     Bare #N in a comment on another repo's issue links to hothsys/.github#N, not to this repo's #N,
@@ -308,6 +338,7 @@ def section(repo, data, prose, boss, prose_model=None):
         no_owner,
         failing,
         silent,
+        *extra,
     ) = data
     name = repo.split("/")[-1]
 
@@ -347,6 +378,8 @@ def section(repo, data, prose, boss, prose_model=None):
     add("Stuck (waiting on an agent)", stuck)
     add("No owner", no_owner)
     add("Failing", failing)
+    if include_capacity and extra and extra[0]:
+        add("Runner capacity (no action)", extra[0])
     if silent:
         add("Sweeps silent", silent)
     if active:
@@ -493,7 +526,7 @@ def main():
         idle_h = float(os.environ.get("IDLE_HOURS", "24"))
         data = compute(repo, boss, idle_h)
         blocked, linked = data[6], data[7]
-        base = section(repo, data, "", boss)
+        base = section(repo, data, "", boss, include_capacity=False)
         written, model = prose(base, blocked, linked)
         body = section(repo, data, written, boss, model)
     if "--data-only" in sys.argv:

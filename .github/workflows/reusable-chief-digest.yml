@@ -161,6 +161,7 @@ jobs:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           REPO: ${{ github.repository }}
           DIGEST_ACTIVE: ${{ steps.quiet.outputs.active }}
+          CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
           BOSS_LOGIN: hgosalia
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           PROSE_MODELS: ${{ steps.models.outputs.models || 'openrouter/google/gemma-4-31b-it:free,openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}

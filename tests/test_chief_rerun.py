@@ -94,10 +94,14 @@ class Stage4Retry(unittest.TestCase):
         r.handle(f,f.event(),'completed')
         r.handle(f,command(),'comment')
         f.complete(2)
-        self.assertIn('exhausted',r.handle(f,f.event(),'completed'))
+        original_visible = f.comments[0]['body'].partition('\n')[2]
+        self.assertIn('digest only',r.handle(f,f.event(),'completed'))
         r.handle(f,f.event(),'completed')
         self.assertEqual(f.calls,[JOB])
-        self.assertEqual(sum('Retry limit reached' in c['body'] for c in f.comments),1)
+        self.assertEqual(len(f.comments), 1)
+        self.assertIn('state=exhausted', f.comments[0]['body'].partition('\n')[0])
+        self.assertEqual(f.comments[0]['body'].partition('\n')[2], original_visible)
+        self.assertNotIn('@hgosalia', f.comments[0]['body'])
 
     def test_two_serial_retries_then_owner(self):
         f = Fake()
