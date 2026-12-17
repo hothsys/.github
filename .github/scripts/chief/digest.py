@@ -417,7 +417,10 @@ def prose(text, blocked, linked):
         try:
             with urllib.request.urlopen(req, timeout=25) as r:
                 response = json.load(r)
-                out = " ".join((response["choices"][0]["message"].get("content") or "").split())
+                choice = response["choices"][0]
+                finish = choice.get("finish_reason")
+                content = choice["message"].get("content")
+                out = " ".join(content.split()) if isinstance(content, str) else ""
         except urllib.error.HTTPError as e:
             print(
                 f"prose: {m} HTTP {e.code}: {e.read()[:160]!r}; trying the next model",
@@ -444,6 +447,20 @@ def prose(text, blocked, linked):
                 file=sys.stderr,
             )
             continue
+        if finish != "stop":
+            print(f"prose: {m} did not finish normally; trying the next model", file=sys.stderr)
+            continue
+        if (
+            len(out) > 400
+            or len(re.split(r"(?<=[.!?])\s+", out)) > 2
+            or out.endswith(("...", "…"))
+            or not re.search(r"[.!?][\"')\]]*$", out)
+        ):
+            print(
+                f"prose: {m} returned incomplete or oversized text; trying the next model",
+                file=sys.stderr,
+            )
+            continue
         named = set(re.findall(r"#(\d+)", out))
         if not named <= allowed:
             print(
@@ -451,8 +468,7 @@ def prose(text, blocked, linked):
                 file=sys.stderr,
             )
             continue
-        # Keep the first two sentences; a model that rambles is trimmed, not discarded.
-        return " ".join(re.split(r"(?<=[.!?])\s+", out)[:2])[:400], response.get("model")
+        return out, response.get("model")
     return "", None
 
 
