@@ -6,8 +6,8 @@
     "dropped": ["agent:*", "status:*"]
   },
   "tags": {
-    "movable": ["v2"],
-    "mover": "move-tag.yml in hothsys/.github, after a merge that touches the pinned reusables"
+    "movable": ["v3"],
+    "mover": ".github/workflows/move-tag.yml in hothsys/.github promotes the active major on pushes to main"
   },
   "triggers": {
     "rule": "caller workflows must not carry schedule:",
@@ -22,6 +22,6 @@
   },
   "merge": {
     "merger": "hgosalia",
-    "gate_auto_merge": "risk:low dependabot PRs at stage 2"
+    "gate_auto_merge": "Stages 2 and 3: Admiral Worlock may merge eligible low-risk PRs with exact-head peer approval, no open review threads, and passing required checks (docs-only changes may have no checks). Verified low-risk Dependabot or Renovate patch/minor updates limited to dependency manifests or lockfiles may merge with passing CI without peer approval; Stage 3 adds a formal Admiral approval on the exact head before merge. Holds and merge protections still apply. Other PRs stay on the human merge route."
   }
 }
