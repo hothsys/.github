@@ -120,8 +120,11 @@ check("boss: a later block saying None clears it", d.last_action_item_is_boss([B
 check("boss: a later checked item clears it", d.last_action_item_is_boss([BOSS, "x\n\nAction Items\n- [x] Boss (@hgosalia): decide"], "hgosalia"), False)
 check("boss: no block anywhere", d.last_action_item_is_boss(["x", "y"], "hgosalia"), False)
 # Credit only the served model whose prose passed validation.
-def response(text, model=None):
-    return io.StringIO(json.dumps({"model": model, "choices": [{"message": {"content": text}}]}))
+def response(text, model=None, reason="stop"):
+    choice = {"message": {"content": text}}
+    if reason is not None:
+        choice["finish_reason"] = reason
+    return io.StringIO(json.dumps({"model": model, "choices": [choice]}))
 
 model_env = {"OPENROUTER_API_KEY": "test-only", "PROSE_MODELS": "a/primary:free,a/fallback:free"}
 with patch.dict(os.environ, model_env, clear=True):
@@ -134,6 +137,25 @@ with patch.dict(os.environ, model_env, clear=True):
         check("credit: OpenRouter's served ID wins", model, "a/served-fallback:free")
     with patch.object(d.urllib.request, "urlopen", side_effect=[response(""), response("")]):
         check("credit: no usable response has no model", d.prose("No open items.", [], []), ("", None))
+
+with patch.dict(os.environ, model_env, clear=True):
+    cap = "The repository has " + "verified activity " * 22 + "today."
+    for label, bad, reason in (
+        ("length finish", "This ends in punctuation.", "length"),
+        ("missing finish", "This was not confirmed complete.", None),
+        ("sentence fragment", "The sweepr digest", "stop"),
+        ("ellipsis fragment", "The sweepr digest...", "stop"),
+        ("over display cap", cap, "stop"),
+        ("over sentence limit", "First sentence. Second sentence. Third sentence.", "stop"),
+    ):
+        with patch.object(d.urllib.request, "urlopen", side_effect=[response(bad, "a/primary:free", reason), response("")]):
+            check(f"prose: omit {label} without credit", d.prose("No open items.", [], []), ("", None))
+    with patch.object(d.urllib.request, "urlopen", side_effect=[
+        response("The sweepr digest", "a/primary:free"),
+        response("No work is waiting. All checks passed.", "a/served-fallback:free"),
+    ]):
+        check("prose: use a valid fallback as written", d.prose("No open items.", [], []),
+              ("No work is waiting. All checks passed.", "a/served-fallback:free"))
 
 empty = ([], [], [], [], [], [], [], {}, [], [], [])
 check("credit: exact PR Summary footer", d.section("o/r", empty, written, "hgosalia", model).endswith(
