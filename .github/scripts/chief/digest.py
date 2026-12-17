@@ -486,12 +486,16 @@ def upsert(body, name):
 
 def main():
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
-    idle_h = float(os.environ.get("IDLE_HOURS", "24"))
-    data = compute(repo, boss, idle_h)
-    blocked, linked = data[6], data[7]
-    base = section(repo, data, "", boss)
-    written, model = prose(base, blocked, linked)
-    body = section(repo, data, written, boss, model)
+    if "--quiet" in sys.argv:
+        name = repo.split("/")[-1]
+        body = f"<!-- factory-digest:{name} -->\n**{name}**\n\nNo activity"
+    else:
+        idle_h = float(os.environ.get("IDLE_HOURS", "24"))
+        data = compute(repo, boss, idle_h)
+        blocked, linked = data[6], data[7]
+        base = section(repo, data, "", boss)
+        written, model = prose(base, blocked, linked)
+        body = section(repo, data, written, boss, model)
     if "--data-only" in sys.argv:
         with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
             fh.write(body + "\n")
