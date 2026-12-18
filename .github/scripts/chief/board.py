@@ -27,8 +27,9 @@ Adds a card for every open issue and PR in every non-archived public org repo, t
               "blocked by #N" or "depends on #N" while #N (same repo) is still an open issue or PR. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
-  Ready       open issue with an assignee and a spec signal (#444): opened by the owner, or a human
-              other than the assignee has commented (bot comments and nudges excluded)
+  Ready       open issue with an assignee and a spec signal: owner-filed, a human comment
+              from someone other than the assignee, or an authentic Admiral triage notice
+              for a current assignee. Other bot comments and nudges do not count.
   Backlog     any other open issue
 Explicit owner lane choices are read from the project timeline, independent of cached state.
 An owner move from Blocked to Ready has special handling (#521).
@@ -287,19 +288,32 @@ def later_blocker(issue, open_nums, at):
     return reasons
 
 
+# Triage emits one of these two assignment lines after the assignee write succeeds.
+# Match the existing run marker and the whole notice, not text quoted in an ordinary reply.
+TRIAGE_ASSIGNMENT_NOTICE = re.compile(
+    r"<!-- chief-post:run=[0-9]+ -->\r?\nAssigned to @([A-Za-z0-9-]+)(?:\.|: [^\r\n]+)"
+)
+
+
 def has_spec_signal(issue):
-    """Ready needs more than assignment (#444): the owner filed the issue, or at least one
-    human other than the assignee has commented. Bot comments and nudges do not count."""
+    """Owner filing, a non-assignee human comment, or a confirmed Admiral triage notice."""
     if (issue.get("author") or {}).get("login") == BOSS:
         return True
-    assignees = {a["login"] for a in issue["assignees"].get("nodes", [])}
+    assignees = {a["login"].lower() for a in issue["assignees"].get("nodes", [])}
     for c in issue["comments"]["nodes"]:
-        login = (c.get("author") or {}).get("login") or ""
-        if not login or login.endswith("[bot]") or login in assignees:
+        author = c.get("author") or {}
+        login = (author.get("login") or "").lower()
+        kind = author.get("__typename")
+        body = c.get("body") or ""
+        if not login or NUDGE_MARK in body:
             continue
-        if NUDGE_MARK in (c.get("body") or ""):
-            continue
-        return True
+        # GraphQL normally returns the Bot login without the [bot] suffix.
+        if login.removesuffix("[bot]") == "admiral-worlock":
+            notice = TRIAGE_ASSIGNMENT_NOTICE.fullmatch(body.rstrip("\r\n"))
+            if kind == "Bot" and notice and notice[1].lower() in assignees:
+                return True
+        elif kind == "User" and not login.endswith("[bot]") and login not in assignees:
+            return True
     return False
 
 
@@ -473,7 +487,7 @@ REPOS = """query($org:String!,$after:String){organization(login:$org){repositori
  pageInfo{hasNextPage endCursor} nodes{name visibility}}}}"""
 REPO = """query($org:String!,$name:String!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issues(states:OPEN,first:100){nodes{id number state url body author{login} comments(last:20){nodes{url body createdAt author{login}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
+ issues(states:OPEN,first:100){nodes{id number state url body author{login} comments(last:20){nodes{url body createdAt author{login __typename}}} assignees(first:10){totalCount nodes{login}} labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}
  pullRequests(states:OPEN,first:100){nodes{id number state isDraft headRefOid latestReviews(first:10){nodes{state commit{oid}}}
   commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}"""

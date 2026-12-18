@@ -39,7 +39,7 @@ def issue(n=7, state="OPEN", assignees=1, labels=(), prs=(), body="x", comments=
         "body": body,
         "author": {"login": "VetchTheSpy"},
         "comments": {
-            "nodes": [{"body": c, "author": {"login": "VetchTheSpy"}} for c in comments]
+            "nodes": [{"body": c, "author": {"login": "VetchTheSpy", "__typename": "User"}} for c in comments]
         },
         "labels": {"nodes": [{"name": lbl} for lbl in labels]},
         "assignees": {"totalCount": len(logins), "nodes": [{"login": lg} for lg in logins]},

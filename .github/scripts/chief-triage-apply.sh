@@ -109,8 +109,8 @@ if [ "$needs" = 0 ] && [ "$assigned" = 0 ] && [ "$owned" = 0 ] && [ -z "$assign"
   needs=1
   gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || echo "::warning::could not add needs-human"
 fi
-# Notify only after a new, allowlisted assignment succeeds. The notice is not
-# a spec signal and does not move the issue to Ready.
+# Notify only after a new, allowlisted assignment succeeds. The board recognizes
+# this notice, with the bot identity and run marker, as a Ready spec signal.
 if [ "$needs" = 1 ]; then
   :
 elif [ "$assigned" = 1 ] && [ "$owned" = 0 ]; then
