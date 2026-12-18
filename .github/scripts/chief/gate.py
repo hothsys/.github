@@ -212,6 +212,10 @@ def api(path, paginate=False, method=None, fields=None):
 
 
 # ---------- the decision (pure function, easy to test) ----------
+def stage4(stage):
+    return bool(re.fullmatch(r"[1-9][0-9]{0,2}", stage)) and int(stage) >= 4
+
+
 def latest_reviews(reviews, author, bot, approvers):
     latest = {}
     for r in sorted(reviews, key=lambda r: r.get("submitted_at") or ""):
@@ -392,7 +396,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and verified
         and bool(files)
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
-        and cfg["stage"] in ("2", "3", "4")
+        and (cfg["stage"] in ("2", "3") or stage4(cfg["stage"]))
         and risk == "low"
         and bump in ("patch", "minor")
     )
@@ -421,7 +425,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     n_changes = len([r for r in counted if r["state"] == "CHANGES_REQUESTED"])
     ci = ci_state(check_runs, statuses)
     held = "needs-human" in labels or (
-        cfg["stage"] == "4" and bool({name.casefold() for name in labels} & STAGE4_HOLDS)
+        stage4(cfg["stage"]) and bool({name.casefold() for name in labels} & STAGE4_HOLDS)
     )
     # #459: a configured list of advisory check names (CHIEF_GATE_ADVISORY, exact check names,
     # not job ids). Unset means every check is required. An approved PR whose only red checks
@@ -483,7 +487,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         action = "escalate"
     elif state == "success" and dep_bot:
         action = "merge" if dependency_exception and ci == "passing" and not held else "wait_human"
-        auto3 = action == "merge" and cfg["stage"] in ("3", "4")
+        auto3 = action == "merge" and (cfg["stage"] == "3" or stage4(cfg["stage"]))
     elif state == "success":
         docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
         if (
@@ -491,13 +495,13 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             and risk == "low"
             and (ci == "passing" or (ci == "none" and docs_only))
             and not held
-        ) or (cfg["stage"] == "4" and risk in ("low", "medium") and ci == "passing" and not held):
+        ) or (stage4(cfg["stage"]) and risk in ("low", "medium") and ci == "passing" and not held):
             action = "merge"
         else:
             action = "wait_human"
     if risk == "high" and state == "success":
         action = "wait_human" if action != "escalate" else action
-    if cfg["stage"] == "4" and action == "merge" and not pr.get("_stage4_proven"):
+    if stage4(cfg["stage"]) and action == "merge" and not pr.get("_stage4_proven"):
         action, auto3 = "wait_human", False
     # Ask only the three maintainers who can add manual app test steps.
     # Workflow-only changes are proved in CI. This note never changes the gate.
@@ -603,7 +607,7 @@ def next_step_text(d, stage):
             if d["risk"] == "high"
             else "Ready for a human to press Merge."
         )
-        if d["risk"] == "low" and stage not in ("2", "3", "4"):
+        if d["risk"] == "low" and stage not in ("2", "3") and not stage4(stage):
             who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
         if d["held"]:
             who += " (A hold label is set.)"
@@ -955,7 +959,7 @@ def collect(repo, number, cfg):
     )
     if r.returncode == 0:
         owners_txt = r.stdout
-    if cfg["stage"] == "4":
+    if stage4(cfg["stage"]):
         pr["_stage4_proven"], owners_txt = stage4_evidence(
             repo, pr, entries, thread_page, check_runs, statuses
         )
@@ -1100,7 +1104,7 @@ def apply(repo, d, stage, dry, cfg):
             method="POST",
             fields={"body": "{}\n\n## Action Items\n{}".format(*escalation(d))},
         )
-    if stage in ("2", "3", "4"):
+    if stage in ("2", "3") or stage4(stage):
         api(
             f"repos/{repo}/statuses/{sha}",
             method="POST",
@@ -1108,7 +1112,7 @@ def apply(repo, d, stage, dry, cfg):
         )
         if d["action"] == "merge":
             time.sleep(3)
-            if stage == "4" and not stage4_recheck(repo, d, cfg):
+            if stage4(stage) and not stage4_recheck(repo, d, cfg):
                 print(
                     f"PR #{n:d}: Stage 4 merge skipped: fresh gate evidence changed or is incomplete"
                 )
@@ -1139,7 +1143,7 @@ def apply(repo, d, stage, dry, cfg):
                 except RuntimeError as e:
                     print(f"approve PR #{n:d}: not approved: {e}")
                     return
-            if stage == "4":
+            if stage4(stage):
                 stage4_merge(repo, d, cfg)
                 return
             r = subprocess.run(

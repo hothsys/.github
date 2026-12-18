@@ -23,7 +23,8 @@ class Stage4Gate(unittest.TestCase):
         evaluate = lambda **cfg: g.decide(PR, files, [APPROVAL], 0, GREEN, [], [], {**CFG, **cfg})
         self.assertEqual(evaluate()['action'], 'merge')
         self.assertEqual(evaluate(stage='3')['action'], 'wait_human')
-        self.assertEqual(evaluate(stage='5')['action'], 'wait_human')
+        self.assertEqual(evaluate(stage='5')['action'], 'merge')
+        self.assertEqual(evaluate(stage='5-unknown')['action'], 'wait_human')
         for file in ('README.md', '.github/workflows/tests.yml'):
             self.assertEqual(g.decide(PR, [file], [APPROVAL], 0, GREEN, [], [], CFG)['action'],
                              'merge' if file == 'README.md' else 'wait_human')

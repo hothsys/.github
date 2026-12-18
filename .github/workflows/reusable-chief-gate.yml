@@ -59,38 +59,15 @@ jobs:
         run: python3 .chief-src/.github/scripts/chief.py gate
 
   stage4-retry:
-    timeout-minutes: 8
-    name: Stage 4 retry completion
     if: >-
-      vars.FACTORY_PAUSED != 'true' && vars.CHIEF_STAGE == '4' &&
-      github.repository == 'hothsys/matrix' && github.event_name == 'workflow_run' &&
-      github.event.action == 'completed' && github.event.workflow_run.name == 'Tests' &&
+      vars.FACTORY_PAUSED != 'true' && fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
       github.event.workflow_run.event == 'pull_request'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: stage4-test-retry-${{ github.repository }}-${{ github.event.workflow_run.id }}
-      cancel-in-progress: false
+    uses: ./.github/workflows/reusable-chief-retry.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .chief-src
-          persist-credentials: false
-      - id: chief
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.APP_CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-actions: write
-          permission-checks: read
-          permission-contents: read
-          permission-issues: write
-          permission-pull-requests: read
-      - name: Evaluate original Tests run
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-          CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
-        run: python3 .chief-src/.github/scripts/chief/rerun.py
+    with:
+      mode: completed
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}

@@ -1,31 +1,17 @@
 {
   "version": 1,
   "labels": {
-    "chief_only": [
-      "risk:*",
-      "needs-human"
-    ],
-    "chief_actors": [
-      "admiral-worlock[bot]",
-      "hgosalia"
-    ],
-    "dropped": [
-      "agent:*",
-      "status:*"
-    ]
+    "chief_only": ["risk:*", "needs-human"],
+    "chief_actors": ["admiral-worlock[bot]", "hgosalia"],
+    "dropped": ["agent:*", "status:*"]
   },
   "tags": {
-    "movable": [
-      "v3"
-    ],
+    "movable": ["v3"],
     "mover": ".github/workflows/move-tag.yml in hothsys/.github promotes the active major on pushes to main"
   },
   "triggers": {
     "rule": "caller workflows must not carry schedule:",
-    "allowed": [
-      "workflow_dispatch",
-      "event triggers"
-    ]
+    "allowed": ["workflow_dispatch", "event triggers"]
   },
   "app_permissions": {
     "actions": "write",
@@ -44,9 +30,10 @@
     "tracker_close": "Part of #N links work only. The Admiral does not close issues from those links."
   },
   "stage4_retries": {
-    "pilot": "hothsys/matrix Tests on a current same-repo PR only; approved single-job read-only workflow version",
-    "capacity": "mindfazer or Vetch retries an exact current-head job with an unassigned runner, zero steps and an explicit GitHub capacity annotation once; if both initial and agent tries got no runner, an exact comment lets Admiral retry once; continued shortage is digest-only",
-    "comment": "same handoff for eligible preflight failures: one exact current-head retry by mindfazer or Vetch, then their exact comment can authorize one final Admiral retry; stop on success, ask owner if the non-capacity failure persists; no ordinary test failures or release jobs",
-    "switch": "CHIEF_STAGE=4; rollback to CHIEF_STAGE=3"
+    "scope": "Stage 4 and later; JSON repository list CHIEF_STAGE4_REPOS. Current same-repo PR heads and verified CI jobs only. Never rerun releases, deployments, unverified targets or downstream jobs.",
+    "order": "One automatic capacity retry can count as the first retry instead of an agent retry. Then an authorized command starts up to two Admiral retries on the same job. An agent without rerun access can hand off without a dummy rerun.",
+    "command": "@admiral-worlock rerun selects the only eligible failed job; add RUN_ID JOB_ID when the target is ambiguous.",
+    "exhaustion": "Apply needs-human, ask the owner for help, and leave the PR in the normal Digest lists for all failure types. Stop on pass.",
+    "rollout": "Start with hothsys/matrix as the only entry on the retry allowlist and a Matrix repo CHIEF_STAGE=4 override. Leave org CHIEF_STAGE=3; roll back Matrix to 3."
   }
 }

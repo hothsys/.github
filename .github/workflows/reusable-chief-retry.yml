@@ -1,0 +1,47 @@
+name: Admiral Worlock Stage 4 retry
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: How this evaluation was started (comment, completed, or sweep).
+        type: string
+        required: true
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  retry:
+    name: Bounded CI retry
+    if: vars.FACTORY_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: stage4-retry-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+          persist-credentials: false
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-actions: write
+          permission-checks: read
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
+      - name: Verify and handle exact CI retry
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
+          CHIEF_STAGE4_REPOS: ${{ vars.CHIEF_STAGE4_REPOS }}
+          RETRY_MODE: ${{ inputs.mode }}
+        run: python3 .chief-src/.github/scripts/chief/rerun.py

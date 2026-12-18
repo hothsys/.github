@@ -1,372 +1,570 @@
-"""Stage 4 pilot. No writes unless the original run, PR, workflow, job, and attempt agree."""
+"""Stage 4 retry controller. The current PR head and original GitHub run own the budget."""
 
-import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 from base64 import b64decode
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from urllib.parse import quote
 
-REPO = "hothsys/matrix"
-ROOT = f"repos/{REPO}"
-WORKFLOW = ".github/workflows/tests.yml"
-WORKFLOW_ID = 443076095
-# Audited single-job, contents-read Tests workflow. Any workflow edit stops retries
-# until a new policy is reviewed. No release, deployment, or dependent jobs.
-WORKFLOW_HASH = "980ccbfea513979d25a8f4335a62405e892b5fa2de1cf8af9870d0805220d054"
 AUTHORS = {"mindfazer", "VetchTheSpy"}
-# Job may run repository-controlled code from the first custom step onward.
-# Only provider failures in preflight can trigger the comment path.
-PREFLIGHT = {"Set up job", "Run actions/checkout@v7", "Run actions/setup-python@v7"}
 BOT = "admiral-worlock[bot]"
 NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
-INFRA = re.compile(
-    r"The runner has received a shutdown signal\.?|The runner has lost communication with the server\.?"
-)
-COMMAND = re.compile(r"@admiral-worlock rerun ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18})")
-MARK = re.compile(
-    r"<!-- stage4-rerun run=(\d+) head=([0-9a-f]{40}) "
-    r"lane=(capacity|comment) try=([012]) state=(reserved|accepted|exhausted) -->"
+SHA = re.compile(r"[0-9a-f]{40}")
+ID = re.compile(r"[1-9][0-9]{0,18}")
+REPO = re.compile(r"hothsys/[a-zA-Z0-9._-]+")
+WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml")
+PRODUCTION = re.compile(
+    r"release|deploy|publish|production|signing|admiral|(^|[ /_-])chief([ /_.-]|$)", re.I
 )
 HOLD = {"needs-human", "no-chief", "hold", "on-hold", "do-not-merge"}
+COMMAND = re.compile(r"@admiral-worlock rerun(?: ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}))?")
+MARK = re.compile(
+    r"<!-- stage4-retry head=([0-9a-f]{40}) run=([1-9][0-9]{0,18}) "
+    r"job=([0-9a-f]{64}) attempt=([1-9][0-9]{0,2}) "
+    r"slot=(auto|one|two|stop) state=(reserved|accepted|exhausted) -->"
+)
+GREEN = {"success", "neutral", "skipped"}
+FAILURE = {"failure", "timed_out", "startup_failure"}
+
+
+def enabled(stage, allowlist, repo):
+    repos = json.loads(allowlist or "[]")
+    return (
+        bool(re.fullmatch(r"[1-9][0-9]{0,2}", stage))
+        and int(stage) >= 4
+        and isinstance(repos, list)
+        and all(isinstance(x, str) and REPO.fullmatch(x) for x in repos)
+        and REPO.fullmatch(repo) is not None
+        and repo in repos
+    )
+
+
+def numeric(value):
+    return type(value) is int and ID.fullmatch(str(value)) is not None
 
 
 def gh(*args):
-    proc = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    proc = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=25)
     if proc.returncode:
-        # Response details can include untrusted job text. Never leak them into Actions commands.
         raise RuntimeError("GitHub request failed")
     return proc.stdout
 
 
 class GitHub:
+    def __init__(self, repo):
+        self.repo = repo
+        self.root = f"repos/{repo}"
+
     def get(self, path):
-        return json.loads(gh(path))
+        return json.loads(gh(f"{self.root}/{path}"))
 
-    def list(self, path, key=None):
+    def rows(self, path, key=None):
         sep = "&" if "?" in path else "?"
-        data = json.loads(gh(f"{path}{sep}per_page=100", "--paginate", "--slurp"))
-        rows = [row for page in data for row in (page[key] if key else page)]
-        if key and {page["total_count"] for page in data} != {len(rows)}:
-            raise ValueError("incomplete data")
-        if len(rows) != len({row["id"] for row in rows}):
-            raise ValueError("duplicate data")
+        pages = json.loads(gh(f"{self.root}/{path}{sep}per_page=100", "--paginate", "--slurp"))
+        rows = [row for page in pages for row in (page[key] if key else page)]
+        if key and {page["total_count"] for page in pages} != {len(rows)}:
+            raise ValueError("incomplete result")
+        if all("id" in row for row in rows) and len(rows) != len({row["id"] for row in rows}):
+            raise ValueError("duplicate result")
         return rows
-
-    def annotations(self, path):
-        return [
-            entry
-            for page in json.loads(gh(f"{path}/annotations?per_page=100", "--paginate", "--slurp"))
-            for entry in page
-        ]
 
     def comment(self, number, body):
         return json.loads(
-            gh(f"{ROOT}/issues/{number}/comments", "-X", "POST", "-f", f"body={body}")
+            gh(f"{self.root}/issues/{number}/comments", "-X", "POST", "-f", f"body={body}")
         )
 
-    def update_comment(self, comment, body):
-        gh(f"{ROOT}/issues/comments/{comment}", "-X", "PATCH", "-f", f"body={body}")
+    def edit(self, ident, body):
+        gh(f"{self.root}/issues/comments/{ident}", "-X", "PATCH", "-f", f"body={body}")
 
-    def start(self, job):
-        response = gh("--include", f"{ROOT}/actions/jobs/{job}/rerun", "-X", "POST")
-        return bool(re.match(r"HTTP/\S+ 201\b", response))
+    def hold(self, number):
+        gh(f"{self.root}/issues/{number}/labels", "-X", "POST", "-f", "labels[]=needs-human")
 
-
-def approved_workflow(api, ref):
-    file = api.get(f"{ROOT}/contents/{WORKFLOW}?ref={ref}")
-    return (
-        file.get("encoding") == "base64"
-        and hashlib.sha256(b64decode(file["content"])).hexdigest() == WORKFLOW_HASH
-    )
+    def start(self, ident):
+        response = gh("--include", f"{self.root}/actions/jobs/{ident}/rerun", "-X", "POST")
+        if not re.match(r"HTTP/\S+ 201\b", response):
+            raise RuntimeError(
+                "Rerun not confirmed; inspect the original run, don't repeat blindly"
+            )
 
 
-def original_run(run, run_id):
-    return (
-        run.get("id") == run_id
-        and run.get("workflow_id") == WORKFLOW_ID
-        and run.get("path") == WORKFLOW
-        and run.get("name") == "Tests"
-        and run.get("event") == "pull_request"
-        and run.get("status") == "completed"
-        and (run.get("head_repository") or {}).get("full_name") == REPO
-        and (run.get("repository") or {}).get("full_name") == REPO
-        and isinstance(run.get("head_sha"), str)
-        and re.fullmatch(r"[0-9a-f]{40}", run["head_sha"]) is not None
-    )
-
-
-def valid_pr(pr, run):
+def pr_ok(pr, repo):
     head, base = pr.get("head") or {}, pr.get("base") or {}
+    brepo = base.get("repo") or {}
     return (
         pr.get("state") == "open"
         and pr.get("draft") is False
+        and head.get("repo", {}).get("full_name") == repo
+        and brepo.get("full_name") == repo
+        and base.get("ref") == brepo.get("default_branch")
+        and isinstance(head.get("ref"), str)
+        and isinstance(head.get("sha"), str)
+        and SHA.fullmatch(head["sha"]) is not None
+        and isinstance(base.get("sha"), str)
+        and SHA.fullmatch(base["sha"]) is not None
         and not ({label["name"].casefold() for label in pr["labels"]} & HOLD)
-        and head.get("sha") == run["head_sha"]
-        and head.get("ref") == run["head_branch"]
-        and (head.get("repo") or {}).get("full_name") == REPO
-        and (base.get("repo") or {}).get("full_name") == REPO
-        and base.get("ref") == (base.get("repo") or {}).get("default_branch")
-        and re.fullmatch(r"[0-9a-f]{40}", base.get("sha", "")) is not None
     )
 
 
-def pr_for_run(api, run, number=None):
-    if number is None:
-        refs = api.list(f"{ROOT}/commits/{run['head_sha']}/pulls")
-        matches = [pr["number"] for pr in refs if valid_pr(pr, run)]
-        if len(matches) != 1:
+def run_ok(run, pr, repo):
+    path = run.get("path") or ""
+    return (
+        numeric(run.get("id"))
+        and numeric(run.get("workflow_id"))
+        and WORKFLOW.fullmatch(path)
+        and not PRODUCTION.search(path.removeprefix(".github/workflows/"))
+        and not PRODUCTION.search(run.get("name") or "")
+        and isinstance(run.get("name"), str)
+        and bool(run["name"].strip())
+        and run.get("event") == "pull_request"
+        and run.get("status") == "completed"
+        and (run.get("repository") or {}).get("full_name") == repo
+        and (run.get("head_repository") or {}).get("full_name") == repo
+        and run.get("head_sha") == pr["head"]["sha"]
+        and run.get("head_branch") == pr["head"]["ref"]
+        and numeric(run.get("run_attempt"))
+    )
+
+
+def parse_yaml(source):
+    # Standard Psych on the hosted runner; no expressions, classes or objects evaluated.
+    proc = subprocess.run(
+        [
+            "ruby",
+            "-rpsych",
+            "-rjson",
+            "-e",
+            "puts JSON.generate(Psych.safe_load(STDIN.read, aliases: false))",
+        ],
+        input=source,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if proc.returncode:
+        return None
+    return json.loads(proc.stdout)
+
+
+def workflow_graph(api, pr, run):
+    payloads = []
+    for ref in (pr["base"]["sha"], pr["head"]["sha"]):
+        f = api.get(f"contents/{run['path']}?ref={ref}")
+        if f.get("type") != "file" or f.get("encoding") != "base64" or not 0 < f["size"] <= 65536:
             return None
-        number = matches[0]
-    pr = api.get(f"{ROOT}/pulls/{number}")
-    return pr if pr.get("number") == number and valid_pr(pr, run) else None
+        payloads.append(b64decode(f["content"]))
+    if payloads[0] != payloads[1]:
+        return None  # Do not authorize jobs from a modified workflow definition.
+    data = parse_yaml(payloads[0].decode("utf-8"))
+    return data if isinstance(data, dict) and isinstance(data.get("jobs"), dict) else None
 
 
-def one_job(api, run):
-    jobs = api.list(f"{ROOT}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
-    if len(jobs) != 1:
-        return None
-    job = jobs[0]
+def is_leaf(graph, name):
+    if not graph or not isinstance(name, str) or not name or PRODUCTION.search(name):
+        return False
+    jobs = graph["jobs"]
+    matches = []
+    # Match the actual GitHub job name to one static job key or name. A matrix may
+    # append values to the display name; expressions and ambiguous matches fail closed.
+    for key, job in jobs.items():
+        if not isinstance(job, dict):
+            return False
+        label = job.get("name", key)
+        if not isinstance(label, str) or "${{" in label:
+            continue
+        matrix = isinstance(job.get("strategy"), dict) and job["strategy"].get("matrix") is not None
+        if label == name or (matrix and re.fullmatch(re.escape(label) + r" \([^\r\n]+\)", name)):
+            matches.append(key)
+    if len(matches) != 1:
+        return False
+    key = matches[0]
+    target = jobs[key]
+    if PRODUCTION.search(key) or "environment" in target or "uses" in target:
+        return False  # Reusable workflow descendants and protected deployments are not leaf jobs.
+    perms = target.get("permissions", graph.get("permissions"))
     if (
-        job.get("name") != "tests"
-        or job.get("status") != "completed"
-        or job.get("head_sha") != run["head_sha"]
-        or job.get("run_id") != run["id"]
-        or job.get("run_attempt") != run["run_attempt"]
-        or type(job.get("id")) is not int
-        or job["id"] <= 0
-        or job.get("labels") != ["ubuntu-24.04"]
+        perms is not None
+        and perms != "read-all"
+        and (not isinstance(perms, dict) or any(v not in {"read", "none"} for v in perms.values()))
     ):
-        return None
-    return job
+        return False
+    if not isinstance(target.get("steps"), list) or not target["steps"]:
+        return False
+    if re.search(r"\bsecrets\s*[.\[]", json.dumps([target, graph.get("env")]), re.I):
+        return False
+    for step in target["steps"]:
+        if not isinstance(step, dict):
+            return False
+        if any(PRODUCTION.search(str(step.get(k, ""))) for k in ("name", "uses")):
+            return False
+        if re.search(
+            r"\b(?:gh\s+release|npm\s+publish|docker\s+push|kubectl\s+apply|terraform\s+apply)\b",
+            str(step.get("run", "")),
+            re.I,
+        ):
+            return False
+    for job in jobs.values():
+        needs = job.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        if not isinstance(needs, list) or any(
+            not isinstance(item, str) or item not in jobs for item in needs
+        ):
+            return False
+        if key in needs:
+            return False  # GitHub reruns dependent jobs too.
+    return True
 
 
-def failure_type(api, job):
-    url = job.get("check_run_url") or ""
+def jobs_for(api, run):
+    return api.rows(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
+
+
+def bound_job(job, run):
+    return (
+        numeric(job.get("id"))
+        and job.get("run_id") == run["id"]
+        and job.get("run_attempt") == run["run_attempt"]
+        and job.get("head_sha") == run["head_sha"]
+        and job.get("status") == "completed"
+        and isinstance(job.get("name"), str)
+    )
+
+
+def no_runner(api, run, job):
+    if (
+        job.get("conclusion") != "cancelled"
+        or type(job.get("runner_id")) is not int
+        or job["runner_id"] != 0
+        or job.get("steps") != []
+    ):
+        return False
+    link = job.get("check_run_url") or ""
     match = re.fullmatch(
-        r"https://api\.github\.com/" + re.escape(ROOT) + r"/check-runs/([1-9][0-9]*)", url
+        r"https://api\.github\.com/" + re.escape(api.root) + r"/check-runs/([1-9][0-9]{0,18})", link
     )
     if not match:
-        return None
-    check_path = f"{ROOT}/check-runs/{match[1]}"
-    check = api.get(check_path)
+        return False
+    path = f"check-runs/{match[1]}"
+    check = api.get(path)
     if (
         (check.get("app") or {}).get("slug") != "github-actions"
-        or check.get("head_sha") != job["head_sha"]
+        or check.get("head_sha") != run["head_sha"]
         or check.get("status") != "completed"
-        or check.get("conclusion") != job.get("conclusion")
+        or check.get("conclusion") != "cancelled"
         or check.get("details_url")
-        != f"https://github.com/{REPO}/actions/runs/{job['run_id']}/job/{job['id']}"
+        != f"https://github.com/{api.repo}/actions/runs/{run['id']}/job/{job['id']}"
     ):
-        return None
-    # Check annotations have no IDs; only GitHub's exact infrastructure messages matter.
+        return False
     failures = [
-        entry["message"].strip()
-        for entry in api.annotations(check_path)
-        if entry["annotation_level"] == "failure"
+        a["message"].strip()
+        for a in api.rows(path + "/annotations")
+        if a["annotation_level"] == "failure"
     ]
-    if (
-        job.get("conclusion") == "cancelled"
-        and type(job.get("runner_id")) is int
-        and job["runner_id"] == 0
-        and job.get("steps") == []
-        and failures == [NO_RUNNER]
-    ):
-        return "capacity"
-    if (
-        job.get("conclusion") == "failure"
-        and type(job.get("runner_id")) is int
-        and job["runner_id"] > 0
-        and job.get("steps")
-        and failures
-        and all(INFRA.fullmatch(message) for message in failures)
-        and all(
-            s.get("name") in PREFLIGHT
-            or (s.get("conclusion") == "skipped" and s.get("started_at") is None)
-            for s in job["steps"]
-        )
-    ):
-        return "comment"
-    return None
+    return failures == [NO_RUNNER]
 
 
-def request(event):
-    if event.get("action") != "created" or not event.get("issue", {}).get("pull_request"):
-        return None
-    actor = event.get("sender", {}).get("login")
-    comment = event.get("comment", {})
+def eligible(api, graph, run, job):
+    return (
+        bound_job(job, run)
+        and is_leaf(graph, job["name"])
+        and (job.get("conclusion") in FAILURE or no_runner(api, run, job))
+    )
+
+
+def job_key(job):
+    return sha256(job["name"].encode()).hexdigest()
+
+
+def ledger(api, number, head):
+    out = {}
+    for c in api.rows(f"issues/{number}/comments"):
+        if (c.get("user") or {}).get("login") != BOT:
+            continue
+        m = MARK.fullmatch((c.get("body") or "").partition("\n")[0])
+        if not m or m[1] != head:
+            continue
+        if m[5] in out or not numeric(c.get("id")):
+            raise ValueError("duplicate or invalid retry receipt")
+        out[m[5]] = (int(m[2]), m[3], int(m[4]), m[6], c["id"])
+    return out
+
+
+def receipt(api, run, job, slot, state, text, *, human=False):
+    marker = (
+        f"<!-- stage4-retry head={run['head_sha']} run={run['id']} job={job_key(job)} "
+        f"attempt={run['run_attempt']} slot={slot} state={state} -->"
+    )
+    link = f"https://github.com/{api.repo}/actions/runs/{run['id']}/job/{job['id']}"
+    action = "- [ ] @hgosalia: Check this job before another attempt." if human else "None"
+    return f"{marker}\n{text} ([job]({link})).\n\n## Action Items\n{action}"
+
+
+def requested(event):
+    issue, comment = event.get("issue") or {}, event.get("comment") or {}
+    actor = (event.get("sender") or {}).get("login")
     match = COMMAND.fullmatch((comment.get("body") or "").strip())
-    n = event["issue"].get("number")
     if (
-        not match
-        or type(n) is not int
-        or n < 1
+        event.get("action") != "created"
+        or not issue.get("pull_request")
+        or not numeric(issue.get("number"))
         or actor not in AUTHORS
         or (comment.get("user") or {}).get("login") != actor
         or comment.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}
+        or not match
     ):
         return None
-    return n, int(match[1]), int(match[2])
-
-
-def records(api, number, run):
-    result, receipts = {}, {}
-    for comment in api.list(f"{ROOT}/issues/{number}/comments"):
-        if (comment.get("user") or {}).get("login") != BOT:
-            continue
-        marker = MARK.fullmatch((comment.get("body") or "").partition("\n")[0])
-        if marker and int(marker[1]) == run["id"] and marker[2] == run["head_sha"]:
-            key = marker[3], int(marker[4])
-            if key in result:
-                raise ValueError("duplicate retry record")
-            result[key] = marker[5]
-            receipts[key] = comment
-    return result, receipts
-
-
-def note(run, lane, counter, state, message, human=False):
-    mark = (
-        f"<!-- stage4-rerun run={run['id']} head={run['head_sha']} "
-        f"lane={lane} try={counter} state={state} -->"
+    return (
+        issue["number"],
+        int(match[1]) if match[1] else None,
+        int(match[2]) if match[2] else None,
+        actor,
     )
-    link = f"https://github.com/{REPO}/actions/runs/{run['id']}"
-    action = "- @hgosalia: Check the failed Tests job before another attempt." if human else "None"
-    return f"{mark}\n{message} ([run]({link})).\n\n## Action Items\n{action}"
+
+
+def pr_from_run(api, run):
+    sha = run.get("head_sha")
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        return None
+    refs = api.rows(f"commits/{sha}/pulls")
+    numbers = [
+        pr["number"]
+        for pr in refs
+        if numeric(pr.get("number")) and pr_ok(pr, api.repo) and run_ok(run, pr, api.repo)
+    ]
+    if len(numbers) != 1:
+        return None
+    return api.get(f"pulls/{numbers[0]}")
+
+
+def same_target(record, run, job):
+    return record[:2] == (run["id"], job_key(job))
+
+
+def accepted_previous(record, run, job):
+    return (
+        record is not None
+        and same_target(record, run, job)
+        and record[3] == "accepted"
+        and record[2] + 1 == run["run_attempt"]
+        and (run.get("triggering_actor") or {}).get("login") == BOT
+    )
+
+
+def first_retry_done(history, run, job, pr, requester):
+    actor = (run.get("triggering_actor") or {}).get("login")
+    # A verified automatic retry counts; when Vetch has no rerun access, no
+    # dummy manual retry is needed before a verified command from Vetch.
+    return (
+        accepted_previous(history.get("auto"), run, job)
+        or (run["run_attempt"] >= 2 and actor in AUTHORS)
+        or (
+            requester == "VetchTheSpy"
+            and run["run_attempt"] == 1
+            and (pr.get("user") or {}).get("login") == requester
+            and not history
+        )
+    )
+
+
+def choose_command(api, pr, rid, jid, requester, history):
+    if {"one", "two", "stop"} & history.keys():
+        return []
+    if rid is None:
+        runs = api.rows(
+            f"actions/runs?event=pull_request&head_sha={pr['head']['sha']}", "workflow_runs"
+        )
+    else:
+        runs = [api.get(f"actions/runs/{rid}")]
+    hits = []
+    for run in runs:
+        if not run_ok(run, pr, api.repo) or (rid is not None and run["id"] != rid):
+            continue
+        graph = workflow_graph(api, pr, run)
+        for job in jobs_for(api, run):
+            if (
+                (jid is None or job["id"] == jid)
+                and eligible(api, graph, run, job)
+                and first_retry_done(history, run, job, pr, requester)
+            ):
+                hits.append((run, job))
+    return hits
+
+
+def choose_event(api, pr, run, history):
+    jobs = jobs_for(api, run)
+    if not jobs or not all(bound_job(job, run) for job in jobs):
+        return None
+    graph = workflow_graph(api, pr, run)
+    if (
+        not history
+        and run["run_attempt"] == 1
+        and run.get("conclusion") in {"cancelled", "failure"}
+    ):
+        bad = [job for job in jobs if job.get("conclusion") not in GREEN]
+        if len(bad) == 1 and is_leaf(graph, bad[0]["name"]) and no_runner(api, run, bad[0]):
+            return "auto", bad[0]
+    for before, after in (("two", "stop"), ("one", "two")):
+        prior = history.get(before)
+        if not prior or after in history:
+            continue
+        matches = [j for j in jobs if accepted_previous(prior, run, j)]
+        if len(matches) != 1 or not is_leaf(graph, matches[0]["name"]):
+            continue
+        job = matches[0]
+        if job.get("conclusion") in GREEN:
+            return None
+        if after == "stop":
+            return after, job
+        if eligible(api, graph, run, job):
+            return after, job
+    return None
+
+
+def perform(api, pr, run, job, slot, dry):
+    number = pr["number"]
+    if dry:
+        return f"would {slot} on PR {number}, run {run['id']}, job {job['id']}"
+    fresh = api.get(f"pulls/{number}")
+    latest = api.get(f"actions/runs/{run['id']}")
+    if (
+        not pr_ok(fresh, api.repo)
+        or not run_ok(latest, fresh, api.repo)
+        or fresh["base"]["sha"] != pr["base"]["sha"]
+        or any(
+            latest.get(k) != run.get(k)
+            for k in ("id", "head_sha", "run_attempt", "status", "conclusion", "triggering_actor")
+        )
+        or job not in jobs_for(api, latest)
+    ):
+        return "stopped: evidence changed before the write"
+    if slot == "stop":
+        # Never tag an inapplicable head or mention anyone before we have a
+        # durable terminal receipt. The existing Digest lists the PR normally.
+        api.comment(
+            number,
+            receipt(
+                api,
+                run,
+                job,
+                slot,
+                "exhausted",
+                "CI is still red after two Admiral retries",
+                human=True,
+            ),
+        )
+        api.hold(number)
+        return "exhausted: owner notified and PR held"
+    reserved = api.comment(
+        number, receipt(api, run, job, slot, "reserved", "Checking one CI retry")
+    )
+    # Reserve before calling GitHub. An ambiguous reply is never retried blind.
+    # Recheck the current SHA and attempt again after that network write.
+    last_pr, last_run = api.get(f"pulls/{number}"), api.get(f"actions/runs/{run['id']}")
+    if (
+        not pr_ok(last_pr, api.repo)
+        or not run_ok(last_run, last_pr, api.repo)
+        or last_run["head_sha"] != run["head_sha"]
+        or last_run["run_attempt"] != run["run_attempt"]
+        or last_pr["base"]["sha"] != pr["base"]["sha"]
+    ):
+        return "stopped: the current head or original attempt changed"
+    api.start(job["id"])
+    api.edit(reserved["id"], receipt(api, run, job, slot, "accepted", "Queued one CI retry"))
+    return f"queued {slot} retry"
 
 
 def handle(api, event, mode, dry=False):
     if mode == "comment":
-        command = request(event)
-        if not command:
-            return "ignored: no authorized command"
-        number, run_id, job_id = command
-    else:
-        payload = event.get("workflow_run") or {}
-        run_id, number, job_id = payload.get("id"), None, None
-        if (
-            event.get("action") != "completed"
-            or type(run_id) is not int
-            or run_id < 1
-            or not original_run(payload, run_id)
-        ):
-            return "ignored: unrelated workflow event"
-    path = f"{ROOT}/actions/runs/{run_id}"
-    run = api.get(path)
-    if not original_run(run, run_id) or type(run.get("run_attempt")) is not int:
-        return "ignored: unverified workflow"
-    attempt = run["run_attempt"]
-    if mode != "comment" and (
-        payload["head_sha"] != run["head_sha"] or payload["run_attempt"] != attempt
-    ):
-        return "ignored: stale workflow event"
-    pr = pr_for_run(api, run, number)
-    if not pr or not all(
-        approved_workflow(api, ref) for ref in (run["head_sha"], pr["base"]["sha"])
-    ):
-        return "ignored: no exact live PR or approved workflow version"
-    number = pr["number"]
-    history, receipts = records(api, number, run)
-    job = one_job(api, run)
-    if not job or (job_id is not None and job["id"] != job_id):
-        return "ignored: unverified job identity"
-    if job["conclusion"] == "success":
-        return "passed: no more retries"
-    if run.get("conclusion") not in {"cancelled", "failure"}:
-        return "ignored: ineligible run conclusion"
-    lane = failure_type(api, job)
-    actor = (run.get("triggering_actor") or {}).get("login")
-    if mode == "comment":
-        # Both categories use exactly the same handoff. The agent owns retry 1;
-        # Admiral may perform retry 2 only after a matching failure on both attempts.
-        if attempt != 2 or not lane or history or actor not in AUTHORS:
-            return "ignored: no verified first retry by mindfazer or Vetch"
-        initial = api.get(f"{path}/attempts/1")
-        if (
-            not original_run(initial, run_id)
-            or initial.get("run_attempt") != 1
-            or initial["head_sha"] != run["head_sha"]
-            or initial["head_branch"] != run["head_branch"]
-            or initial.get("conclusion") not in {"failure", "cancelled"}
-        ):
-            return "ignored: no verified original failure"
-        first_job = one_job(api, initial)
-        if not first_job or failure_type(api, first_job) != lane:
-            return "ignored: original failure and first retry do not match"
-    elif attempt == 3 and actor == BOT and len(history) == 1:
-        (prior_lane, counter), state = next(iter(history.items()))
-        if counter != 2 or state != "accepted":
-            return "ignored: no verified Admiral retry"
-        if lane == "capacity":
-            # Same private-state mechanism for both lanes. Only the final
-            # reporting differs: capacity is a quiet Digest note, never a ping.
-            receipt = receipts[(prior_lane, 2)]
-            first, sep, rest = receipt["body"].partition("\n")
-            mark = first.replace(f"lane={prior_lane}", "lane=capacity").replace(
-                "state=accepted", "state=exhausted"
-            )
-            if not dry:
-                api.update_comment(receipt["id"], mark + sep + rest)
-            return "exhausted: capacity, digest only, no more retries"
-        if prior_lane == "comment" and job["conclusion"] == "failure":
-            if not dry:
+        cmd = requested(event)
+        if not cmd:
+            return "ignored: no verified command"
+        number, rid, jid, actor = cmd
+        pr = api.get(f"pulls/{number}")
+        if pr.get("number") != number or not pr_ok(pr, api.repo):
+            return "ignored: PR not safe or no longer open"
+        history = ledger(api, number, pr["head"]["sha"])
+        hits = choose_command(api, pr, rid, jid, actor, history)
+        if len(hits) != 1:
+            if len(hits) > 1 and not dry:
+                args = ", ".join(f"`{r['id']} {j['id']}`" for r, j in hits[:5])
+                # Code spans avoid retriggering the command and nothing asks the owner.
                 api.comment(
-                    number, note(run, "comment", 0, "exhausted", "Retry limit reached", True)
+                    number,
+                    f"More than one CI job qualifies. Add the run and job IDs: {args}. No retry started.\n\n## Action Items\nNone",
                 )
-            return "exhausted: owner review, no more retries"
-        return "stopped: no additional retry"
-    else:
-        return "ignored: no eligible next attempt"
-    counter = 2
-    if dry:
-        return f"would queue {lane} try {counter} for run {run_id} job {job['id']}"
-    receipt = api.comment(
-        number, note(run, lane, counter, "reserved", f"Checking {lane} retry {counter}")
+            return "no verified unique eligible target; use RUN_ID JOB_ID if there is more than one"
+        return perform(api, pr, *hits[0], "one", dry)
+    payload = event.get("workflow_run") or {}
+    rid = payload.get("id")
+    if event.get("action") != "completed" or not numeric(rid):
+        return "ignored: no completed workflow run"
+    run = api.get(f"actions/runs/{rid}")
+    if any(run.get(k) != payload.get(k) for k in ("id", "head_sha", "run_attempt")):
+        return "ignored: superseded run event"
+    pr = pr_from_run(api, run)
+    if not pr or not pr_ok(pr, api.repo) or not run_ok(run, pr, api.repo):
+        return "ignored: exact live PR or run not verified"
+    history = ledger(api, pr["number"], run["head_sha"])
+    selected = choose_event(api, pr, run, history)
+    return (
+        perform(api, pr, run, selected[1], selected[0], dry)
+        if selected
+        else "no eligible next action"
     )
-    fresh = api.get(path)
-    live_pr = pr_for_run(api, fresh, number) if original_run(fresh, run_id) else None
-    if (
-        not live_pr
-        or any(
-            fresh.get(k) != run.get(k)
-            for k in ("head_sha", "run_attempt", "conclusion", "triggering_actor")
-        )
-        or live_pr["base"]["sha"] != pr["base"]["sha"]
-        or one_job(api, fresh) != job
+
+
+def reconcile(api, dry):
+    # Existing sweep repairs missed/cancelled webhook delivery, with the same
+    # lock and exact-head receipts. Scan only recent PR CI and use the same rules.
+    now = datetime.now(timezone.utc)  # noqa: UP017 - keep Python 3.10 compatibility
+    since = (now - timedelta(hours=18)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for run in api.rows(
+        f"actions/runs?event=pull_request&status=completed&created={quote('>=' + since)}",
+        "workflow_runs",
     ):
-        return "stopped: evidence changed before the retry"
-    # Reservation survives timeouts and cancellation. A missing confirmation can never
-    # authorize a repeat; GitHub does not offer an atomic expected-attempt guard.
-    if not api.start(job["id"]):
-        raise RuntimeError("Retry not confirmed; inspect the original run")
-    api.update_comment(
-        receipt["id"], note(run, lane, counter, "accepted", f"Queued {lane} retry {counter}")
-    )
-    return f"queued {lane} try {counter}"
+        if not numeric(run.get("id")) or run.get("run_attempt", 0) not in range(1, 6):
+            continue
+        path = (run.get("path") or "").removeprefix(".github/workflows/")
+        if (
+            not path
+            or PRODUCTION.search(path)
+            or (run.get("conclusion") not in (FAILURE | {"cancelled"}))
+        ):
+            continue
+        print(handle(api, {"action": "completed", "workflow_run": run}, "completed", dry))
 
 
-def main():
-    if os.environ.get("CHIEF_STAGE") != "4" or os.environ.get("GITHUB_REPOSITORY") != REPO:
-        print("Stage 4 retries are disabled in this repository.")
+def execute():
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if not enabled(
+        os.environ.get("CHIEF_STAGE", ""), os.environ.get("CHIEF_STAGE4_REPOS", ""), repo
+    ):
+        return 0
+    mode = os.environ.get("RETRY_MODE")
+    if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
+        return 0
+    if mode == "sweep":
+        reconcile(GitHub(repo), "--dry-run" in sys.argv)
+        return 0
+    if mode not in {"comment", "completed"}:
         return 0
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
         event = json.load(file)
-    mode = {"issue_comment": "comment", "workflow_run": "completed"}.get(
-        os.environ.get("GITHUB_EVENT_NAME")
-    )
-    if not mode or os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
-        return 0
-    command = request(event) if mode == "comment" else None
-    if mode == "comment" and (not command or str(command[1]) != os.environ.get("REQUEST_RUN")):
-        return 0
+    print(handle(GitHub(repo), event, mode, "--dry-run" in sys.argv))
+    return 0
+
+
+def main():
     try:
-        print(handle(GitHub(), event, mode, "--dry-run" in sys.argv))
-    except (TypeError, KeyError, ValueError, RuntimeError):
+        return execute()
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
         print(
-            "::error::Stage 4 retry evidence or API response was not confirmed. Check the original run; do not retry blindly."
+            "::error::Stage 4 evidence or GitHub response was not confirmed. Inspect; do not retry blindly."
         )
         return 1
-    return 0
 
 
 if __name__ == "__main__":

@@ -126,63 +126,21 @@ jobs:
           python3 .chief-src/.github/scripts/chief.py gate
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking this PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
 
-  retry-command:
-    name: Parse Stage 4 retry command
-    if: >-
-      vars.FACTORY_PAUSED != 'true' && vars.CHIEF_STAGE == '4' &&
-      github.repository == 'hothsys/matrix' && github.event_name == 'issue_comment' &&
-      github.event.action == 'created' && github.event.issue.pull_request &&
-      (github.actor == 'mindfazer' || github.actor == 'VetchTheSpy') &&
-      startsWith(github.event.comment.body, '@admiral-worlock rerun ')
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions: {}
-    outputs:
-      run-id: ${{ steps.command.outputs.run-id }}
-    steps:
-      - id: command
-        env:
-          COMMENT: ${{ github.event.comment.body }}
-        run: |
-          pattern='^@admiral-worlock rerun ([1-9][0-9]{0,18}) [1-9][0-9]{0,18}$'
-          if [[ "$COMMENT" =~ $pattern ]]; then
-            printf 'run-id=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          fi
-
   stage4-retry:
-    name: Stage 4 retry request
-    needs: retry-command
-    if: needs.retry-command.outputs.run-id != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    concurrency:
-      group: stage4-test-retry-${{ github.repository }}-${{ needs.retry-command.outputs.run-id }}
-      cancel-in-progress: false
+    if: >-
+      vars.FACTORY_PAUSED != 'true' && fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+      github.event_name == 'issue_comment' && github.event.action == 'created' &&
+      github.event.issue.pull_request &&
+      (github.actor == 'mindfazer' || github.actor == 'VetchTheSpy') &&
+      startsWith(github.event.comment.body, '@admiral-worlock rerun')
+    uses: ./.github/workflows/reusable-chief-retry.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .chief-src
-          persist-credentials: false
-      - id: chief
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.APP_CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-actions: write
-          permission-checks: read
-          permission-contents: read
-          permission-issues: write
-          permission-pull-requests: read
-      - name: Evaluate exact retry request
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-          CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
-          REQUEST_RUN: ${{ needs.retry-command.outputs.run-id }}
-        run: python3 .chief-src/.github/scripts/chief/rerun.py
+    with:
+      mode: comment
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
 
   respond:
     timeout-minutes: 30
@@ -196,8 +154,10 @@ jobs:
       !startsWith(github.event.comment.body, '@admiral-worlock ready') &&
       !startsWith(github.event.comment.body, '@admiral-worlock unblocked') &&
       !startsWith(github.event.comment.body, '@admiral-worlock recheck') &&
-      !(vars.CHIEF_STAGE == '4' && github.repository == 'hothsys/matrix' &&
-        startsWith(github.event.comment.body, '@admiral-worlock rerun ')) &&
+      !(fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+        contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+        (github.event.comment.body == '@admiral-worlock rerun' ||
+         startsWith(github.event.comment.body, '@admiral-worlock rerun '))) &&
       !contains(github.event.comment.body, '@admiral-worlock - re-assign to me') &&
       (github.event_name == 'issue_comment' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
