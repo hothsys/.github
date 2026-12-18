@@ -34,7 +34,7 @@ with (
         compute.assert_not_called()
         prose.assert_not_called()
     assert posted == [{"id": 77, "body": "<!-- factory-digest:test -->\n**test**\n\nNo activity"}]
-    data = tuple([] for _ in range(11))
+    data = tuple([] for _ in range(11)) + (False,)
     with (
         patch.object(sys, "argv", ["digest"]),
         patch.object(d, "compute", return_value=data),
