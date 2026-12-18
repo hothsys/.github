@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from urllib.parse import quote
 
-AUTHORS = {"mindfazer", "VetchTheSpy"}
 BOT = "admiral-worlock[bot]"
 NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -43,6 +42,13 @@ def enabled(stage, allowlist, repo):
     )
 
 
+def agent_logins():
+    """Use the same configured identities as the other factory workflows."""
+    instinct = os.environ.get("INSTINCT_LOGIN", "").strip().casefold()
+    muse = os.environ.get("MUSE_LOGIN", "").strip().casefold()
+    return {login for login in (instinct, muse) if login}, muse
+
+
 def numeric(value):
     return type(value) is int and ID.fullmatch(str(value)) is not None
 
@@ -58,6 +64,7 @@ class GitHub:
     def __init__(self, repo):
         self.repo = repo
         self.root = f"repos/{repo}"
+        self.agents, self.muse_login = agent_logins()
 
     def get(self, path):
         return json.loads(gh(f"{self.root}/{path}"))
@@ -302,16 +309,16 @@ def receipt(api, run, job, slot, state, text, *, human=False):
     return f"{marker}\n{text} ([job]({link})).\n\n## Action Items\n{action}"
 
 
-def requested(event):
+def requested(event, agents):
     issue, comment = event.get("issue") or {}, event.get("comment") or {}
-    actor = (event.get("sender") or {}).get("login")
+    actor = ((event.get("sender") or {}).get("login") or "").casefold()
     match = COMMAND.fullmatch((comment.get("body") or "").strip())
     if (
         event.get("action") != "created"
         or not issue.get("pull_request")
         or not numeric(issue.get("number"))
-        or actor not in AUTHORS
-        or (comment.get("user") or {}).get("login") != actor
+        or actor not in agents
+        or ((comment.get("user") or {}).get("login") or "").casefold() != actor
         or comment.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}
         or not match
     ):
@@ -353,17 +360,17 @@ def accepted_previous(record, run, job):
     )
 
 
-def first_retry_done(history, run, job, pr, requester):
-    actor = (run.get("triggering_actor") or {}).get("login")
-    # A verified automatic retry counts; when Vetch has no rerun access, no
-    # dummy manual retry is needed before a verified command from Vetch.
+def first_retry_done(api, history, run, job, pr, requester):
+    actor = ((run.get("triggering_actor") or {}).get("login") or "").casefold()
+    # The configured MUSE role has the read-only connector. Do not require a
+    # dummy manual retry before it reports an eligible failure on its own PR.
     return (
         accepted_previous(history.get("auto"), run, job)
-        or (run["run_attempt"] >= 2 and actor in AUTHORS)
+        or (run["run_attempt"] >= 2 and actor in api.agents)
         or (
-            requester == "VetchTheSpy"
+            requester == api.muse_login
             and run["run_attempt"] == 1
-            and (pr.get("user") or {}).get("login") == requester
+            and ((pr.get("user") or {}).get("login") or "").casefold() == requester
             and not history
         )
     )
@@ -387,7 +394,7 @@ def choose_command(api, pr, rid, jid, requester, history):
             if (
                 (jid is None or job["id"] == jid)
                 and eligible(api, graph, run, job)
-                and first_retry_done(history, run, job, pr, requester)
+                and first_retry_done(api, history, run, job, pr, requester)
             ):
                 hits.append((run, job))
     return hits
@@ -478,7 +485,7 @@ def perform(api, pr, run, job, slot, dry):
 
 def handle(api, event, mode, dry=False):
     if mode == "comment":
-        cmd = requested(event)
+        cmd = requested(event, api.agents)
         if not cmd:
             return "ignored: no verified command"
         number, rid, jid, actor = cmd

@@ -24,6 +24,8 @@ GRAPH = {'permissions':{'contents':'read'},'jobs':{'test':{'steps':[{'uses':'act
 class Fake:
     repo = REPO
     root = f'repos/{REPO}'
+    agents = {'mindfazer','vetchthespy'}
+    muse_login = 'vetchthespy'
 
     def __init__(self, capacity=False):
         self.cap = capacity
@@ -193,6 +195,16 @@ class Retry(unittest.TestCase):
         f=Fake();f.fail=True;f.complete(2,actor='mindfazer')
         with self.assertRaises(RuntimeError):r.handle(f,command(),'comment')
         r.handle(f,command(),'comment');self.assertEqual(f.calls,[JOB+1])
+
+    def test_configured_aliases_replace_fixed_usernames(self):
+        with patch.dict(r.os.environ, {'INSTINCT_LOGIN':' ReviewBot  ', 'MUSE_LOGIN':' NewPeer '}, clear=True):
+            api = r.GitHub(REPO)
+            self.assertEqual(api.agents, {'reviewbot','newpeer'})
+            self.assertEqual(api.muse_login, 'newpeer')
+            self.assertIsNone(r.requested(command('VetchTheSpy'), api.agents))
+            self.assertIsNotNone(r.requested(command('NewPeer'), api.agents))
+        with patch.dict(r.os.environ, {}, clear=True):
+            self.assertIsNone(r.requested(command(), r.GitHub(REPO).agents))
 
     def test_stage_threshold_repo_allowlist_and_supported_yaml(self):
         self.assertTrue(r.enabled('4','["hothsys/matrix", "hothsys/delta"]',REPO))

@@ -136,7 +136,7 @@ jobs:
       contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
       github.event_name == 'issue_comment' && github.event.action == 'created' &&
       github.event.issue.pull_request &&
-      (github.actor == 'mindfazer' || github.actor == 'VetchTheSpy') &&
+      (github.actor == vars.INSTINCT_LOGIN || github.actor == vars.MUSE_LOGIN) &&
       startsWith(github.event.comment.body, '@admiral-worlock rerun')
     uses: ./.github/workflows/reusable-chief-retry.yml
     permissions:
