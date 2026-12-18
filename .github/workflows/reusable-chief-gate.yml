@@ -15,6 +15,9 @@ on:
 
 jobs:
   gate:
+    concurrency:
+      group: admiral-gate-write-${{ github.repository }}
+      cancel-in-progress: false
     timeout-minutes: 10
     name: admiral-worlock-gate
     if: >-

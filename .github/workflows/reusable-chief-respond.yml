@@ -86,6 +86,9 @@ jobs:
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n## Action Items\nNone' "$reply")"
 
   recheck:
+    concurrency:
+      group: admiral-gate-write-${{ github.repository }}
+      cancel-in-progress: false
     timeout-minutes: 10
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
@@ -118,6 +121,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           STAGE: ${{ vars.CHIEF_STAGE || '1' }}
+          CI_RED_NUDGE: 'false'
           APPROVERS: ${{ vars.TRUSTED_ACTORS || '[]' }}
           BOT_LOGIN: admiral-worlock[bot]
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}

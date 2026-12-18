@@ -28,6 +28,8 @@ import time
 
 MARK_REPORT = "<!-- admiral-worlock-gate -->"
 MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
+POLICY_CHECK_NAMES = {"policy / chief-policy", "chief-policy"}
+POLICY_OWNER_FINDING = "FAIL .github/chief-policy.json changed without an approving review from @hgosalia (policy file edits need owner review)"
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
 STAGE4_HOLDS = {"hold", "on-hold", "do-not-merge", "no-chief"}
@@ -615,6 +617,73 @@ def next_step_text(d, stage):
     return "Waiting. Nothing for the Boss to do yet."
 
 
+def policy_owner_failure(log):
+    """A policy job can also fail for repo rules. Only the owner-only result is quiet."""
+    findings = []
+    for line in log.splitlines():
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        clean = re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z +", "", clean)
+        if clean.startswith("FAIL "):
+            findings.append(clean)
+    return findings == [POLICY_OWNER_FINDING]
+
+
+def owner_policy_check_names(repo, head, check_runs):
+    """Read only this head's known policy job log; a lookalike or unknown log is not proof."""
+    by_name = {}
+    for c in check_runs or []:
+        name = c.get("name")
+        if (
+            name in POLICY_CHECK_NAMES
+            and c.get("status") == "completed"
+            and c.get("conclusion") == "failure"
+        ):
+            by_name.setdefault(name, []).append(c)
+    quiet = []
+    for name, red in by_name.items():
+        for check in red:
+            link = check.get("details_url") or ""
+            source = re.fullmatch(
+                r"https://github\.com/" + re.escape(repo) + r"/actions/runs/[0-9]+/job/([0-9]+)",
+                link,
+            )
+            if (
+                not source
+                or (check.get("app") or {}).get("slug") != "github-actions"
+                or check.get("head_sha") != head
+            ):
+                break
+            try:
+                log = gh(["api", f"repos/{repo}/actions/jobs/{source[1]}/logs"])
+            except RuntimeError:
+                break
+            if not policy_owner_failure(log):
+                break
+        else:
+            quiet.append(name)
+    return quiet
+
+
+def has_ci_red_notice(comments, head, bot):
+    marker = MARK_CI_RED + head + " -->"
+    return any(
+        (comment.get("user") or {}).get("login") == bot
+        and (comment.get("body") or "").partition("\n")[0] == marker
+        for comment in comments
+    )
+
+
+def red_notice(d, comments, cfg):
+    if d["ci"] != "failing" or d.get("advisory_only") or not cfg.get("ci_red_nudge", True):
+        return None
+    failures = d.get("failing", [])
+    owner_only = d.get("owner_policy_checks", [])
+    remaining = [name for name in failures if name not in owner_only]
+    if (owner_only and not remaining) or has_ci_red_notice(comments, d["head"], cfg["bot"]):
+        return None
+    return ci_red_body(d, remaining[:5], cfg["agents"])
+
+
 def ci_red_body(d, failing, agents):
     """One plain reminder for a red head commit. Only agent logins are mentioned, never the owner."""
     who = []
@@ -682,7 +751,12 @@ def escalation(d):
 
 def report_body(d, stage):
     """Short and plain: a few facts, the next step, and an Action Items block."""
-    if d["action"] == "wait_human":
+    owner_policy = bool(d.get("owner_policy_checks"))
+    if owner_policy:
+        todo = (
+            "- [ ] The repository owner must approve the policy edit; then rerun the policy check."
+        )
+    elif d["action"] == "wait_human":
         todo = "- [ ] Review and merge."
     elif d["action"] == "escalate":
         todo = escalation(d)[1]
@@ -737,7 +811,15 @@ def report_body(d, stage):
             else []
         ),
         "",
-        next_step_text(d, stage),
+        (
+            (
+                "Owner approval is in; the policy check still needs a rerun."
+                if d.get("owner_policy_approved")
+                else "The policy check is waiting for the repository owner's approval."
+            )
+            if owner_policy
+            else next_step_text(d, stage)
+        ),
         "",
         "## Action Items",
         todo,
@@ -1045,18 +1127,15 @@ def apply(repo, d, stage, dry, cfg):
     comments = api(f"repos/{repo}/issues/{n:d}/comments?per_page=100", paginate=True) or []
     body = report_body(d, stage)
     mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
-    red = (
-        ci_red_body(d, d.get("failing", []), cfg["agents"])
-        if d["ci"] == "failing" and not d.get("advisory_only")
-        else None
-    )
-    have_red = any(MARK_CI_RED + sha + " " in (c.get("body") or "") for c in comments)
+    # Both workflow entry points share a repository lock; this read and POST
+    # cannot overlap another gate's notification for the same head.
+    red = red_notice(d, comments, cfg)
     if dry:
         print(body)
-        if red and not have_red:
+        if red:
             print(red)
         return
-    if red and not have_red:
+    if red:
         api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": red})
     if mine:
         if mine[-1]["body"] != body:
@@ -1192,6 +1271,7 @@ def main():
         "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
         "approvers": set(json.loads(os.environ.get("APPROVERS") or "[]")),
         "advisory": {x.strip() for x in (os.environ.get("ADVISORY") or "").split(",") if x.strip()},
+        "ci_red_nudge": os.environ.get("CI_RED_NUDGE") != "false",
         "agents": {
             x for x in (os.environ.get("INSTINCT_LOGIN"), os.environ.get("MUSE_LOGIN")) if x
         },
@@ -1204,7 +1284,20 @@ def main():
                 print(f"PR #{n:d} skipped: {skip}")
                 continue
             d = decide(*data, cfg)
-            d["failing"] = failing_checks(data[4], data[5])
+            d["failing"] = sorted(set(_failing_names(data[4], data[5])))
+            d["owner_policy_checks"] = owner_policy_check_names(repo, d["head"], data[4])
+            owner_reviews = [
+                r
+                for r in data[2]
+                if (r.get("user") or {}).get("login") == "hgosalia"
+                and r.get("state") not in {"COMMENTED", "PENDING"}
+            ]
+            owner_reviews.sort(key=lambda r: r.get("submitted_at") or "")
+            d["owner_policy_approved"] = bool(
+                owner_reviews
+                and owner_reviews[-1].get("state") == "APPROVED"
+                and owner_reviews[-1].get("commit_id") == d["head"]
+            )
             print(
                 f"PR #{n:d}: risk={d['risk']} state={d['state']} action={d['action']} ({d['why']})"
             )
