@@ -10,14 +10,62 @@ on:
       APP_PRIVATE_KEY:
         required: true
 
+env:
+  CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
+  CHIEF_STAGE4_REPOS: ${{ vars.CHIEF_STAGE4_REPOS }}
+  RETRY_MODE: ${{ inputs.mode }}
+  INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
+  MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
+
 jobs:
-  retry:
-    name: Bounded CI retry
+  discover:
+    name: Find exact retry threads
     if: vars.FACTORY_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ${{ inputs.mode == 'sweep' && format('stage4-retry-sweep-{0}', github.repository) || format('stage4-discover-{0}', github.run_id) }}
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      items: ${{ steps.scope.outputs.items }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+          persist-credentials: false
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+      - id: scope
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+        run: python3 .chief-src/.github/scripts/chief/rerun.py --discover
+
+  retry:
+    name: Bounded CI retry for ${{ matrix.pr }}
+    needs: discover
+    if: vars.FACTORY_PAUSED != 'true' && needs.discover.outputs.items != '' && needs.discover.outputs.items != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        pr: ${{ fromJSON(needs.discover.outputs.items) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      group: stage4-retry-${{ github.repository }}
+      group: stage4-retry-${{ github.repository }}-${{ matrix.pr }}
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: read
@@ -38,12 +86,8 @@ jobs:
           permission-contents: read
           permission-issues: write
           permission-pull-requests: read
-      - name: Verify and handle exact CI retry
+      - name: Verify and handle exact CI retry or obligation
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
-          CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
-          CHIEF_STAGE4_REPOS: ${{ vars.CHIEF_STAGE4_REPOS }}
-          RETRY_MODE: ${{ inputs.mode }}
-          INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
-          MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
+          RETRY_PR: ${{ matrix.pr }}
         run: python3 .chief-src/.github/scripts/chief/rerun.py

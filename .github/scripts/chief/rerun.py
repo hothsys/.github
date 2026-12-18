@@ -23,7 +23,7 @@ HOLD = {"needs-human", "no-chief", "hold", "on-hold", "do-not-merge"}
 COMMAND = re.compile(r"@admiral-worlock rerun(?: ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18}))?")
 MARK = re.compile(
     r"<!-- stage4-retry head=([0-9a-f]{40}) run=([1-9][0-9]{0,18}) "
-    r"job=([0-9a-f]{64}) attempt=([1-9][0-9]{0,2}) "
+    r"job=([0-9a-f]{64}(?:,[0-9a-f]{64}){0,24}) attempt=([1-9][0-9]{0,2}) "
     r"slot=(auto|one|two|stop) state=(reserved|accepted|exhausted) -->"
 )
 GREEN = {"success", "neutral", "skipped"}
@@ -90,8 +90,11 @@ class GitHub:
     def hold(self, number):
         gh(f"{self.root}/issues/{number}/labels", "-X", "POST", "-f", "labels[]=needs-human")
 
-    def start(self, ident):
-        response = gh("--include", f"{self.root}/actions/jobs/{ident}/rerun", "-X", "POST")
+    def start(self, ident, *, failed=False):
+        target = (
+            f"actions/runs/{ident}/rerun-failed-jobs" if failed else f"actions/jobs/{ident}/rerun"
+        )
+        response = gh("--include", f"{self.root}/{target}", "-X", "POST")
         if not re.match(r"HTTP/\S+ 201\b", response):
             raise RuntimeError(
                 "Rerun not confirmed; inspect the original run, don't repeat blindly"
@@ -299,12 +302,15 @@ def ledger(api, number, head):
     return out
 
 
-def receipt(api, run, job, slot, state, text, *, human=False):
+def receipt(api, run, jobs, slot, state, text, *, human=False):
+    keys = ",".join(sorted(job_key(job) for job in jobs))
     marker = (
-        f"<!-- stage4-retry head={run['head_sha']} run={run['id']} job={job_key(job)} "
+        f"<!-- stage4-retry head={run['head_sha']} run={run['id']} job={keys} "
         f"attempt={run['run_attempt']} slot={slot} state={state} -->"
     )
-    link = f"https://github.com/{api.repo}/actions/runs/{run['id']}/job/{job['id']}"
+    link = f"https://github.com/{api.repo}/actions/runs/{run['id']}"
+    if len(jobs) == 1:
+        link += f"/job/{jobs[0]['id']}"
     action = "- [ ] @hgosalia: Check this job before another attempt." if human else "None"
     return f"{marker}\n{text} ([job]({link})).\n\n## Action Items\n{action}"
 
@@ -347,7 +353,7 @@ def pr_from_run(api, run):
 
 
 def same_target(record, run, job):
-    return record[:2] == (run["id"], job_key(job))
+    return record[0] == run["id"] and job_key(job) in record[1].split(",")
 
 
 def accepted_previous(record, run, job):
@@ -376,7 +382,7 @@ def first_retry_done(api, history, run, job, pr, requester):
     )
 
 
-def choose_command(api, pr, rid, jid, requester, history):
+def choose_command(api, pr, rid, jid, requester, history, *, before=None):
     if {"one", "two", "stop"} & history.keys():
         return []
     if rid is None:
@@ -389,6 +395,10 @@ def choose_command(api, pr, rid, jid, requester, history):
     for run in runs:
         if not run_ok(run, pr, api.repo) or (rid is not None and run["id"] != rid):
             continue
+        if before is not None:
+            finished = run.get("updated_at")
+            if not isinstance(finished, str) or timestamp(finished) > before:
+                continue
         graph = workflow_graph(api, pr, run)
         for job in jobs_for(api, run):
             if (
@@ -411,8 +421,12 @@ def choose_event(api, pr, run, history):
         and run.get("conclusion") in {"cancelled", "failure"}
     ):
         bad = [job for job in jobs if job.get("conclusion") not in GREEN]
-        if len(bad) == 1 and is_leaf(graph, bad[0]["name"]) and no_runner(api, run, bad[0]):
-            return "auto", bad[0]
+        if (
+            0 < len(bad) <= 25
+            and len({job_key(job) for job in bad}) == len(bad)
+            and all(is_leaf(graph, job["name"]) and no_runner(api, run, job) for job in bad)
+        ):
+            return "auto", bad
     for before, after in (("two", "stop"), ("one", "two")):
         prior = history.get(before)
         if not prior or after in history:
@@ -424,16 +438,16 @@ def choose_event(api, pr, run, history):
         if job.get("conclusion") in GREEN:
             return None
         if after == "stop":
-            return after, job
+            return after, [job]
         if eligible(api, graph, run, job):
-            return after, job
+            return after, [job]
     return None
 
 
-def perform(api, pr, run, job, slot, dry):
+def perform(api, pr, run, jobs, slot, dry):
     number = pr["number"]
     if dry:
-        return f"would {slot} on PR {number}, run {run['id']}, job {job['id']}"
+        return f"would {slot} on PR {number}, run {run['id']}, jobs {[job['id'] for job in jobs]}"
     fresh = api.get(f"pulls/{number}")
     latest = api.get(f"actions/runs/{run['id']}")
     if (
@@ -444,9 +458,13 @@ def perform(api, pr, run, job, slot, dry):
             latest.get(k) != run.get(k)
             for k in ("id", "head_sha", "run_attempt", "status", "conclusion", "triggering_actor")
         )
-        or job not in jobs_for(api, latest)
     ):
         return "stopped: evidence changed before the write"
+    fresh_jobs = jobs_for(api, latest)
+    if any(job not in fresh_jobs for job in jobs) or (
+        slot == "auto" and [job for job in fresh_jobs if job.get("conclusion") not in GREEN] != jobs
+    ):
+        return "stopped: exact job set changed before the write"
     if slot == "stop":
         # Never tag an inapplicable head or mention anyone before we have a
         # durable terminal receipt. The existing Digest lists the PR normally.
@@ -455,7 +473,7 @@ def perform(api, pr, run, job, slot, dry):
             receipt(
                 api,
                 run,
-                job,
+                jobs,
                 slot,
                 "exhausted",
                 "CI is still red after two Admiral retries",
@@ -465,7 +483,7 @@ def perform(api, pr, run, job, slot, dry):
         api.hold(number)
         return "exhausted: owner notified and PR held"
     reserved = api.comment(
-        number, receipt(api, run, job, slot, "reserved", "Checking one CI retry")
+        number, receipt(api, run, jobs, slot, "reserved", "Checking one CI retry")
     )
     # Reserve before calling GitHub. An ambiguous reply is never retried blind.
     # Recheck the current SHA and attempt again after that network write.
@@ -478,24 +496,33 @@ def perform(api, pr, run, job, slot, dry):
         or last_pr["base"]["sha"] != pr["base"]["sha"]
     ):
         return "stopped: the current head or original attempt changed"
-    api.start(job["id"])
-    api.edit(reserved["id"], receipt(api, run, job, slot, "accepted", "Queued one CI retry"))
+    if len(jobs) > 1:
+        # This endpoint can only touch the verified all-capacity cohort; we
+        # excluded every target with dependents before reserving the run.
+        if [job for job in jobs_for(api, last_run) if job.get("conclusion") not in GREEN] != jobs:
+            return "stopped: all-capacity cohort changed"
+        api.start(run["id"], failed=True)
+    else:
+        api.start(jobs[0]["id"])
+    api.edit(reserved["id"], receipt(api, run, jobs, slot, "accepted", "Queued one CI retry"))
     return f"queued {slot} retry"
 
 
-def handle(api, event, mode, dry=False):
+def handle(api, event, mode, dry=False, expected=None, replay_before=None):
     if mode == "comment":
         cmd = requested(event, api.agents)
         if not cmd:
             return "ignored: no verified command"
         number, rid, jid, actor = cmd
+        if expected is not None and number != expected:
+            return "ignored: PR lock does not match the request"
         pr = api.get(f"pulls/{number}")
         if pr.get("number") != number or not pr_ok(pr, api.repo):
             return "ignored: PR not safe or no longer open"
         history = ledger(api, number, pr["head"]["sha"])
-        hits = choose_command(api, pr, rid, jid, actor, history)
+        hits = choose_command(api, pr, rid, jid, actor, history, before=replay_before)
         if len(hits) != 1:
-            if len(hits) > 1 and not dry:
+            if len(hits) > 1 and not dry and replay_before is None:
                 args = ", ".join(f"`{r['id']} {j['id']}`" for r, j in hits[:5])
                 # Code spans avoid retriggering the command and nothing asks the owner.
                 api.comment(
@@ -503,7 +530,8 @@ def handle(api, event, mode, dry=False):
                     f"More than one CI job qualifies. Add the run and job IDs: {args}. No retry started.\n\n## Action Items\nNone",
                 )
             return "no verified unique eligible target; use RUN_ID JOB_ID if there is more than one"
-        return perform(api, pr, *hits[0], "one", dry)
+        run, job = hits[0]
+        return perform(api, pr, run, [job], "one", dry)
     payload = event.get("workflow_run") or {}
     rid = payload.get("id")
     if event.get("action") != "completed" or not numeric(rid):
@@ -512,7 +540,12 @@ def handle(api, event, mode, dry=False):
     if any(run.get(k) != payload.get(k) for k in ("id", "head_sha", "run_attempt")):
         return "ignored: superseded run event"
     pr = pr_from_run(api, run)
-    if not pr or not pr_ok(pr, api.repo) or not run_ok(run, pr, api.repo):
+    if (
+        not pr
+        or not pr_ok(pr, api.repo)
+        or not run_ok(run, pr, api.repo)
+        or (expected is not None and pr["number"] != expected)
+    ):
         return "ignored: exact live PR or run not verified"
     history = ledger(api, pr["number"], run["head_sha"])
     selected = choose_event(api, pr, run, history)
@@ -523,25 +556,113 @@ def handle(api, event, mode, dry=False):
     )
 
 
-def reconcile(api, dry):
-    # Existing sweep repairs missed/cancelled webhook delivery, with the same
-    # lock and exact-head receipts. Scan only recent PR CI and use the same rules.
+def discover(api, mode, event):
+    if mode == "comment":
+        cmd = requested(event, api.agents)
+        return [cmd[0]] if cmd else []
+    if mode == "completed":
+        run = event.get("workflow_run") or {}
+        if event.get("action") != "completed" or not numeric(run.get("id")):
+            return []
+        pr = pr_from_run(api, run)
+        return [pr["number"]] if pr and pr_ok(pr, api.repo) else []
+    if mode != "sweep":
+        return []
+    # Open PRs and assigned issues, ordered so active items are seen first.
+    items = api.rows("issues?state=open&sort=updated&direction=desc")
+    numbers = [
+        i["number"]
+        for i in items
+        if numeric(i.get("number"))
+        and (
+            i.get("pull_request")
+            or set(api.agents) & {(u.get("login") or "").casefold() for u in i.get("assignees", [])}
+        )
+        and not ({x["name"].casefold() for x in i.get("labels", [])} & (HOLD | {"digest"}))
+    ]
+    return list(dict.fromkeys(numbers))[:30]
+
+
+def timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def recover_comments(api, issue, recent, dry):
+    # A thin caller using a legacy queue can discard an event before this
+    # controller sees it. Replay only a recent, unedited, authorized comment
+    # against a current-head run that had already completed when it was sent.
+    number = issue["number"]
+    comments = api.rows(f"issues/{number}/comments")
+    for comment in reversed(comments):
+        created = comment.get("created_at")
+        if not created or comment.get("updated_at") != created:
+            continue
+        sent = timestamp(created)
+        if sent < recent:
+            continue
+        event = {
+            "action": "created",
+            "issue": issue,
+            "sender": comment.get("user"),
+            "comment": comment,
+        }
+        if not requested(event, api.agents):
+            continue
+        result = handle(api, event, "comment", dry, expected=number, replay_before=sent)
+        print(result)
+        # An ambiguous API response or reservation is never a reason to fall
+        # back to an older comment. Newest authorized command is authoritative.
+        return
+
+
+def reconcile(api, number, dry):
+    # A sweep item is isolated by the exact same per-PR lock as live events.
+    issue = api.get(f"issues/{number}")
+    if not issue.get("pull_request"):
+        return False
+    pr = api.get(f"pulls/{number}")
+    if not pr_ok(pr, api.repo):
+        return False
     now = datetime.now(timezone.utc)  # noqa: UP017 - keep Python 3.10 compatibility
-    since = (now - timedelta(hours=18)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = now - timedelta(hours=18)
+    since = recent.strftime("%Y-%m-%dT%H:%M:%SZ")
+    head = pr["head"]["sha"]
+    failed = False
     for run in api.rows(
-        f"actions/runs?event=pull_request&status=completed&created={quote('>=' + since)}",
+        f"actions/runs?event=pull_request&head_sha={head}&status=completed&created={quote('>=' + since)}",
         "workflow_runs",
     ):
-        if not numeric(run.get("id")) or run.get("run_attempt", 0) not in range(1, 6):
-            continue
-        path = (run.get("path") or "").removeprefix(".github/workflows/")
-        if (
-            not path
-            or PRODUCTION.search(path)
-            or (run.get("conclusion") not in (FAILURE | {"cancelled"}))
-        ):
-            continue
-        print(handle(api, {"action": "completed", "workflow_run": run}, "completed", dry))
+        rid = run.get("id") if isinstance(run, dict) else None
+        try:
+            if not numeric(rid) or not numeric(run.get("run_attempt")):
+                raise ValueError("invalid run metadata")
+            path = (run.get("path") or "").removeprefix(".github/workflows/")
+            if (
+                not path
+                or PRODUCTION.search(path)
+                or run.get("conclusion") not in (FAILURE | {"cancelled"})
+            ):
+                continue
+            print(
+                handle(
+                    api,
+                    {"action": "completed", "workflow_run": run},
+                    "completed",
+                    dry,
+                    expected=number,
+                )
+            )
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            print(
+                f"::error::Could not verify PR #{number} run {rid if numeric(rid) else 'unknown'}; continued the sweep."
+            )
+            failed = True
+    try:
+        recover_comments(api, issue, recent, dry)
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        print(f"::error::Could not reconcile recent retry comments on PR #{number}.")
+        failed = True
+    return failed
 
 
 def execute():
@@ -553,14 +674,27 @@ def execute():
     mode = os.environ.get("RETRY_MODE")
     if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
         return 0
-    if mode == "sweep":
-        reconcile(GitHub(repo), "--dry-run" in sys.argv)
-        return 0
-    if mode not in {"comment", "completed"}:
+    if mode not in {"comment", "completed", "sweep"}:
         return 0
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
         event = json.load(file)
-    print(handle(GitHub(repo), event, mode, "--dry-run" in sys.argv))
+    api = GitHub(repo)
+    if "--discover" in sys.argv:
+        items = discover(api, mode, event)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"items={json.dumps(items, separators=(',', ':'))}\n")
+        return 0
+    target = os.environ.get("RETRY_PR", "")
+    if not ID.fullmatch(target):
+        return 0
+    number, dry = int(target), "--dry-run" in sys.argv
+    if mode == "sweep":
+        failed = reconcile(api, number, dry)
+        import obligations
+
+        obligations.sweep(api, number, dry)
+        return 1 if failed else 0
+    print(handle(api, event, mode, dry, expected=number))
     return 0
 
 

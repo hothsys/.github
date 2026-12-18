@@ -50,6 +50,7 @@ class Fake:
     def get(self,path):
         if path == f'actions/runs/{RUN}':return deepcopy(self.run)
         if path == f'pulls/{NUM}':return deepcopy(self.pr)
+        if path == f'issues/{NUM}':return {**deepcopy(self.pr),'pull_request':{'url':'x'}}
         if path.startswith('contents/'):
             data = b'tests' if not self.diff or path.endswith(BASE) else b'modified'
             return {'type':'file','encoding':'base64','size':len(data),'content':b64encode(data).decode()}
@@ -80,8 +81,8 @@ class Fake:
     def edit(self,ident,body):
         next(x for x in self.comments if x['id']==ident)['body']=body
 
-    def start(self,ident):
-        self.calls.append(ident)
+    def start(self,ident, *, failed=False):
+        self.calls.append(('failed', ident) if failed else ident)
         if self.fail:raise RuntimeError('unclear')
 
     def hold(self,number):
@@ -164,6 +165,52 @@ class Retry(unittest.TestCase):
         self.assertIn('`1001 10000`', f.comments[0]['body'])
         r.handle(f,command(pair=(RUN,10000)),'comment')
         self.assertEqual(f.calls,[10000])
+
+    def test_multiple_verified_capacity_jobs_share_automatic_slot(self):
+        f=Fake(capacity=True)
+        f.multi=True
+        f.other='cancelled'
+        r.handle(f,f.event(),'completed')
+        r.handle(f,f.event(),'completed')
+        self.assertEqual(f.calls,[('failed',RUN)])
+        f.complete(2)
+        r.handle(f,command(pair=(RUN,10000)),'comment')
+        self.assertEqual(f.calls,[('failed',RUN),10000])
+        self.assertIn('slot=one',f.comments[-1]['body'])
+
+    def test_sweep_isolates_each_failed_run_and_reports_nonzero_condition(self):
+        f=Fake()
+        valid=deepcopy(f.run)
+        with patch.object(f,'rows',side_effect=[[{'id':9001,'run_attempt':1, 'conclusion':'failure', 'path':valid['path']}, valid],[]]), patch.object(r,'handle',side_effect=[RuntimeError('one API error'),'following run checked']) as h:
+            self.assertTrue(r.reconcile(f,NUM,False))
+            self.assertEqual(h.call_count,2)
+            self.assertEqual(h.call_args.kwargs['expected'],NUM)
+
+    def test_lost_comment_recovery_never_targets_a_newer_failure(self):
+        f=Fake()
+        f.complete(2,actor='mindfazer')
+        f.run['updated_at']='2026-12-18T00:10:00Z'
+        sent='2026-12-18T00:09:00Z'
+        f.comments=[{**command()['comment'],'created_at':sent,'updated_at':sent,'id':100}]
+        issue=f.get(f'issues/{NUM}')
+        r.recover_comments(f,issue,r.timestamp('2026-12-18T00:00:00Z'),False)
+        self.assertEqual(f.calls,[])
+        sent='2026-12-18T00:11:00Z'
+        f.comments[0].update(created_at=sent,updated_at=sent)
+        r.recover_comments(f,issue,r.timestamp('2026-12-18T00:00:00Z'),False)
+        r.recover_comments(f,issue,r.timestamp('2026-12-18T00:00:00Z'),False)
+        self.assertEqual(f.calls,[JOB+1])
+
+    def test_admiral_cap_is_per_commit_not_per_run(self):
+        f=Fake()
+        f.complete(2,actor='mindfazer')
+        r.handle(f,command(pair=(RUN,JOB+1)),'comment')
+        self.assertEqual(f.calls,[JOB+1])
+        # Neither an entirely different workflow nor another job on this head
+        # can start a second independent Admiral sequence.
+        self.assertIn('unique',r.handle(f,command(pair=(9999,2000)),'comment'))
+        self.assertEqual(f.calls,[JOB+1])
+        self.assertNotIn('one',r.ledger(f,NUM,BASE))
 
     def test_multi_failure_does_not_trigger_capacity_auto(self):
         f=Fake(capacity=True)
