@@ -73,8 +73,8 @@ jobs:
           # One issue per day, org-wide: "YYYY-MM-DD Factory Digest" on the ET date.
           TODAY=$(TZ=America/New_York date +%F)
           TITLE="$TODAY Factory Digest"
-          # Exact-title match over the REST list (read-your-writes, no search-index lag),
-          # so concurrent repo runs see each other's issue immediately.
+          # The collection is for discovery and duplicate reconciliation.
+          # A just-created issue may not be visible in it yet.
           list_titles() {
             gh api "repos/hothsys/.github/issues?state=all&per_page=100" --paginate \
               --jq '.[] | select(.pull_request == null) | [.number, .title, ([.labels[].name] | index("digest") != null)] | @tsv'
@@ -87,6 +87,20 @@ jobs:
               return 1
             fi
             awk '$2 == "true" {print $1}' <<< "$matches" | sort -n | sed -n '1p'
+          }
+          verify_daily_issue() {
+            local number=$1 issue
+            if ! [[ "$number" =~ ^[1-9][0-9]*$ ]] ||
+              ! issue=$(gh api "repos/hothsys/.github/issues/$number"); then
+              echo "::error::Could not read the Factory Digest by issue number." >&2
+              return 1
+            fi
+            if ! jq -e --argjson n "$number" --arg title "$TITLE" '
+              .number == $n and .title == $title and .pull_request == null and
+              any(.labels[]?; .name == "digest")' <<< "$issue" >/dev/null; then
+              echo "::error::Factory Digest number, title, or label did not match." >&2
+              return 1
+            fi
           }
           num=$(find_today)
           if [ -z "$num" ]; then
@@ -107,18 +121,26 @@ jobs:
               exit 1
             fi
             num=${url##*/}
-            # Race recheck: if a same-title issue with a lower number now exists,
-            # close ours as the duplicate and use the lower. Both racers converge.
-            winner=$(find_today)
-            if [ -z "$winner" ]; then
-              echo "::error::Could not verify the new Factory Digest label."
-              exit 1
-            fi
-            if [ -n "$winner" ] && [ "$winner" != "$num" ]; then
-              gh issue close "$num" --repo hothsys/.github \
-                --comment "Duplicate of #$winner: two digest runs created today's issue at the same time; using #$winner."
-              num=$winner
-            fi
+            verify_daily_issue "$num"
+            # Allow a bounded window for a lower-numbered concurrent writer to appear.
+            # No list match is fine after the direct read; a failed scan is not.
+            for delay in 0 2 4; do
+              if (( delay > 0 )); then sleep "$delay"; fi
+              winner=$(find_today)
+              if [[ -n "$winner" && ! "$winner" =~ ^[1-9][0-9]*$ ]]; then
+                echo "::error::Unexpected digest issue number in collection." >&2
+                exit 1
+              fi
+              if [[ -n "$winner" ]] && (( winner < num )); then
+                verify_daily_issue "$winner"
+                gh issue close "$num" --repo hothsys/.github \
+                  --comment "Duplicate of #$winner: two digest runs created today's issue at the same time; using #$winner."
+                num=$winner
+                break
+              fi
+            done
+          else
+            verify_daily_issue "$num"
           fi
           echo "DIGEST_ISSUE_NUMBER=$num" >> "$GITHUB_ENV"
           echo "Today's Factory Digest issue: #$num"
