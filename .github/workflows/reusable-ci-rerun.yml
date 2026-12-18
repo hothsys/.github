@@ -20,7 +20,14 @@ jobs:
   rerun:
     timeout-minutes: 10
     name: ci-rerun
-    if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt == 1
+    # The Stage 4 controller owns PR retries in opted-in repos. Never race it
+    # with this legacy bulk retry, even for native GitHub cancellation outcomes.
+    if: >-
+      github.event.workflow_run.conclusion == 'cancelled' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      !(fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+        contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+        github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     permissions:
       actions: write

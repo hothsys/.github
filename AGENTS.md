@@ -90,7 +90,9 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   assignee per 24 hours. An assigned issue with no branch is nudged after 3 hours, only while it is in the Ready lane; the assignee's
   status replies do not restart the clock, but a blocker declaration does. Never while the issue is waiting on the owner.
 - Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
-- Tracker close: a tracking issue is closed when every PR that says "Part of" it is done and at least one merged.
+- Stage 4 CI retries: one automatic capacity retry per commit counts as the first retry; it can cover multiple verified no-runner jobs when every unsuccessful job qualifies. Mindfazer or Vetch may request `@admiral-worlock rerun` for eligible failed CI on the current commit, with run and job IDs when ambiguous. Admiral runs up to two further attempts per commit on the same selected job. Stop on success; if both Admiral tries fail, mark `needs-human`, ask the owner, and keep it in the Digest.
+- Stage 4 follow-through: for verified red CI, unanswered Action Items, or repeated idle nudges with no branch, remind the assigned agent at 2 working hours, ask the other agent to help at 6, and mark `needs-human` with an owner Action Item at 24. Working hours are 7 AM to 9 PM Eastern. Do not nudge held or already-blocked work.
+- Tracker closure: `Part of #N` links work without closing the issue. Only the final PR uses `Closes #N`; the Admiral does not close trackers based on related PRs.
 - Gate and digest: the gate sets the risk label and keeps one report comment per PR. The digest is one comment a day.
 - Anti-flip: the board sync records each card's lane history and evidence. A card re-moves only when its evidence
   changed, a move back to the previous lane needs a 60-minute cooldown, and at 3 lane moves in 24 hours the card

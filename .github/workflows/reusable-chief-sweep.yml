@@ -20,6 +20,19 @@ on:
         required: true
 
 jobs:
+  stage4-retry:
+    if: >-
+      inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true' &&
+      fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository)
+    uses: ./.github/workflows/reusable-chief-retry.yml
+    permissions:
+      contents: read
+    with:
+      mode: sweep
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+
   sweep:
     timeout-minutes: 30
     name: admiral-worlock-sweep
@@ -99,12 +112,6 @@ jobs:
           REPO: ${{ github.repository }}
           BOT_LOGIN: admiral-worlock[bot]
         run: python3 .chief-src/.github/scripts/chief.py unblock
-
-      - name: Close finished tracking issues
-        env:
-          GH_TOKEN: ${{ steps.chief.outputs.token }}
-          REPO: ${{ github.repository }}
-        run: python3 .chief-src/.github/scripts/chief.py close-trackers
 
       # One-tap CodeQL dismissals (#403): an owner thumbs-up or "yes" reply on a
       # posted dismissal question dismisses the named alerts as false positives.

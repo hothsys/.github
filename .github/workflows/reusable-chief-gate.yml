@@ -15,6 +15,9 @@ on:
 
 jobs:
   gate:
+    concurrency:
+      group: admiral-gate-write-${{ github.repository }}
+      cancel-in-progress: false
     timeout-minutes: 10
     name: admiral-worlock-gate
     if: >-
@@ -57,3 +60,17 @@ jobs:
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief.py gate
+
+  stage4-retry:
+    if: >-
+      vars.FACTORY_PAUSED != 'true' && fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+      github.event.workflow_run.event == 'pull_request'
+    uses: ./.github/workflows/reusable-chief-retry.yml
+    permissions:
+      contents: read
+    with:
+      mode: completed
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}

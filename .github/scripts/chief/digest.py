@@ -220,6 +220,8 @@ def silent_sweep(repo):
 
 def compute(repo, boss, idle_h):
     since = NOW - dt.timedelta(hours=24)
+    stage = os.environ.get("CHIEF_STAGE", "")
+    retry_holds = bool(re.fullmatch(r"[1-9][0-9]{0,2}", stage)) and int(stage) >= 4
     merged, waiting, stuck, active, dep_merged, dep_wait = [], [], [], [], [], []
     closed = api(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50")
     for p in closed:
@@ -232,8 +234,15 @@ def compute(repo, boss, idle_h):
         decided = [r for r in reviews if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
         approved = bool(decided) and decided[-1]["state"] == "APPROVED"
         label = f"#{n} {title(p['title'])}"
+        needs_human = retry_holds and any(
+            x.get("name") == "needs-human" for x in p.get("labels", [])
+        )
+        if needs_human:
+            waiting.append(label + " (needs your review)")
         if p["user"]["login"].startswith("dependabot"):
             dep_wait.append(label)
+        elif needs_human:
+            continue
         elif approved and not p.get("draft"):
             waiting.append(label + " (approved, needs your merge)")
         elif (NOW - ts(p["updated_at"])).total_seconds() / 3600 >= idle_h:

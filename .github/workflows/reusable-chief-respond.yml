@@ -86,6 +86,9 @@ jobs:
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n## Action Items\nNone' "$reply")"
 
   recheck:
+    concurrency:
+      group: admiral-gate-write-${{ github.repository }}
+      cancel-in-progress: false
     timeout-minutes: 10
     if: >-
       vars.FACTORY_PAUSED != 'true' &&
@@ -118,6 +121,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           STAGE: ${{ vars.CHIEF_STAGE || '1' }}
+          CI_RED_NUDGE: 'false'
           APPROVERS: ${{ vars.TRUSTED_ACTORS || '[]' }}
           BOT_LOGIN: admiral-worlock[bot]
           INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
@@ -125,6 +129,22 @@ jobs:
         run: |
           python3 .chief-src/.github/scripts/chief.py gate
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Rechecking this PR. Gate reports update in a minute or two.\n\n## Action Items\nNone')"
+
+  stage4-retry:
+    if: >-
+      vars.FACTORY_PAUSED != 'true' && fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+      github.event_name == 'issue_comment' && github.event.action == 'created' &&
+      github.event.issue.pull_request &&
+      (github.actor == vars.INSTINCT_LOGIN || github.actor == vars.MUSE_LOGIN) &&
+      startsWith(github.event.comment.body, '@admiral-worlock rerun')
+    uses: ./.github/workflows/reusable-chief-retry.yml
+    permissions:
+      contents: read
+    with:
+      mode: comment
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
 
   respond:
     timeout-minutes: 30
@@ -138,6 +158,10 @@ jobs:
       !startsWith(github.event.comment.body, '@admiral-worlock ready') &&
       !startsWith(github.event.comment.body, '@admiral-worlock unblocked') &&
       !startsWith(github.event.comment.body, '@admiral-worlock recheck') &&
+      !(fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
+        contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+        (github.event.comment.body == '@admiral-worlock rerun' ||
+         startsWith(github.event.comment.body, '@admiral-worlock rerun '))) &&
       !contains(github.event.comment.body, '@admiral-worlock - re-assign to me') &&
       (github.event_name == 'issue_comment' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
