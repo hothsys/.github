@@ -34,12 +34,14 @@ def issue(
     comments=(),
     author="VetchTheSpy",
     commenters=(),
+    commenter_types=(),
 ):
     logins = ["mindfazer"] * assignees if isinstance(assignees, int) else list(assignees)
     nodes = []
     for i, c in enumerate(comments):
         login = commenters[i] if i < len(commenters) else "VetchTheSpy"
-        nodes.append({"body": c, "author": {"login": login}})
+        kind = commenter_types[i] if i < len(commenter_types) else "User"
+        nodes.append({"body": c, "author": {"login": login, "__typename": kind}})
     return {
         "number": n,
         "state": state,
@@ -69,6 +71,27 @@ check(
     b.lane_for_issue(issue(assignees=1, comments=["looks good"]), set()),
     "Ready",
 )
+notice = "<!-- chief-post:run=50209846908 -->\nAssigned to @mindfazer: workflow cleanup\n"
+for name, login, kind, body, expected in (
+    ("GraphQL bot login", "admiral-worlock", "Bot", notice, "Ready"),
+    ("suffixed bot login", "admiral-worlock[bot]", "Bot", notice, "Ready"),
+    ("notice without a reason", "admiral-worlock", "Bot", notice.split(": workflow")[0] + ".\n", "Ready"),
+    ("former assignee notice", "admiral-worlock", "Bot", notice.replace("mindfazer", "VetchTheSpy"), "Backlog"),
+    ("ordinary reply", "admiral-worlock", "Bot", "thanks for the update", "Backlog"),
+    ("marked ordinary reply and quoted notice", "admiral-worlock", "Bot", "<!-- chief-post:run=1 -->\nFYI\n> Assigned to @mindfazer.", "Backlog"),
+    ("no run marker", "admiral-worlock", "Bot", "Assigned to @mindfazer.", "Backlog"),
+    ("different bot", "example-app", "Bot", notice, "Backlog"),
+    ("a bot nudge", "admiral-worlock", "Bot", "<!-- admiral-worlock-nudge -->\n" + notice, "Backlog"),
+    ("human copies the bot login", "admiral-worlock", "User", notice, "Backlog"),
+    ("assignee copies the notice", "mindfazer", "User", notice, "Backlog"),
+):
+    check(
+        f"Admiral triage: {name}",
+        b.lane_for_issue(
+            issue(assignees=1, comments=[body], commenters=[login], commenter_types=[kind]), set()
+        ),
+        expected,
+    )
 check(
     "assigned with only an Admiral bot comment stays Backlog",
     b.lane_for_issue(

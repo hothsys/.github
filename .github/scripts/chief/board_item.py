@@ -33,7 +33,7 @@ REPO_VISIBILITY = (
 
 ISSUE = """query($org:String!,$name:String!,$n:Int!){repository(owner:$org,name:$name){
  refs(refPrefix:"refs/heads/",first:100){nodes{name}}
- issue(number:$n){id number state body author{login} comments(last:20){nodes{body createdAt author{login}}} assignees(first:10){totalCount nodes{login}}
+ issue(number:$n){id number state body author{login} comments(last:20){nodes{body createdAt author{login __typename}}} assignees(first:10){totalCount nodes{login}}
   labels(first:30){nodes{name}}
   closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}
  issues(states:OPEN,first:100){nodes{number}}

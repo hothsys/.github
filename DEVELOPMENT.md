@@ -45,11 +45,13 @@ An automatic move into Blocked requires a current explanation on the issue or PR
 | Lane | An open card is here exactly when |
 | --- | --- |
 | Backlog | Issue with no assignee. |
-| Ready | Issue with an assignee **and** a spec signal: it was opened by the owner, or at least one human other than the assignee has commented (Admiral comments and nudges do not count). |
+| Ready | Issue with an assignee **and** a spec signal: the owner opened it, a human other than the assignee commented, or Admiral posted an authentic triage assignment notice naming a current assignee. Other bot comments and nudges do not count. |
 | In Progress | Assigned issue with a pushed `type/issue-N-...` branch. |
 | In Review | Open PR, or an issue with an open linked (closing) PR. |
 | Blocked | Needs the Boss: a `needs-human` label, a latest non-empty Action Items block naming him with an open item, an approved PR waiting on his merge, or a "blocked by #N" / "depends on #N" line while #N is open in the same repo. A bare "priority call" ask never blocks. |
 | Done | Closed issue, or merged or closed PR. Cards in Done older than a week auto-archive; that is expected, not an error. |
+
+The Admiral triage notice is an intentional exception to the earlier rule in [#444](https://github.com/hothsys/.github/issues/444) and [#483](https://github.com/hothsys/.github/pull/483). The board checks the Bot identity, the run marker, and the assignment notice; assignment alone without that notice does not qualify. Comment signals are read from the latest 20 issue comments.
 
 Anti-flip protection: a card re-moves only when its evidence changed; a move back to the previous lane waits 60 minutes; at 3 moves in 24 hours the card holds and the digest flags it. Moves into Blocked bypass cooldown and flip caps but do not override an owner unblock or a protected manual move.
 
