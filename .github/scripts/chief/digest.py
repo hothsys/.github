@@ -9,7 +9,7 @@ The section leads with what blocks: the script computes the blocking graph from 
 A one or two sentence summary is asked from a free OpenRouter model (PROSE_MODELS, ids ending in :free only, 25s per model, no tools);
 the model ranks within that graph and names the single unblocking action, and may only name issue or PR
 numbers the script computed. The summary is dropped if it names any other number.
-The section posts without it when every model fails.
+The section posts without it when every model fails or any open PR is held or unverified.
 The section carries <!-- factory-digest:REPO --> and is upserted in place on the digest issue.
 
 Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO (default hothsys/.github),
@@ -99,6 +99,71 @@ def last_action_item_is_boss(bodies, boss):
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
 CLOSES_RE = re.compile(r"(?i)\b(?:closes?|fixes?|resolves?)\s+#(\d+)")
 REF_RE = re.compile(r"#(\d+)")
+# Same hold labels as the gate; a digest never recommends bypassing them, at any stage.
+PR_HOLD_LABELS = {"hold", "on-hold", "do-not-merge", "no-chief"}
+TRUSTED_REVIEW_ROLES = {"OWNER", "MEMBER", "COLLABORATOR"}
+PR_BLOCKED_RE = re.compile(
+    r"^(?:status: still on hold[^.\n]*, )?blocked (?:by|on):? #([1-9]\d*)\b", re.I | re.M
+)
+
+
+def pr_hold(pr, reviews):
+    """A later approval clears only the same reviewer's outstanding changes request."""
+    labels = pr.get("labels")
+    if not isinstance(labels, list) or not all(
+        isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels
+    ):
+        return "label state unverified"
+    names = {label["name"].casefold() for label in labels}
+    if "needs-human" in names:
+        return "owner decision needed"
+    if names & PR_HOLD_LABELS:
+        return "hold label"
+    if not isinstance(reviews, list) or not all(isinstance(r, dict) for r in reviews):
+        return "review state unverified"
+    latest = {}
+    for review in reviews:  # GitHub lists reviews in chronological order.
+        state = review.get("state")
+        if state not in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"}:
+            return "review state unverified"
+        if state not in {"APPROVED", "CHANGES_REQUESTED"}:
+            continue
+        actor = review.get("user") or {}
+        login = actor.get("login")
+        role = review.get("author_association")
+        if not login or not role:
+            return "review state unverified"
+        if login == pr["user"]["login"] or role not in TRUSTED_REVIEW_ROLES:
+            continue
+        latest[login.casefold()] = state
+    return "changes requested" if "CHANGES_REQUESTED" in latest.values() else ""
+
+
+def pr_hold_note(repo, pr, hold, open_numbers):
+    """Use only a current, explicit local prerequisite for a verified hold."""
+    if hold not in {"hold label", "changes requested"} or not open_numbers:
+        return hold
+    try:
+        comments = api(f"repos/{repo}/issues/{pr['number']}/comments?per_page=100")
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return hold
+    for comment in reversed(comments):
+        if not isinstance(comment, dict):
+            return hold
+        actor = comment.get("user") or {}
+        login = actor.get("login")
+        if not login or actor.get("type") == "Bot" or login.endswith("[bot]"):
+            continue
+        if (
+            login != pr["user"]["login"]
+            and comment.get("author_association") not in TRUSTED_REVIEW_ROLES
+        ):
+            continue
+        references = {int(match) for match in PR_BLOCKED_RE.findall(comment.get("body") or "")}
+        if len(references) == 1 and (number := next(iter(references))) in open_numbers:
+            return f"{hold}; blocked on #{number}"
+        break  # Do not revive a prerequisite from an older comment.
+    return hold
 
 
 def blocking_graph(repo, open_issues, open_prs):
@@ -228,17 +293,29 @@ def compute(repo, boss, idle_h):
         if p.get("merged_at") and ts(p["merged_at"]) >= since:
             (dep_merged if p["user"]["login"].startswith("dependabot") else merged).append(p)
     open_prs = api(f"repos/{repo}/pulls?state=open&per_page=100")
+    open_rows = api(f"repos/{repo}/issues?state=open&per_page=100")
+    open_numbers = {i["number"] for i in open_rows if not i.get("pull_request")}
+    suppress_prose = False
     for p in open_prs:
         n = p["number"]
-        reviews = api(f"repos/{repo}/pulls/{n}/reviews?per_page=100")
-        decided = [r for r in reviews if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
+        try:
+            reviews = api(f"repos/{repo}/pulls/{n}/reviews?per_page=100")
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            reviews = None
+        hold = pr_hold(p, reviews)
+        suppress_prose |= bool(hold)
+        decided = [
+            r
+            for r in (reviews if not hold else [])
+            if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
+        ]
         approved = bool(decided) and decided[-1]["state"] == "APPROVED"
         label = f"#{n} {title(p['title'])}"
-        needs_human = retry_holds and any(
-            x.get("name") == "needs-human" for x in p.get("labels", [])
-        )
+        needs_human = retry_holds and hold == "owner decision needed"
         if needs_human:
             waiting.append(label + " (needs your review)")
+        elif hold:
+            label += f" ({pr_hold_note(repo, p, hold, open_numbers)})"
         if p["user"]["login"].startswith("dependabot"):
             dep_wait.append(label)
         elif needs_human:
@@ -253,7 +330,7 @@ def compute(repo, boss, idle_h):
         else:
             active.append(label)
     open_issues, no_owner = [], []
-    for i in api(f"repos/{repo}/issues?state=open&per_page=100"):
+    for i in open_rows:
         if i.get("pull_request") or any(
             label.get("name") == "digest" for label in i.get("labels", [])
         ):
@@ -294,6 +371,7 @@ def compute(repo, boss, idle_h):
         no_owner,
         failing_checks(repo),
         silent_sweep(repo),
+        suppress_prose,
     )
 
 
@@ -317,6 +395,7 @@ def section(repo, data, prose, boss, prose_model=None):
         no_owner,
         failing,
         silent,
+        _suppress_prose,
     ) = data
     name = repo.split("/")[-1]
 
@@ -502,9 +581,13 @@ def main():
         idle_h = float(os.environ.get("IDLE_HOURS", "24"))
         data = compute(repo, boss, idle_h)
         blocked, linked = data[6], data[7]
-        base = section(repo, data, "", boss)
-        written, model = prose(base, blocked, linked)
-        body = section(repo, data, written, boss, model)
+        body = section(repo, data, "", boss)
+        # A PR visible anywhere in the section can be recommended by the model.
+        # Keep the computed section and skip prose rather than trust a wording filter.
+        if not data[-1]:
+            written, model = prose(body, blocked, linked)
+            if written:
+                body = section(repo, data, written, boss, model)
     if "--data-only" in sys.argv:
         with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
             fh.write(body + "\n")
