@@ -215,7 +215,7 @@ def api(path, paginate=False, method=None, fields=None):
 
 
 # ---------- the decision (pure function, easy to test) ----------
-def stage4(stage):
+def uses_verified_gate_policy(stage):
     return bool(re.fullmatch(r"[1-9][0-9]{0,2}", stage)) and int(stage) >= 4
 
 
@@ -399,7 +399,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and verified
         and bool(files)
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
-        and (cfg["stage"] in ("2", "3") or stage4(cfg["stage"]))
+        and (cfg["stage"] in ("2", "3") or uses_verified_gate_policy(cfg["stage"]))
         and risk == "low"
         and bump in ("patch", "minor")
     )
@@ -428,7 +428,8 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     n_changes = len([r for r in counted if r["state"] == "CHANGES_REQUESTED"])
     ci = ci_state(check_runs, statuses)
     held = "needs-human" in labels or (
-        stage4(cfg["stage"]) and bool({name.casefold() for name in labels} & STAGE4_HOLDS)
+        uses_verified_gate_policy(cfg["stage"])
+        and bool({name.casefold() for name in labels} & STAGE4_HOLDS)
     )
     # #459: a configured list of advisory check names (CHIEF_GATE_ADVISORY, exact check names,
     # not job ids). Unset means every check is required. An approved PR whose only red checks
@@ -490,7 +491,9 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         action = "escalate"
     elif state == "success" and dep_bot:
         action = "merge" if dependency_exception and ci == "passing" and not held else "wait_human"
-        auto3 = action == "merge" and (cfg["stage"] == "3" or stage4(cfg["stage"]))
+        auto3 = action == "merge" and (
+            cfg["stage"] == "3" or uses_verified_gate_policy(cfg["stage"])
+        )
     elif state == "success":
         docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
         if (
@@ -498,13 +501,22 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             and risk == "low"
             and (ci == "passing" or (ci == "none" and docs_only))
             and not held
-        ) or (stage4(cfg["stage"]) and risk in ("low", "medium") and ci == "passing" and not held):
+        ) or (
+            uses_verified_gate_policy(cfg["stage"])
+            and risk in ("low", "medium")
+            and ci == "passing"
+            and not held
+        ):
             action = "merge"
         else:
             action = "wait_human"
     if risk == "high" and state == "success":
         action = "wait_human" if action != "escalate" else action
-    if stage4(cfg["stage"]) and action == "merge" and not pr.get("_stage4_proven"):
+    if (
+        uses_verified_gate_policy(cfg["stage"])
+        and action == "merge"
+        and not pr.get("_stage4_proven")
+    ):
         action, auto3 = "wait_human", False
     # Ask only the three maintainers who can add manual app test steps.
     # Workflow-only changes are proved in CI. This note never changes the gate.
@@ -531,7 +543,9 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         "bump_src": bump_src,
         "action": action,
         "ci": ci,
-        "checks": external_check_snapshot(check_runs, statuses) if stage4(cfg["stage"]) else (),
+        "checks": external_check_snapshot(check_runs, statuses)
+        if uses_verified_gate_policy(cfg["stage"])
+        else (),
         "unresolved": unresolved,
         "approved_by": sorted(approved_now),
         "changes_by": sorted(changes),
@@ -565,7 +579,7 @@ def status_text(d):
 
 
 def next_step_text(d, stage):
-    if stage4(stage) and d["action"] == "merge":
+    if uses_verified_gate_policy(stage) and d["action"] == "merge":
         return "Eligible for a fresh merge check. No automatic merge is confirmed yet."
     if d.get("merge_refused"):
         return (
@@ -613,7 +627,7 @@ def next_step_text(d, stage):
             if d["risk"] == "high"
             else "Ready for a human to press Merge."
         )
-        if d["risk"] == "low" and stage not in ("2", "3") and not stage4(stage):
+        if d["risk"] == "low" and stage not in ("2", "3") and not uses_verified_gate_policy(stage):
             who = "Ready. In stage 2 this low-risk PR would be merged automatically; for now a human merges."
         if d["held"]:
             who += " (A hold label is set.)"
@@ -811,7 +825,7 @@ def report_body(d, stage):
                     d["bump"]
                 )
             ]
-            if d.get("auto3") and not stage4(stage)
+            if d.get("auto3") and not uses_verified_gate_policy(stage)
             else []
         ),
         "",
@@ -850,7 +864,7 @@ def verified_dependency_head(pr, commits):
     return None
 
 
-def stage4_required_green(rules, check_runs, statuses):
+def required_checks_are_green(rules, check_runs, statuses):
     """Verify every named ruleset check, including its provider if specified."""
     if not isinstance(rules, list):
         return False
@@ -884,7 +898,7 @@ def stage4_required_green(rules, check_runs, statuses):
     return True
 
 
-def stage4_codeowners(repo, base):
+def read_base_codeowners(repo, base):
     # Locations and order from GitHub CODEOWNERS. Distinguish a real 404 from
     # authorization, throttling or transport errors; none of those prove absence.
     for name in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
@@ -918,7 +932,7 @@ def stage4_codeowners(repo, base):
     return ""
 
 
-def stage4_evidence(repo, pr, entries, threads, check_runs, statuses):
+def collect_verified_merge_evidence(repo, pr, entries, threads, check_runs, statuses):
     base = pr["base"]
     if (
         not entries
@@ -933,7 +947,7 @@ def stage4_evidence(repo, pr, entries, threads, check_runs, statuses):
         or any(e.get("status") == "renamed" and not e.get("previous_filename") for e in entries)
     ):
         return False, ""
-    owners = stage4_codeowners(repo, base["sha"])
+    owners = read_base_codeowners(repo, base["sha"])
     if owners is None:
         return False, ""
     branch = base["ref"]
@@ -945,7 +959,7 @@ def stage4_evidence(repo, pr, entries, threads, check_runs, statuses):
         c.get("status") == "completed" and c.get("conclusion") == "success" and not is_own_check(c)
         for c in check_runs
     ) or any(s.get("context") != OWN_STATUS and s.get("state") == "success" for s in statuses)
-    return real_green and stage4_required_green(rules, check_runs, statuses), owners
+    return real_green and required_checks_are_green(rules, check_runs, statuses), owners
 
 
 def external_check_snapshot(check_runs, statuses):
@@ -1097,8 +1111,8 @@ def collect(repo, number, cfg):
     )
     if r.returncode == 0:
         owners_txt = r.stdout
-    if stage4(cfg["stage"]):
-        pr["_stage4_proven"], owners_txt = stage4_evidence(
+    if uses_verified_gate_policy(cfg["stage"]):
+        pr["_stage4_proven"], owners_txt = collect_verified_merge_evidence(
             repo, pr, entries, thread_page, check_runs, statuses
         )
         files += [f["previous_filename"] for f in entries if f.get("previous_filename")]
@@ -1182,7 +1196,7 @@ def route_dependency_review(repo, d, stage, cfg):
     """Request independent review without changing the gate's merge decision."""
     reviewer = DEPENDABOT_REVIEWERS.get(d["risk"])
     if (
-        not stage4(stage)
+        not uses_verified_gate_policy(stage)
         or d.get("author") != "dependabot[bot]"
         or not reviewer
         or d.get("held")
@@ -1313,7 +1327,7 @@ def apply(repo, d, stage, dry, cfg):
             method="POST",
             fields={"body": "{}\n\n## Action Items\n{}".format(*escalation(d))},
         )
-    if stage in ("2", "3") or stage4(stage):
+    if stage in ("2", "3") or uses_verified_gate_policy(stage):
         api(
             f"repos/{repo}/statuses/{sha}",
             method="POST",
@@ -1321,7 +1335,9 @@ def apply(repo, d, stage, dry, cfg):
         )
         if d["action"] == "merge":
             time.sleep(3)
-            if stage4(stage) and (reason := recheck_merge_evidence(repo, d, cfg)):
+            if uses_verified_gate_policy(stage) and (
+                reason := recheck_merge_evidence(repo, d, cfg)
+            ):
                 print(f"PR #{n:d}: Stage 4 merge deferred: {reason}")
                 return
             if d.get("dependency_exception"):
@@ -1350,7 +1366,7 @@ def apply(repo, d, stage, dry, cfg):
                 except RuntimeError as e:
                     print(f"approve PR #{n:d}: not approved: {e}")
                     return
-            if stage4(stage):
+            if uses_verified_gate_policy(stage):
                 # A dependency approval can change GitHub's verdict. Read it
                 # once more before the only merge attempt, with no extra wait.
                 if d.get("dependency_exception") and (

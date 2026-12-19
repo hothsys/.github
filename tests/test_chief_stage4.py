@@ -1,4 +1,5 @@
 """Offline Stage 4 gate replays: exact approvals, holds and complete proof."""
+import ast
 from copy import deepcopy
 import importlib.util
 from pathlib import Path
@@ -18,6 +19,15 @@ PR = {'number':25, 'user':{'login':'mindfazer'}, 'state':'open', 'draft':False, 
 
 
 class Stage4Gate(unittest.TestCase):
+    def test_method_names_and_policy_threshold(self):
+        for name in ('gate.py', 'rerun.py', 'obligations.py'):
+            path = ROOT / '.github/scripts/chief' / name
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.assertNotRegex(node.name, r'(?i)stage_?\d+', f'{path.name}:{node.lineno}')
+        for stage, enabled in (('3', False), ('4', True), ('5', True), ('6', True)):
+            self.assertEqual(g.uses_verified_gate_policy(stage), enabled)
+
     def test_stage_and_risk_boundaries(self):
         files = ['src/matrix.py']
         evaluate = lambda **cfg: g.decide(PR, files, [APPROVAL], 0, GREEN, [], [], {**CFG, **cfg})
@@ -46,10 +56,10 @@ class Stage4Gate(unittest.TestCase):
     def test_required_context_must_be_green_from_expected_provider(self):
         def rules(name, integration):
             return [{'type':'required_status_checks', 'parameters':{'required_status_checks':[{'context':name, 'integration_id':integration}]}}]
-        self.assertTrue(g.stage4_required_green(rules('Tests', 42), GREEN, []))
-        self.assertFalse(g.stage4_required_green(rules('Tests', 99), GREEN, []))
-        self.assertFalse(g.stage4_required_green(rules('Missing', None), GREEN, []))
-        self.assertFalse(g.stage4_required_green([{'type':'required_workflows'}], GREEN, []))
+        self.assertTrue(g.required_checks_are_green(rules('Tests', 42), GREEN, []))
+        self.assertFalse(g.required_checks_are_green(rules('Tests', 99), GREEN, []))
+        self.assertFalse(g.required_checks_are_green(rules('Missing', None), GREEN, []))
+        self.assertFalse(g.required_checks_are_green([{'type':'required_workflows'}], GREEN, []))
 
     def test_merge_checks_live_head_and_expected_sha(self):
         data = (PR, ['src/main.py'], [APPROVAL], 0, GREEN, [], [])
