@@ -12,7 +12,6 @@ on:
 
 env:
   CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
-  CHIEF_STAGE4_REPOS: ${{ vars.CHIEF_STAGE4_REPOS }}
   RETRY_MODE: ${{ inputs.mode }}
   INSTINCT_LOGIN: ${{ vars.INSTINCT_LOGIN }}
   MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}

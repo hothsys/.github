@@ -30,7 +30,7 @@
     "tracker_close": "Part of #N links work only. The Admiral does not close issues from those links."
   },
   "stage4_retries": {
-    "scope": "Stage 4 and later; JSON repository list CHIEF_STAGE4_REPOS. Current same-repo PR heads and verified CI jobs only. Never rerun releases, deployments, unverified targets or downstream jobs.",
+    "scope": "Stage 4 and later; verified public repositories in hothsys only. Current same-repo PR heads and verified CI jobs only. Never rerun releases, deployments, unverified targets or downstream jobs.",
     "order": "One automatic capacity retry per commit can cover multiple verified cancelled jobs and counts as the first retry instead of an agent retry. Then an authorized command starts up to two Admiral retries per commit on the same selected job. An agent without rerun access can hand off without a dummy rerun.",
     "command": "@admiral-worlock rerun selects the only eligible failed job; add RUN_ID JOB_ID when the target is ambiguous.",
     "exhaustion": "Apply needs-human, ask the owner for help, and leave the PR in the normal Digest lists for all failure types. Stop on pass.",

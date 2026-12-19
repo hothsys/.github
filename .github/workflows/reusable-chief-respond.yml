@@ -133,11 +133,14 @@ jobs:
   stage4-retry:
     if: >-
       vars.FACTORY_PAUSED != 'true' && fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
-      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+      github.repository_owner == 'hothsys' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      (github.event.repository.visibility == '' || github.event.repository.visibility == 'public') &&
       github.event_name == 'issue_comment' && github.event.action == 'created' &&
       github.event.issue.pull_request &&
       (github.actor == vars.INSTINCT_LOGIN || github.actor == vars.MUSE_LOGIN) &&
-      startsWith(github.event.comment.body, '@admiral-worlock rerun')
+      (github.event.comment.body == '@admiral-worlock rerun' ||
+       startsWith(github.event.comment.body, '@admiral-worlock rerun '))
     uses: ./.github/workflows/reusable-chief-retry.yml
     permissions:
       contents: read
@@ -159,7 +162,9 @@ jobs:
       !startsWith(github.event.comment.body, '@admiral-worlock unblocked') &&
       !startsWith(github.event.comment.body, '@admiral-worlock recheck') &&
       !(fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
-        contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+        github.repository_owner == 'hothsys' &&
+        toJSON(github.event.repository.private) == 'false' &&
+        (github.event.repository.visibility == '' || github.event.repository.visibility == 'public') &&
         (github.event.comment.body == '@admiral-worlock rerun' ||
          startsWith(github.event.comment.body, '@admiral-worlock rerun '))) &&
       !contains(github.event.comment.body, '@admiral-worlock - re-assign to me') &&
