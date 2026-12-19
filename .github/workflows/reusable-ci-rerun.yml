@@ -26,7 +26,9 @@ jobs:
       github.event.workflow_run.conclusion == 'cancelled' &&
       github.event.workflow_run.run_attempt == 1 &&
       !(fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
-        contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+        github.repository_owner == 'hothsys' &&
+        toJSON(github.event.repository.private) == 'false' &&
+        (github.event.repository.visibility == '' || github.event.repository.visibility == 'public') &&
         github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     permissions:

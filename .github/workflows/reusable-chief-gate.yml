@@ -64,7 +64,9 @@ jobs:
   stage4-retry:
     if: >-
       vars.FACTORY_PAUSED != 'true' && fromJSON(vars.CHIEF_STAGE || '1') >= 4 &&
-      contains(fromJSON(vars.CHIEF_STAGE4_REPOS || '[]'), github.repository) &&
+      github.repository_owner == 'hothsys' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      (github.event.repository.visibility == '' || github.event.repository.visibility == 'public') &&
       github.event_name == 'workflow_run' && github.event.action == 'completed' &&
       github.event.workflow_run.event == 'pull_request'
     uses: ./.github/workflows/reusable-chief-retry.yml

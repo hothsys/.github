@@ -130,6 +130,28 @@ class Retry(unittest.TestCase):
         self.assertEqual(sum('@hgosalia' in c['body'] for c in f.comments),1)
         self.assertEqual(f.labels,[(NUM,'needs-human')])
 
+    def test_completion_command_and_sweep_share_head_claim(self):
+        f = Fake(capacity=True)
+        f.run['conclusion'] = 'cancelled'
+        original = f.start
+
+        def verify_reservation(ident, *, failed=False):
+            record = r.ledger(f, NUM, HEAD)
+            self.assertTrue(any(value[3] == 'reserved' for value in record.values()))
+            original(ident, failed=failed)
+
+        f.start = verify_reservation
+        r.handle(f, f.event(), 'completed', expected=NUM)
+        r.reconcile(f, NUM, False)
+        r.handle(f, command('VetchTheSpy'), 'comment', expected=NUM)
+        self.assertEqual(f.calls, [JOB])
+        f.complete(2, kind='capacity')
+        r.handle(f, command('VetchTheSpy'), 'comment', expected=NUM)
+        r.reconcile(f, NUM, False)
+        r.handle(f, f.event(), 'completed', expected=NUM)
+        self.assertEqual(f.calls, [JOB, JOB + 1])
+        self.assertEqual(set(r.ledger(f, NUM, HEAD)), {'auto', 'one'})
+
     def test_ordinary_failed_job_after_agent_retry(self):
         f=Fake()
         r.handle(f,f.event(),'completed')
@@ -253,17 +275,101 @@ class Retry(unittest.TestCase):
         with patch.dict(r.os.environ, {}, clear=True):
             self.assertIsNone(r.requested(command(), r.GitHub(REPO).agents))
 
-    def test_stage_threshold_repo_allowlist_and_supported_yaml(self):
-        self.assertTrue(r.enabled('4','["hothsys/matrix", "hothsys/delta"]',REPO))
-        self.assertTrue(r.enabled('5','["hothsys/delta"]',REPO))
-        self.assertFalse(r.enabled('3','["hothsys/delta"]',REPO))
-        self.assertFalse(r.enabled('5','["hothsys/notdelta"]',REPO))
-        self.assertFalse(r.enabled('5-other','["hothsys/delta"]',REPO))
+    def test_stage_threshold_owner_and_supported_yaml(self):
+        self.assertTrue(r.bounded_retries_enabled('4', REPO))
+        self.assertTrue(r.bounded_retries_enabled('5', 'hothsys/.github'))
+        self.assertTrue(r.bounded_retries_enabled('6', REPO))
+        self.assertFalse(r.bounded_retries_enabled('3', REPO))
+        self.assertFalse(r.bounded_retries_enabled('4', 'other/delta'))
+        self.assertFalse(r.bounded_retries_enabled('4', 'hothsys/delta/other'))
+        self.assertFalse(r.bounded_retries_enabled('5-other', REPO))
         if shutil.which('ruby'):
             self.graph_patch.stop()
             parsed=r.parse_yaml('permissions: {contents: read}\njobs: {test: {steps: [{run: echo test}]}}\n')
             self.assertTrue(r.is_leaf(parsed,'test'))
             self.assertIsNone(r.parse_yaml('--- !ruby/object:Object {}'))
+
+
+class PublicScope(unittest.TestCase):
+    repo = {
+        'id': 75, 'owner': {'login': 'hothsys'}, 'full_name': REPO,
+        'private': False, 'visibility': 'public',
+    }
+
+    def test_event_and_live_identity_fail_closed(self):
+        self.assertTrue(r.public_repo(self.repo, REPO, 75))
+        event = {k: v for k, v in self.repo.items() if k != 'visibility'}
+        self.assertTrue(r.public_repo(event, REPO, 75, event=True))
+        self.assertFalse(r.public_repo(event, REPO, 75))
+        for bad in (
+            None, {**self.repo, 'private': True}, {**self.repo, 'private': None},
+            {**self.repo, 'private': 0}, {**self.repo, 'private': 'false'},
+            {**self.repo, 'visibility': 'internal'}, {**self.repo, 'visibility': 'private'},
+            {**self.repo, 'visibility': None}, {**self.repo, 'id': '75'},
+            {**self.repo, 'id': 76}, {**self.repo, 'owner': {'login': 'other'}},
+            {**self.repo, 'full_name': 'hothsys/other'},
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(r.public_repo(bad, REPO, 75))
+                self.assertFalse(r.public_repo(bad, REPO, 75, event=True))
+
+    def test_every_write_revalidates_live_identity_and_visibility(self):
+        api = r.GitHub(REPO, 75)
+        for write in (
+            lambda: api.comment(NUM, 'attempt receipt'),
+            lambda: api.edit(101, 'edit receipt'),
+            lambda: api.hold(NUM),
+            lambda: api.start(JOB),
+            lambda: api.start(RUN, failed=True),
+        ):
+            with patch.object(r, 'gh', side_effect=[
+                r.json.dumps(self.repo), r.json.dumps({**self.repo, 'private': True}),
+            ]) as gh:
+                api.require_public()  # Valid when the job started.
+                with self.assertRaisesRegex(ValueError, 'not verified public'):
+                    write()
+                self.assertEqual(gh.call_args_list, [unittest.mock.call(api.root)] * 2)
+        with patch.object(r, 'gh', side_effect=[r.json.dumps(self.repo), 'HTTP/2 201']):
+            api.start(JOB)
+
+    def test_route_guards_match_for_all_entry_points_and_legacy_complement(self):
+        if not shutil.which('ruby'):
+            self.skipTest('Ruby is required for workflow inspection')
+        workflows = ROOT / '.github/workflows'
+        public_guard = (
+            "fromJSON(vars.CHIEF_STAGE || '1') >= 4 && "
+            "github.repository_owner == 'hothsys' && "
+            "toJSON(github.event.repository.private) == 'false' && "
+            "(github.event.repository.visibility == '' || "
+            "github.event.repository.visibility == 'public')"
+        )
+        expected = {
+            'reusable-chief-gate.yml': {
+                'stage4-retry': public_guard + " && github.event_name == 'workflow_run' && "
+                    "github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request'",
+            },
+            'reusable-chief-respond.yml': {
+                'stage4-retry': public_guard + " && github.event_name == 'issue_comment' && "
+                    "github.event.action == 'created' && github.event.issue.pull_request && "
+                    "(github.actor == vars.INSTINCT_LOGIN || github.actor == vars.MUSE_LOGIN)",
+                'respond': '!(' + public_guard + " && (github.event.comment.body == '@admiral-worlock rerun'",
+            },
+            'reusable-chief-sweep.yml': {'stage4-retry': public_guard},
+            'reusable-ci-rerun.yml': {
+                'rerun': '!(' + public_guard + " && github.event.workflow_run.event == 'pull_request')",
+            },
+        }
+        for file, jobs in expected.items():
+            text = (workflows / file).read_text()
+            data = r.parse_yaml(text)
+            self.assertIsInstance(data, dict, file)
+            for job, condition in jobs.items():
+                self.assertIn(condition, ' '.join(data['jobs'][job]['if'].split()), (file, job))
+        retry = r.parse_yaml((workflows / 'reusable-chief-retry.yml').read_text())
+        locks = retry['jobs']['retry']['concurrency']
+        self.assertEqual(locks['group'], 'stage4-retry-${{ github.repository }}-${{ matrix.pr }}')
+        self.assertEqual(locks['queue'], 'max')
+        self.assertFalse(locks['cancel-in-progress'])
 
 
 if __name__=='__main__':unittest.main()
