@@ -61,12 +61,77 @@ class Stage4Gate(unittest.TestCase):
             g.stage4_merge('hothsys/matrix', decision, CFG)
             api.assert_not_called()
 
+    def test_unknown_gets_one_extra_read_and_no_write_retry(self):
+        ready = (deepcopy(PR), ['src/main.py'], [APPROVAL], 0, GREEN, [], [])
+        pending = deepcopy(ready)
+        pending[0]['mergeable_state'] = 'unknown'
+        decision = g.decide(*ready, CFG)
+        for final, success, reason in (
+            (ready, True, ''), (pending, False, 'mergeability unknown'),
+            (({**PR, 'mergeable_state': 'blocked'}, *ready[1:]), False, 'mergeability blocked'),
+            (({**PR, 'head': {'sha': BASE}}, *ready[1:]), False, 'head changed'),
+        ):
+            with patch.object(g, 'collect', side_effect=[(pending, None), (final, None)]) as reads, \
+                 patch.object(g.time, 'sleep') as delay:
+                self.assertEqual(g.stage4_recheck('hothsys/matrix', decision, CFG), '' if success else reason)
+                self.assertEqual(reads.call_count, 2)
+                delay.assert_called_once_with(2)
+        with patch.object(g, 'collect', side_effect=[(pending, None), (ready, None)]) as reads, \
+             patch.object(g.time, 'sleep'), patch.object(g, 'api', side_effect=RuntimeError('ambiguous write')) as api:
+            g.stage4_merge('hothsys/matrix', decision, CFG)
+            self.assertEqual(reads.call_count, 2)
+            api.assert_called_once_with('repos/hothsys/matrix/pulls/25/merge', method='PUT',
+                                        fields={'sha':HEAD, 'merge_method':'squash'})
+
+    def test_definitive_states_and_changed_evidence_do_not_wait(self):
+        ready = (deepcopy(PR), ['src/main.py'], [APPROVAL], 0, GREEN, [], [])
+        decision = g.decide(*ready, CFG)
+        for state, reason in (
+            ('dirty', 'mergeability dirty'), ('blocked', 'mergeability blocked'),
+            ('unstable', 'mergeability unstable'), (None, 'mergeability not verified clean'),
+        ):
+            changed = ({**PR, 'mergeable_state': state}, *ready[1:])
+            with patch.object(g, 'collect', return_value=(changed, None)) as read, patch.object(g.time, 'sleep') as delay:
+                self.assertEqual(g.stage4_recheck('hothsys/matrix', decision, CFG), reason)
+                read.assert_called_once()
+                delay.assert_not_called()
+        for data, reason in (
+            (({**PR, 'base': {'sha': HEAD}}, *ready[1:]), 'base changed'),
+            (({**PR, 'labels': [{'name': 'hold'}]}, *ready[1:]), 'hold state changed'),
+            ((PR, ready[1], [], 0, GREEN, [], []), 'review evidence changed'),
+            ((PR, ready[1], [APPROVAL], 1, GREEN, [], []), 'review threads changed'),
+            ((PR, ready[1], [APPROVAL], 0, [{**GREEN[0], 'id': 44}], [], []), 'CI evidence changed'),
+            (({**PR, '_stage4_proven': False}, *ready[1:]), 'required checks or protection evidence incomplete'),
+        ):
+            with patch.object(g, 'collect', return_value=(data, None)), patch.object(g.time, 'sleep') as delay:
+                self.assertEqual(g.stage4_recheck('hothsys/matrix', decision, CFG), reason)
+                delay.assert_not_called()
+
+    def test_deferred_gate_posts_no_merge_announcement(self):
+        pr = {**PR, 'labels': [{'name': 'risk:medium'}]}
+        data = (pr, ['src/main.py'], [APPROVAL], 0, GREEN, [], [])
+        decision = g.decide(*data, CFG)
+        blocked = ({**pr, 'mergeable_state': 'blocked'}, *data[1:])
+        with patch.object(g, 'collect', return_value=(blocked, None)) as read, \
+             patch.object(g.time, 'sleep'), patch.object(g, 'api', return_value=[]) as api:
+            g.apply('hothsys/matrix', decision, '4', False, {**CFG, 'label_policy': ([], [])})
+            read.assert_called_once()
+            posts = [c.kwargs['fields']['body'] for c in api.call_args_list
+                     if c.kwargs.get('method') == 'POST' and 'body' in c.kwargs.get('fields', {})]
+            self.assertEqual(len(posts), 1)
+            self.assertIn('No automatic merge is confirmed yet.', posts[0])
+            self.assertNotIn('will merge', posts[0])
+            self.assertFalse(any(c.kwargs.get('method') == 'PUT' for c in api.call_args_list))
+
     def test_dependency_exception_survives_stage4(self):
         pr = {**PR, 'user':{'login':'dependabot[bot]'}, '_verified_dependency_head':HEAD,
               '_patches':[{'filename':'package.json', 'patch':'@@ -1 +1 @@\n-"example": "1.0.0"\n+"example": "1.0.1"'}]}
         result = g.decide(pr, ['package.json'], [], 0, GREEN, [], [], CFG)
         self.assertTrue(result['auto3'])
         self.assertEqual(result['action'], 'merge')
+        report = g.report_body(result, '4')
+        self.assertNotIn('auto-approved', report)
+        self.assertNotIn('will merge', report)
 
 
 if __name__ == '__main__':
