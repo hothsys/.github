@@ -35,6 +35,7 @@ OWN_CHECK_PREFIX = "admiral-worlock"
 STAGE4_HOLDS = {"hold", "on-hold", "do-not-merge", "no-chief"}
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 DEPENDENCY_BOTS = {"dependabot[bot]", "renovate[bot]"}
+DEPENDABOT_REVIEWERS = {"medium": "mindfazer", "high": "VetchTheSpy"}
 MANUAL_TEST_NOTE_AUTHORS = frozenset({"hgosalia", "mindfazer", "vetchthespy"})
 WORKFLOW_ONLY_GLOBS = [".github/workflows/**", ".github/actions/**"]
 
@@ -1122,6 +1123,79 @@ def label_violations(labels_on_pr, events, chief_only, chief_actors):
     return out
 
 
+def route_dependency_review(repo, d, stage, cfg):
+    """Request independent review without changing the gate's merge decision."""
+    reviewer = DEPENDABOT_REVIEWERS.get(d["risk"])
+    if (
+        not stage4(stage)
+        or d.get("author") != "dependabot[bot]"
+        or not reviewer
+        or d.get("held")
+        or d.get("approved_by")
+    ):
+        return
+
+    number, head = d["number"], d["head"]
+    pr_path = f"repos/{repo}/pulls/{number:d}"
+
+    def still_needs_request(pr):
+        return (
+            isinstance(pr, dict)
+            and pr.get("state") == "open"
+            and pr.get("draft") is False
+            and (pr.get("user") or {}).get("login") == "dependabot[bot]"
+            and (pr.get("head") or {}).get("sha") == head
+            and ((pr.get("head") or {}).get("repo") or {}).get("full_name") == repo
+            and (pr.get("base") or {}).get("sha") == d["base"]
+            and {label["name"] for label in pr.get("labels", [])} == set(d["labels"])
+            and pr.get("requested_reviewers") == []
+            and pr.get("requested_teams") == []
+        )
+
+    try:
+        # The scheduled gate and comment recheck share the existing repo write lock.
+        # Check current requests as well as reviews and removals. GitHub can clear a
+        # request as soon as the reviewer submits a comment without approving.
+        if not still_needs_request(api(pr_path)):
+            return
+        reviews = api(pr_path + "/reviews?per_page=100", paginate=True)
+        if not isinstance(reviews, list):
+            return
+        if any(
+            (r.get("user") or {}).get("login", "").casefold() == reviewer.casefold()
+            and r.get("commit_id") == head
+            and r.get("state") in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"}
+            for r in reviews
+        ):
+            return
+        if any(
+            r.get("commit_id") == head and r.get("state") == "APPROVED"
+            for r in latest_reviews(reviews, d["author"], cfg["bot"], cfg["approvers"]).values()
+        ):
+            return
+        timeline = api(f"repos/{repo}/issues/{number:d}/timeline?per_page=100", paginate=True)
+        if not isinstance(timeline, list):
+            return
+        latest_request = next(
+            (
+                event["event"]
+                for event in reversed(timeline)
+                if event.get("event") in {"review_requested", "review_request_removed"}
+                and (event.get("requested_reviewer") or {}).get("login", "").casefold()
+                == reviewer.casefold()
+            ),
+            None,
+        )
+        # A human may request a reviewer or update the PR outside the gate lock.
+        if latest_request == "review_request_removed" or not still_needs_request(api(pr_path)):
+            return
+        api(pr_path + "/requested_reviewers", method="POST", fields={"reviewers[]": reviewer})
+        print(f"PR #{number:d}: requested {reviewer} for risk:{d['risk']} Dependabot review")
+    except RuntimeError as exc:
+        # An API refusal should not change the gate's status or block the other PRs.
+        print(f"PR #{number:d}: Dependabot review request not confirmed: {exc}")
+
+
 def apply(repo, d, stage, dry, cfg):
     n, sha = d["number"], d["head"]
     comments = api(f"repos/{repo}/issues/{n:d}/comments?per_page=100", paginate=True) or []
@@ -1135,6 +1209,7 @@ def apply(repo, d, stage, dry, cfg):
         if red:
             print(red)
         return
+    route_dependency_review(repo, d, stage, cfg)
     if red:
         api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": red})
     if mine:

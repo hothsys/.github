@@ -82,11 +82,13 @@ Anti-flip protection: a card re-moves only when its evidence changed; a move bac
 
 On every pull request the gate checks, with plain GitHub data only:
 
-* A trusted peer has approved the **current** commit (dependency-bot PRs are exempt), nobody has requested changes, and no review thread is unresolved.
+* A trusted peer has approved the **current** commit, nobody has requested changes, and no review thread is unresolved. Only verified low-risk dependency-bot patch/minor updates that qualify for the dependency exception can skip peer approval.
 * CI is passing.
 * Risk from the touched files: high (`.github/**`, auth, migrations, infra, terraform, Dockerfiles, env and secret paths), low (docs, markdown, tests), medium otherwise. The gate sets the `risk:*` label; issue-side risk labels are never set.
 
 The gate keeps one report comment up to date per PR and, from stage 2, sets the `chief-of-staff` commit status. It flags review loops that run too long; it never blocks on missing **How to test** steps.
+
+At Stage 4, the gate requests mindfazer for medium-risk Dependabot PRs and VetchTheSpy for high-risk ones, even if CI is red. It skips held or draft PRs, leaves existing reviewer and team requests in place, and does not repeat a request after the selected reviewer has reviewed the current commit or their request was removed. The owner still merges both risk levels after peer approval and green CI. The low-risk dependency exception and regular Stage 4 merge rules are unchanged.
 
 ## 8. Merge authority and stages
 
