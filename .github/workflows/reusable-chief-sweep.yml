@@ -88,12 +88,10 @@ jobs:
           permission-pull-requests: read
           permission-actions: write
 
-      # Dedicated token for the PR nudge comment POST only (#635): scoped to the
-      # caller repository (no owner/repositories target inputs, so the action
-      # defaults to the caller repository), Pull requests write and nothing else. Issue posts,
-      # reads, conflicts and every other step keep the shared token above. If
-      # this token cannot be minted, the nudge step gets an empty value and PR
-      # posts fail closed in nudge.py instead of falling back to the shared token.
+      # Caller-repo token for the PR nudge and conflict-comment POSTs only.
+      # No owner/repositories inputs: it targets the caller repository.
+      # Discovery, issue writes and rebase operations keep the shared token.
+      # If minting fails, both PR comment paths fail closed without fallback.
       - id: chief-pr-nudge
         continue-on-error: true
         uses: actions/create-github-app-token@v3
@@ -129,8 +127,12 @@ jobs:
         run: python3 .chief-src/.github/scripts/chief.py nudge
 
       - name: Tell authors about merge conflicts
+        # A failed notice is visible in step annotations, but unrelated
+        # maintenance steps and the other PRs must still be checked.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
+          CONFLICT_NOTICE_TOKEN: ${{ steps.chief-pr-nudge.outputs.token }}
           REPO: ${{ github.repository }}
           BOT_LOGIN: admiral-worlock[bot]
           AGENT_LOGINS: ${{ vars.INSTINCT_LOGIN }}
