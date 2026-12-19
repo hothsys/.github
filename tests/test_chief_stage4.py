@@ -24,10 +24,12 @@ class Stage4Gate(unittest.TestCase):
         self.assertEqual(evaluate()['action'], 'merge')
         self.assertEqual(evaluate(stage='3')['action'], 'wait_human')
         self.assertEqual(evaluate(stage='5')['action'], 'merge')
+        self.assertEqual(evaluate(stage='6')['action'], 'merge')
         self.assertEqual(evaluate(stage='5-unknown')['action'], 'wait_human')
         for file in ('README.md', '.github/workflows/tests.yml'):
-            self.assertEqual(g.decide(PR, [file], [APPROVAL], 0, GREEN, [], [], CFG)['action'],
-                             'merge' if file == 'README.md' else 'wait_human')
+            for stage in ('4', '5', '6'):
+                self.assertEqual(g.decide(PR, [file], [APPROVAL], 0, GREEN, [], [], {**CFG, 'stage':stage})['action'],
+                                 'merge' if file == 'README.md' else 'wait_human')
 
     def test_refuses_incomplete_or_changed_evidence(self):
         red = {'name':'advisory', 'status':'completed', 'conclusion':'failure'}
@@ -53,12 +55,12 @@ class Stage4Gate(unittest.TestCase):
         data = (PR, ['src/main.py'], [APPROVAL], 0, GREEN, [], [])
         decision = g.decide(*data, CFG)
         with patch.object(g, 'collect', return_value=(data, None)), patch.object(g, 'api') as api:
-            g.stage4_merge('hothsys/matrix', decision, CFG)
+            g.merge_if_verified('hothsys/matrix', decision, CFG)
             api.assert_called_once_with('repos/hothsys/matrix/pulls/25/merge', method='PUT', fields={'sha':HEAD, 'merge_method':'squash'})
         changed = deepcopy(data)
         changed[0]['head']['sha'] = BASE
         with patch.object(g, 'collect', return_value=(changed, None)), patch.object(g, 'api') as api:
-            g.stage4_merge('hothsys/matrix', decision, CFG)
+            g.merge_if_verified('hothsys/matrix', decision, CFG)
             api.assert_not_called()
 
     def test_unknown_gets_one_extra_read_and_no_write_retry(self):
@@ -73,12 +75,12 @@ class Stage4Gate(unittest.TestCase):
         ):
             with patch.object(g, 'collect', side_effect=[(pending, None), (final, None)]) as reads, \
                  patch.object(g.time, 'sleep') as delay:
-                self.assertEqual(g.stage4_recheck('hothsys/matrix', decision, CFG), '' if success else reason)
+                self.assertEqual(g.recheck_merge_evidence('hothsys/matrix', decision, CFG), '' if success else reason)
                 self.assertEqual(reads.call_count, 2)
                 delay.assert_called_once_with(2)
         with patch.object(g, 'collect', side_effect=[(pending, None), (ready, None)]) as reads, \
              patch.object(g.time, 'sleep'), patch.object(g, 'api', side_effect=RuntimeError('ambiguous write')) as api:
-            g.stage4_merge('hothsys/matrix', decision, CFG)
+            g.merge_if_verified('hothsys/matrix', decision, CFG)
             self.assertEqual(reads.call_count, 2)
             api.assert_called_once_with('repos/hothsys/matrix/pulls/25/merge', method='PUT',
                                         fields={'sha':HEAD, 'merge_method':'squash'})
@@ -92,7 +94,7 @@ class Stage4Gate(unittest.TestCase):
         ):
             changed = ({**PR, 'mergeable_state': state}, *ready[1:])
             with patch.object(g, 'collect', return_value=(changed, None)) as read, patch.object(g.time, 'sleep') as delay:
-                self.assertEqual(g.stage4_recheck('hothsys/matrix', decision, CFG), reason)
+                self.assertEqual(g.recheck_merge_evidence('hothsys/matrix', decision, CFG), reason)
                 read.assert_called_once()
                 delay.assert_not_called()
         for data, reason in (
@@ -104,7 +106,7 @@ class Stage4Gate(unittest.TestCase):
             (({**PR, '_stage4_proven': False}, *ready[1:]), 'required checks or protection evidence incomplete'),
         ):
             with patch.object(g, 'collect', return_value=(data, None)), patch.object(g.time, 'sleep') as delay:
-                self.assertEqual(g.stage4_recheck('hothsys/matrix', decision, CFG), reason)
+                self.assertEqual(g.recheck_merge_evidence('hothsys/matrix', decision, CFG), reason)
                 delay.assert_not_called()
 
     def test_deferred_gate_posts_no_merge_announcement(self):

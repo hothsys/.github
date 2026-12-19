@@ -531,7 +531,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         "bump_src": bump_src,
         "action": action,
         "ci": ci,
-        "checks": stage4_checks(check_runs, statuses) if stage4(cfg["stage"]) else (),
+        "checks": external_check_snapshot(check_runs, statuses) if stage4(cfg["stage"]) else (),
         "unresolved": unresolved,
         "approved_by": sorted(approved_now),
         "changes_by": sorted(changes),
@@ -948,7 +948,7 @@ def stage4_evidence(repo, pr, entries, threads, check_runs, statuses):
     return real_green and stage4_required_green(rules, check_runs, statuses), owners
 
 
-def stage4_checks(check_runs, statuses):
+def external_check_snapshot(check_runs, statuses):
     """Compare external evidence without including the gate's own status write."""
     checks = [
         (
@@ -970,7 +970,7 @@ def stage4_checks(check_runs, statuses):
     return tuple(sorted(checks + commits, key=repr))
 
 
-def stage4_read(repo, d, cfg):
+def merge_evidence_reason(repo, d, cfg):
     """A safe category for one complete, fresh evaluation; empty means ready."""
     try:
         data, skipped = collect(repo, d["number"], cfg)
@@ -1003,19 +1003,19 @@ def stage4_read(repo, d, cfg):
         return "could not verify fresh GitHub evidence"
 
 
-def stage4_recheck(repo, d, cfg, *, allow_retry=True):
-    reason = stage4_read(repo, d, cfg)
+def recheck_merge_evidence(repo, d, cfg, *, allow_retry=True):
+    reason = merge_evidence_reason(repo, d, cfg)
     if allow_retry and reason == "mergeability unknown":
         print(f"PR #{d['number']:d}: Stage 4 mergeability unknown; checking once more")
         time.sleep(2)
-        reason = stage4_read(repo, d, cfg)
+        reason = merge_evidence_reason(repo, d, cfg)
     return reason
 
 
-def stage4_merge(repo, d, cfg, *, checked=False):
+def merge_if_verified(repo, d, cfg, *, checked=False):
     # The write uses an expected head with no admin override or deferred merge.
     link = f"https://github.com/{repo}/pull/{d['number']:d}"
-    if not checked and (reason := stage4_recheck(repo, d, cfg)):
+    if not checked and (reason := recheck_merge_evidence(repo, d, cfg)):
         print(f"Stage 4: no merge for {link}: {reason}")
         return
     print(f"Stage 4: {link} at {d['head']}; risk={d['risk']}; reviewers={d['approved_by']}")
@@ -1321,7 +1321,7 @@ def apply(repo, d, stage, dry, cfg):
         )
         if d["action"] == "merge":
             time.sleep(3)
-            if stage4(stage) and (reason := stage4_recheck(repo, d, cfg)):
+            if stage4(stage) and (reason := recheck_merge_evidence(repo, d, cfg)):
                 print(f"PR #{n:d}: Stage 4 merge deferred: {reason}")
                 return
             if d.get("dependency_exception"):
@@ -1354,11 +1354,11 @@ def apply(repo, d, stage, dry, cfg):
                 # A dependency approval can change GitHub's verdict. Read it
                 # once more before the only merge attempt, with no extra wait.
                 if d.get("dependency_exception") and (
-                    reason := stage4_recheck(repo, d, cfg, allow_retry=False)
+                    reason := recheck_merge_evidence(repo, d, cfg, allow_retry=False)
                 ):
                     print(f"PR #{n:d}: Stage 4 merge deferred after dependency approval: {reason}")
                     return
-                stage4_merge(repo, d, cfg, checked=True)
+                merge_if_verified(repo, d, cfg, checked=True)
                 return
             r = subprocess.run(
                 [
