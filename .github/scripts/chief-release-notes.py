@@ -4,9 +4,12 @@
 Reads the existing release body on stdin and prints the updated body.
 The notice lives between HTML comment markers so a rerun replaces it in
 place instead of duplicating it, and everything outside the markers
-(handwritten notes, generated changelog) is preserved. An empty notice
+(handwritten notes, generated changelog) is preserved byte for byte,
+including blank lines and the ends of the body. An empty notice
 removes a previously marked block. A legacy unmarked copy of the same
-notice at the top of the body is folded into the marked block.
+notice is folded into the marked block only when it is the whole
+opening block at the expected separator; ambiguous text that merely
+starts with the same words is left alone.
 """
 
 import argparse
@@ -23,7 +26,8 @@ def merge(existing, notice):
     block = f"{START}\n{notice}\n{END}" if notice else ""
 
     if BLOCK.search(existing):
-        # Replace the first marked block, drop any duplicates.
+        # Replace the first marked block, drop any duplicates, and
+        # leave every character outside the blocks unchanged.
         seen = False
 
         def replace(_match):
@@ -33,19 +37,19 @@ def merge(existing, notice):
             seen = True
             return block
 
-        merged = BLOCK.sub(replace, existing)
-        merged = re.sub(r"\n{3,}", "\n\n", merged).strip("\n")
-        return merged + "\n" if merged else ""
+        return BLOCK.sub(replace, existing)
 
-    body = existing.strip("\n")
-    if notice and body.startswith(notice):
-        # Legacy unmarked notice from before markers existed.
-        body = body[len(notice) :].lstrip("\n")
-    if not block:
-        return body + "\n" if body else ""
-    if not body:
+    if notice and existing in (notice, notice + "\n"):
+        # Legacy notice with no other notes.
         return block + "\n"
-    return f"{block}\n\n{body}\n"
+    if notice and existing.startswith(notice + "\n\n"):
+        # Legacy unmarked notice as the whole opening block.
+        return block + "\n\n" + existing[len(notice) + 2 :]
+    if not block:
+        return existing
+    if not existing:
+        return block + "\n"
+    return f"{block}\n\n{existing}"
 
 
 def main():

@@ -63,9 +63,31 @@ check("legacy generated notes preserved", GENERATED in merged, True)
 check("legacy rerun idempotent", notes.merge(merged, NOTICE), merged)
 
 # Duplicate marked blocks collapse to one.
-dup = f"{notes.START}\n{NOTICE}\n{notes.END}\n\n{HANDWRITTEN}\n\n{notes.START}\n{NOTICE}\n{notes.END}"
+dup = (
+    f"{notes.START}\n{NOTICE}\n{notes.END}\n\n{HANDWRITTEN}\n\n{notes.START}\n{NOTICE}\n{notes.END}"
+)
 merged = notes.merge(dup, NOTICE)
 check("duplicate blocks collapse", merged.count(notes.START), 1)
 check("duplicate collapse keeps notes", HANDWRITTEN in merged, True)
+
+# Ambiguous handwritten opening that starts with the notice words is
+# not a legacy notice: exact output keeps it whole.
+ambiguous = NOTICE + " Then verify the checksum.\n\nNotes."
+block = f"{notes.START}\n{NOTICE}\n{notes.END}"
+check(
+    "ambiguous prefix preserved exactly",
+    notes.merge(ambiguous, NOTICE),
+    f"{block}\n\n{ambiguous}",
+)
+
+# Marked replacement preserves blank lines inside a fenced example
+# and at both ends of the body: exact output, only the block changes.
+old_block = f"{notes.START}\nOld notice.\n{notes.END}"
+fenced = f"\n\n{old_block}\n\n```\nline\n\n\n\nline2\n```\n\n"
+check(
+    "fenced blank lines preserved exactly",
+    notes.merge(fenced, NOTICE),
+    f"\n\n{block}\n\n```\nline\n\n\n\nline2\n```\n\n",
+)
 
 sys.exit(fail)
