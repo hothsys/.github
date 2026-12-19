@@ -20,6 +20,41 @@ on:
         required: true
 
 jobs:
+  dependabot-freshness:
+    name: Detect stale Dependabot PRs
+    if: >-
+      inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true' &&
+      github.event_name == 'workflow_dispatch' && github.actor == 'admiral-worlock[bot]' &&
+      (github.repository == 'hothsys/.github' || github.repository == 'hothsys/delta')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+          persist-credentials: false
+      - id: freshness-reader
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: read
+      - name: Compute exact stale states
+        env:
+          GH_TOKEN: ${{ steps.freshness-reader.outputs.token }}
+        run: python3 .chief-src/.github/scripts/chief/dependabot_freshness.py detect --out candidates.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chief-dependabot-freshness
+          path: candidates.json
+          retention-days: 1
+          if-no-files-found: error
+
   stage4-retry:
     if: >-
       inputs.mode != 'digest' && vars.FACTORY_PAUSED != 'true' &&
