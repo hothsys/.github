@@ -276,12 +276,13 @@ class Retry(unittest.TestCase):
             self.assertIsNone(r.requested(command(), r.GitHub(REPO).agents))
 
     def test_stage_threshold_owner_and_supported_yaml(self):
-        self.assertTrue(r.enabled('4', REPO))
-        self.assertTrue(r.enabled('5', 'hothsys/.github'))
-        self.assertFalse(r.enabled('3', REPO))
-        self.assertFalse(r.enabled('4', 'other/delta'))
-        self.assertFalse(r.enabled('4', 'hothsys/delta/other'))
-        self.assertFalse(r.enabled('5-other', REPO))
+        self.assertTrue(r.bounded_retries_enabled('4', REPO))
+        self.assertTrue(r.bounded_retries_enabled('5', 'hothsys/.github'))
+        self.assertTrue(r.bounded_retries_enabled('6', REPO))
+        self.assertFalse(r.bounded_retries_enabled('3', REPO))
+        self.assertFalse(r.bounded_retries_enabled('4', 'other/delta'))
+        self.assertFalse(r.bounded_retries_enabled('4', 'hothsys/delta/other'))
+        self.assertFalse(r.bounded_retries_enabled('5-other', REPO))
         if shutil.which('ruby'):
             self.graph_patch.stop()
             parsed=r.parse_yaml('permissions: {contents: read}\njobs: {test: {steps: [{run: echo test}]}}\n')

@@ -30,7 +30,7 @@ GREEN = {"success", "neutral", "skipped"}
 FAILURE = {"failure", "timed_out", "startup_failure"}
 
 
-def enabled(stage, repo):
+def bounded_retries_enabled(stage, repo):
     return (
         bool(re.fullmatch(r"[1-9][0-9]{0,2}", stage))
         and int(stage) >= 4
@@ -689,7 +689,7 @@ def reconcile(api, number, dry):
 
 def execute():
     repo = os.environ["GITHUB_REPOSITORY"]
-    if not enabled(os.environ.get("CHIEF_STAGE", ""), repo):
+    if not bounded_retries_enabled(os.environ.get("CHIEF_STAGE", ""), repo):
         return 0
     mode = os.environ.get("RETRY_MODE")
     if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
