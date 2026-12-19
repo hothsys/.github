@@ -40,7 +40,7 @@ def merge(existing, notice):
     body = existing.strip("\n")
     if notice and body.startswith(notice):
         # Legacy unmarked notice from before markers existed.
-        body = body[len(notice):].lstrip("\n")
+        body = body[len(notice) :].lstrip("\n")
     if not block:
         return body + "\n" if body else ""
     if not body:
