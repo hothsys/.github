@@ -30,15 +30,26 @@ GREEN = {"success", "neutral", "skipped"}
 FAILURE = {"failure", "timed_out", "startup_failure"}
 
 
-def enabled(stage, allowlist, repo):
-    repos = json.loads(allowlist or "[]")
+def bounded_retries_enabled(stage, repo):
     return (
         bool(re.fullmatch(r"[1-9][0-9]{0,2}", stage))
         and int(stage) >= 4
-        and isinstance(repos, list)
-        and all(isinstance(x, str) and REPO.fullmatch(x) for x in repos)
         and REPO.fullmatch(repo) is not None
-        and repo in repos
+    )
+
+
+def public_repo(metadata, repo, identity, *, event=False):
+    if not isinstance(metadata, dict) or not numeric(identity):
+        return False
+    owner = metadata.get("owner")
+    return (
+        metadata.get("full_name") == repo
+        and type(metadata.get("id")) is int
+        and metadata["id"] == identity
+        and isinstance(owner, dict)
+        and owner.get("login") == "hothsys"
+        and metadata.get("private") is False
+        and (metadata["visibility"] == "public" if "visibility" in metadata else event)
     )
 
 
@@ -61,10 +72,17 @@ def gh(*args):
 
 
 class GitHub:
-    def __init__(self, repo):
+    def __init__(self, repo, identity=None):
         self.repo = repo
+        self.identity = identity
         self.root = f"repos/{repo}"
         self.agents, self.muse_login = agent_logins()
+
+    def require_public(self):
+        # The caller payload only routes the job. Recheck live identity and
+        # visibility before every retry or tracking write, without caching.
+        if not public_repo(json.loads(gh(self.root)), self.repo, self.identity):
+            raise ValueError("repository is not verified public")
 
     def get(self, path):
         return json.loads(gh(f"{self.root}/{path}"))
@@ -80,17 +98,21 @@ class GitHub:
         return rows
 
     def comment(self, number, body):
+        self.require_public()
         return json.loads(
             gh(f"{self.root}/issues/{number}/comments", "-X", "POST", "-f", f"body={body}")
         )
 
     def edit(self, ident, body):
+        self.require_public()
         gh(f"{self.root}/issues/comments/{ident}", "-X", "PATCH", "-f", f"body={body}")
 
     def hold(self, number):
+        self.require_public()
         gh(f"{self.root}/issues/{number}/labels", "-X", "POST", "-f", "labels[]=needs-human")
 
     def start(self, ident, *, failed=False):
+        self.require_public()
         target = (
             f"actions/runs/{ident}/rerun-failed-jobs" if failed else f"actions/jobs/{ident}/rerun"
         )
@@ -667,9 +689,7 @@ def reconcile(api, number, dry):
 
 def execute():
     repo = os.environ["GITHUB_REPOSITORY"]
-    if not enabled(
-        os.environ.get("CHIEF_STAGE", ""), os.environ.get("CHIEF_STAGE4_REPOS", ""), repo
-    ):
+    if not bounded_retries_enabled(os.environ.get("CHIEF_STAGE", ""), repo):
         return 0
     mode = os.environ.get("RETRY_MODE")
     if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
@@ -678,7 +698,12 @@ def execute():
         return 0
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
         event = json.load(file)
-    api = GitHub(repo)
+    metadata = event.get("repository")
+    identity = metadata.get("id") if isinstance(metadata, dict) else None
+    if not public_repo(metadata, repo, identity, event=True):
+        return 0
+    api = GitHub(repo, identity)
+    api.require_public()
     if "--discover" in sys.argv:
         items = discover(api, mode, event)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

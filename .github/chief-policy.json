@@ -30,11 +30,11 @@
     "tracker_close": "Part of #N links work only. The Admiral does not close issues from those links."
   },
   "stage4_retries": {
-    "scope": "Stage 4 and later; JSON repository list CHIEF_STAGE4_REPOS. Current same-repo PR heads and verified CI jobs only. Never rerun releases, deployments, unverified targets or downstream jobs.",
+    "scope": "Stage 4 and later; verified public repositories in hothsys only. Current same-repo PR heads and verified CI jobs only. Never rerun releases, deployments, unverified targets or downstream jobs.",
     "order": "One automatic capacity retry per commit can cover multiple verified cancelled jobs and counts as the first retry instead of an agent retry. Then an authorized command starts up to two Admiral retries per commit on the same selected job. An agent without rerun access can hand off without a dummy rerun.",
     "command": "@admiral-worlock rerun selects the only eligible failed job; add RUN_ID JOB_ID when the target is ambiguous.",
     "exhaustion": "Apply needs-human, ask the owner for help, and leave the PR in the normal Digest lists for all failure types. Stop on pass.",
     "follow_through": "Existing sweep: remind at 2 working hours, ask the peer to help at 6, then apply needs-human and ask the owner at 24. One post per rung per obligation.",
-    "rollout": "Start with hothsys/matrix as the only entry on the retry allowlist and a Matrix repo CHIEF_STAGE=4 override. Leave org CHIEF_STAGE=3; roll back Matrix to 3."
+    "rollout": "Use the org CHIEF_STAGE=4 or later for public HothSys repositories, including hothsys/.github. No separate retry enrollment list. The verified visibility and existing retry limits apply at every later stage."
   }
 }
