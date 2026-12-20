@@ -39,8 +39,7 @@ jobs:
       - id: policy
         env:
           GH_TOKEN: ${{ github.token }}
-          PYTHONPATH: .github/scripts
-        run: python3 -m chief.policy_pr_runner evaluate
+        run: python3 .github/scripts/chief.py policy evaluate-pr
 
   publish:
     needs: evaluate
@@ -61,5 +60,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           POLICY_RESULT: ${{ needs.evaluate.outputs.result }}
-          PYTHONPATH: .github/scripts
-        run: python3 -m chief.policy_pr_runner publish
+        run: python3 .github/scripts/chief.py policy publish-pr
