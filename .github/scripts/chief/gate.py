@@ -30,6 +30,8 @@ MARK_REPORT = "<!-- admiral-worlock-gate -->"
 MARK_CI_RED = "<!-- admiral-worlock-ci-red sha="
 POLICY_CHECK_NAMES = {"policy / chief-policy", "chief-policy"}
 POLICY_OWNER_FINDING = "FAIL .github/chief-policy.json changed without an approving review from @hgosalia (policy file edits need owner review)"
+PR_POLICY_REPO = "hothsys/.github"
+PR_POLICY_ADVISORY_CONTEXT = "chief-policy (advisory)"
 OWN_STATUS = "chief-of-staff"
 OWN_CHECK_PREFIX = "admiral-worlock"
 STAGE4_HOLDS = {"hold", "on-hold", "do-not-merge", "no-chief"}
@@ -1045,6 +1047,13 @@ def merge_if_verified(repo, d, cfg, *, checked=False):
     print(f"Stage 4: {'merged' if (outcome or {}).get('merged') else 'not merged'} {link}")
 
 
+def readiness_statuses(repo, statuses):
+    """Exclude only the .github advisory from hard readiness and retry evidence."""
+    if repo != PR_POLICY_REPO:
+        return statuses
+    return [row for row in statuses or [] if row.get("context") != PR_POLICY_ADVISORY_CONTEXT]
+
+
 def collect(repo, number, cfg):
     pr = api(f"repos/{repo}/pulls/{number:d}")
     if pr["state"] != "open" or pr.get("draft"):
@@ -1086,6 +1095,9 @@ def collect(repo, number, cfg):
     sha = pr["head"]["sha"]
     check_runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True)
     statuses = api(f"repos/{repo}/commits/{sha}/status?per_page=100", paginate=True)
+    # Keep the PR policy advisory status out of every downstream CI decision,
+    # including verified merge evidence, snapshots, and retry observations.
+    statuses = readiness_statuses(repo, statuses)
     if pr["user"]["login"] in DEPENDENCY_BOTS:
         latest = api(f"repos/{repo}/pulls/{number:d}")
         if (

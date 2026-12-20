@@ -1,0 +1,63 @@
+name: Chief policy advisory
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [admiral-worlock-gate]
+    types: [completed]
+
+permissions: {}
+# One workflow group covers both evaluation and publication, a stricter form
+# of per-PR serialization. Read current evidence after entering the group;
+# do not rely on delivery order. Keep pending refreshes rather than replacing
+# one with an unrelated PR's signal.
+concurrency:
+  group: chief-policy-advisory
+  queue: max
+
+jobs:
+  evaluate:
+    if: >-
+      github.repository == 'hothsys/.github' && github.ref == 'refs/heads/main' &&
+      vars.FACTORY_PAUSED != 'true' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review')
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      result: ${{ steps.policy.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: hothsys/.github
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/chief.py policy evaluate-pr
+
+  publish:
+    needs: evaluate
+    if: github.repository == 'hothsys/.github' && github.ref == 'refs/heads/main' && needs.evaluate.outputs.result != ''
+    permissions:
+      statuses: write
+      contents: read
+      pull-requests: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: hothsys/.github
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          POLICY_RESULT: ${{ needs.evaluate.outputs.result }}
+        run: python3 .github/scripts/chief.py policy publish-pr
