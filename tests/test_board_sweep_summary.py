@@ -112,6 +112,39 @@ class BoardSweepSummary(unittest.TestCase):
                 self.assertFalse(ask_text(text))
         self.assertFalse(ask_text("@mindfazer: FYI", "admiral-worlock[bot]"))
 
+    def test_h2_and_h3_actions_reach_the_sweep(self):
+        for level in (2, 3):
+            for recipient in ("mindfazer", "@mindfazer"):
+                with self.subTest(level=level, recipient=recipient):
+                    body = f"{'#' * level} Action Items\n- [ ] {recipient}: Confirm the fix."
+                    out, _ = self.run_sweep(
+                        inputs=[candidate(1, comments=1), candidate(2, body)],
+                        responses={
+                            "/repos/hothsys/example/issues/1/comments": [
+                                comment(1, 90, "VetchTheSpy", body)
+                            ]
+                        },
+                    )
+                    self.assertEqual(out["state"], "complete")
+                    self.assertEqual(sorted(item["number"] for item in out["items"]), [1, 2])
+
+    def test_h3_does_not_expand_the_block_or_accept_examples(self):
+        ask = "- [ ] @mindfazer: Confirm the fix."
+        for text in (
+            f"# Action Items\n{ask}",
+            f"#### Action Items\n{ask}",
+            f"### Action Items\n### Details\n{ask}",
+            f"### Action Items\n## Details\n{ask}",
+            f"### Action Items\n#### Details\n{ask}",
+            f"### Action Items\n{ask.replace('[ ]', '[x]')}",
+            "### Action Items\n@mindfazer: Confirm the fix.",
+            f"> ### Action Items\n> {ask}",
+            f"```md\n### Action Items\n{ask}\n```",
+            f"### Action Items\n~~~md\n{ask}\n~~~",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(functions["ask_text"](text))
+
     def test_bare_discovery_done_and_acknowledgment(self):
         first, done, answered, minimized = 1, 2, 3, 4
         out, calls = self.run_sweep(
@@ -260,3 +293,7 @@ class BoardSweepSummary(unittest.TestCase):
             self.assertEqual(repeat["new_rows"], [])
         finally:
             sys.path.remove(script_path)
+
+
+if __name__ == "__main__":
+    unittest.main()

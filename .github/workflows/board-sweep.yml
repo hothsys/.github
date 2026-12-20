@@ -77,7 +77,7 @@ jobs:
                       continue
                   if fence or line.startswith('>'):
                       continue
-                  if re.fullmatch(r'##\s+Action Items\s*#*', line, re.IGNORECASE):
+                  if re.fullmatch(r'#{2,3}\s+Action Items\s*#*', line, re.IGNORECASE):
                       inside = True
                       continue
                   if re.match(r'#{1,6}\s+', line):
