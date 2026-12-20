@@ -1086,6 +1086,11 @@ def collect(repo, number, cfg):
     sha = pr["head"]["sha"]
     check_runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", paginate=True)
     statuses = api(f"repos/{repo}/commits/{sha}/status?per_page=100", paginate=True)
+    # Keep the PR policy advisory status out of every downstream CI decision,
+    # including verified merge evidence, snapshots, and retry observations.
+    from chief.policy_advisory_context import readiness_statuses
+
+    statuses = readiness_statuses(repo, statuses)
     if pr["user"]["login"] in DEPENDENCY_BOTS:
         latest = api(f"repos/{repo}/pulls/{number:d}")
         if (
