@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Merge a workflow-owned notice into existing release notes (#570).
 
-Reads the existing release body on stdin and prints the updated body.
+Reads the existing release body from the GitHub API JSON response in
+--release-json (never through shell command substitution, which strips
+trailing newlines) and prints the updated body.
 The notice lives between HTML comment markers so a rerun replaces it in
 place instead of duplicating it, and everything outside the markers
 (handwritten notes, generated changelog) is preserved byte for byte,
@@ -13,6 +15,7 @@ starts with the same words is left alone.
 """
 
 import argparse
+import json
 import re
 import sys
 
@@ -55,10 +58,21 @@ def merge(existing, notice):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--notice", required=True, help="file with the workflow notice")
+    parser.add_argument(
+        "--release-json",
+        required=True,
+        help="file with the GitHub API release JSON; its body is preserved exactly",
+    )
     args = parser.parse_args()
     with open(args.notice, encoding="utf-8") as handle:
         notice = handle.read()
-    sys.stdout.write(merge(sys.stdin.read(), notice))
+    with open(args.release_json, encoding="utf-8") as handle:
+        existing = json.load(handle).get("body")
+    if existing is None:
+        existing = ""
+    if not isinstance(existing, str):
+        parser.error("release body in --release-json is not a string")
+    sys.stdout.write(merge(existing, notice))
 
 
 if __name__ == "__main__":

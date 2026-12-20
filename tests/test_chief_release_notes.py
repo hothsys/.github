@@ -2,8 +2,11 @@
 """Tests chief-release-notes.py (#570). Mocked bodies only, no network."""
 
 import importlib.util
+import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / ".github/scripts/chief-release-notes.py"
 spec = importlib.util.spec_from_file_location("chief_release_notes", SCRIPT)
@@ -89,5 +92,50 @@ check(
     notes.merge(fenced, NOTICE),
     f"\n\n{block}\n\n```\nline\n\n\n\nline2\n```\n\n",
 )
+
+
+# Workflow read-to-helper handoff: the API JSON goes to the helper as a
+# file, so trailing newlines survive exactly for marked and unmarked
+# bodies (shell command substitution would strip them).
+def run_handoff(body):
+    with tempfile.TemporaryDirectory() as tmp:
+        notice_file = pathlib.Path(tmp) / "notice.txt"
+        notice_file.write_text(NOTICE + "\n", encoding="utf-8")
+        release_file = pathlib.Path(tmp) / "release.json"
+        release_file.write_text(json.dumps({"body": body}), encoding="utf-8")
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--notice",
+                str(notice_file),
+                "--release-json",
+                str(release_file),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result
+
+
+marked_tail = f"{block}\n\n{HANDWRITTEN}\n\n\n"
+result = run_handoff(marked_tail)
+check("handoff marked trailing newlines exact", result.stdout, marked_tail)
+check("handoff marked exit ok", result.returncode, 0)
+unmarked_tail = HANDWRITTEN + "\n\n\n"
+result = run_handoff(unmarked_tail)
+check(
+    "handoff unmarked trailing newlines exact",
+    result.stdout,
+    f"{block}\n\n{unmarked_tail}",
+)
+result = run_handoff(None)
+check("handoff null body gets marked notice", result.stdout, block + "\n")
+# A malformed body fails the helper, so under set -e the workflow exits
+# before any release edit.
+result = run_handoff(42)
+check("handoff non-string body fails", result.returncode != 0, True)
+check("handoff non-string body prints nothing", result.stdout, "")
 
 sys.exit(fail)

@@ -146,13 +146,18 @@ jobs:
           # signal that no release exists yet; an empty body is valid.
           merged="$(mktemp)"
           err="$(mktemp)"
-          if body="$(gh api "repos/{owner}/{repo}/releases/tags/$TAG" --jq '.body // ""' 2>"$err")"; then
-            printf '%s' "$body" | python3 .release-src/.github/scripts/chief-release-notes.py --notice "$notes" > "$merged"
+          # Keep the API JSON in a file end to end: shell command
+          # substitution would strip trailing newlines from the body
+          # before the helper sees it. A failed read or helper run
+          # exits under set -e before any release edit.
+          release_json="$(mktemp)"
+          if gh api "repos/{owner}/{repo}/releases/tags/$TAG" > "$release_json" 2>"$err"; then
+            python3 .release-src/.github/scripts/chief-release-notes.py --notice "$notes" --release-json "$release_json" > "$merged"
             gh release edit "$TAG" --notes-file "$merged"
           elif grep -q 'HTTP 404' "$err"; then
             gh release create "$TAG" --generate-notes
-            body="$(gh api "repos/{owner}/{repo}/releases/tags/$TAG" --jq '.body // ""')"
-            printf '%s' "$body" | python3 .release-src/.github/scripts/chief-release-notes.py --notice "$notes" > "$merged"
+            gh api "repos/{owner}/{repo}/releases/tags/$TAG" > "$release_json"
+            python3 .release-src/.github/scripts/chief-release-notes.py --notice "$notes" --release-json "$release_json" > "$merged"
             gh release edit "$TAG" --notes-file "$merged"
           else
             cat "$err" >&2
