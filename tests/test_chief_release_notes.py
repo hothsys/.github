@@ -97,12 +97,15 @@ check(
 # Workflow read-to-helper handoff: the API JSON goes to the helper as a
 # file, so trailing newlines survive exactly for marked and unmarked
 # bodies (shell command substitution would strip them).
-def run_handoff(body):
+def run_handoff(body, payload=None):
     with tempfile.TemporaryDirectory() as tmp:
         notice_file = pathlib.Path(tmp) / "notice.txt"
         notice_file.write_text(NOTICE + "\n", encoding="utf-8")
         release_file = pathlib.Path(tmp) / "release.json"
-        release_file.write_text(json.dumps({"body": body}), encoding="utf-8")
+        release_file.write_text(
+            json.dumps({"body": body} if payload is None else payload),
+            encoding="utf-8",
+        )
         result = subprocess.run(
             [
                 sys.executable,
@@ -132,6 +135,13 @@ check(
 )
 result = run_handoff(None)
 check("handoff null body gets marked notice", result.stdout, block + "\n")
+result = run_handoff("")
+check("handoff empty body gets marked notice", result.stdout, block + "\n")
+# A missing body key is not an empty body: the read did not prove what
+# the notes are, so the helper fails before any release edit.
+result = run_handoff(None, payload={"tag_name": "v1"})
+check("handoff missing body key fails", result.returncode != 0, True)
+check("handoff missing body key prints nothing", result.stdout, "")
 # A malformed body fails the helper, so under set -e the workflow exits
 # before any release edit.
 result = run_handoff(42)

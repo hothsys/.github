@@ -67,7 +67,10 @@ def main():
     with open(args.notice, encoding="utf-8") as handle:
         notice = handle.read()
     with open(args.release_json, encoding="utf-8") as handle:
-        existing = json.load(handle).get("body")
+        payload = json.load(handle)
+    if not isinstance(payload, dict) or "body" not in payload:
+        parser.error("release JSON in --release-json has no body key")
+    existing = payload["body"]
     if existing is None:
         existing = ""
     if not isinstance(existing, str):
