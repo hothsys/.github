@@ -140,12 +140,28 @@ jobs:
               echo
             fi
           } > "$notes"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file "$notes"
-          else
+          # Preserve existing notes on a rerun (#570): read the body first,
+          # replace only the marked workflow notice, and fail rather than
+          # overwrite when the body cannot be read. A 404 is the only
+          # signal that no release exists yet; an empty body is valid.
+          merged="$(mktemp)"
+          err="$(mktemp)"
+          # Keep the API JSON in a file end to end: shell command
+          # substitution would strip trailing newlines from the body
+          # before the helper sees it. A failed read or helper run
+          # exits under set -e before any release edit.
+          release_json="$(mktemp)"
+          if gh api "repos/{owner}/{repo}/releases/tags/$TAG" > "$release_json" 2>"$err"; then
+            python3 .release-src/.github/scripts/chief-release-notes.py --notice "$notes" --release-json "$release_json" > "$merged"
+            gh release edit "$TAG" --notes-file "$merged"
+          elif grep -q 'HTTP 404' "$err"; then
             gh release create "$TAG" --generate-notes
-            body="$(gh release view "$TAG" --json body --jq .body)"
-            printf '%s\n\n%s\n' "$(cat "$notes")" "$body" > "$notes"
-            gh release edit "$TAG" --notes-file "$notes"
+            gh api "repos/{owner}/{repo}/releases/tags/$TAG" > "$release_json"
+            python3 .release-src/.github/scripts/chief-release-notes.py --notice "$notes" --release-json "$release_json" > "$merged"
+            gh release edit "$TAG" --notes-file "$merged"
+          else
+            cat "$err" >&2
+            echo "::error::could not read the existing release body for $TAG; refusing to overwrite it"
+            exit 1
           fi
           gh release upload "$TAG" packed/* --clobber
