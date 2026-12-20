@@ -35,7 +35,6 @@ class LegacyPolicy(unittest.TestCase):
     def test_existing_policy_and_audit_contract(self):
         fails = 0
 
-
         def check(name, a, b):
             nonlocal fails
             if a == b:
@@ -44,22 +43,22 @@ class LegacyPolicy(unittest.TestCase):
                 print("FAIL", name, a, b)
                 fails += 1
 
-
         POLICY = {
             "version": 1,
-            "labels": {"chief_only": ["risk:*", "needs-human"], "chief_actors": ["admiral-worlock[bot]", "hgosalia"]},
+            "labels": {
+                "chief_only": ["risk:*", "needs-human"],
+                "chief_actors": ["admiral-worlock[bot]", "hgosalia"],
+            },
             "tags": {"movable": ["v2"], "mover": "move-tag.yml"},
             "triggers": {"rule": "no schedule:", "allowed": ["workflow_dispatch"]},
             "app_permissions": {"actions": "write", "contents": "write", "statuses": "write"},
             "merge": {"merger": "hgosalia"},
         }
 
-
         def policy_file(doc):
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
                 json.dump(doc, fh)
                 return fh.name
-
 
         # load_policy
         check("good policy loads", p.load_policy(policy_file(POLICY))["version"], 1)
@@ -74,15 +73,26 @@ class LegacyPolicy(unittest.TestCase):
                 check(name, "RuntimeError", "RuntimeError")
 
         # carries_schedule
-        check("schedule trigger seen", p.carries_schedule("on:\n  schedule:\n    - cron: '0 6 * * *'\n"), True)
+        check(
+            "schedule trigger seen",
+            p.carries_schedule("on:\n  schedule:\n    - cron: '0 6 * * *'\n"),
+            True,
+        )
         check("dispatch only is fine", p.carries_schedule("on:\n  workflow_dispatch:\n"), False)
         check("commented schedule is fine", p.carries_schedule("on:\n  # schedule:\n"), False)
-        check("workflow_dispatch only", p.uses_chief_reusables("uses: hothsys/.github/.github/workflows/reusable-x.yml@v2"), True)
-        check("other reusable not chief", p.uses_chief_reusables("uses: octo/repo/.github/workflows/x.yml@v1"), False)
+        check(
+            "workflow_dispatch only",
+            p.uses_chief_reusables("uses: hothsys/.github/.github/workflows/reusable-x.yml@v2"),
+            True,
+        )
+        check(
+            "other reusable not chief",
+            p.uses_chief_reusables("uses: octo/repo/.github/workflows/x.yml@v1"),
+            False,
+        )
 
         CALLER = "on:\n  pull_request:\njobs:\n  p:\n    uses: hothsys/.github/.github/workflows/reusable-chief-sweep.yml@v2\n"
         CALLER_SCHED = "on:\n  schedule:\n    - cron: '0 6 * * *'\n  pull_request:\njobs:\n  p:\n    uses: hothsys/.github/.github/workflows/reusable-chief-sweep.yml@v2\n"
-
 
         def fake_api(files, reviews=(), installation=None, issues=()):
             def get(path, method="GET", fields=None, paginate=False):
@@ -98,13 +108,11 @@ class LegacyPolicy(unittest.TestCase):
 
             return get
 
-
         def fake_files(mapping):
             def get(repo, path, ref):
                 return mapping.get((path, ref))
 
             return get
-
 
         R, BASE, HEAD = "hothsys/frayme", "bbb", "hhh"
         W = ".github/workflows/chief-sweep.yml"
@@ -133,13 +141,33 @@ class LegacyPolicy(unittest.TestCase):
             # policy edit needs the owner's approval
             POL = ".github/chief-policy.json"
             p.api = fake_api([{"filename": POL, "status": "modified"}], reviews=())
-            check("policy edit without owner review fails", len(p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia")), 1)
-            p.api = fake_api([{"filename": POL, "status": "modified"}], reviews=(("hgosalia", "APPROVED"),))
-            check("policy edit with owner approval passes", p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia"), [])
-            p.api = fake_api([{"filename": POL, "status": "modified"}], reviews=(("VetchTheSpy", "APPROVED"),))
-            check("peer approval alone does not clear a policy edit", len(p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia")), 1)
+            check(
+                "policy edit without owner review fails",
+                len(p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia")),
+                1,
+            )
+            p.api = fake_api(
+                [{"filename": POL, "status": "modified"}], reviews=(("hgosalia", "APPROVED"),)
+            )
+            check(
+                "policy edit with owner approval passes",
+                p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia"),
+                [],
+            )
+            p.api = fake_api(
+                [{"filename": POL, "status": "modified"}], reviews=(("VetchTheSpy", "APPROVED"),)
+            )
+            check(
+                "peer approval alone does not clear a policy edit",
+                len(p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia")),
+                1,
+            )
             p.api = fake_api([{"filename": W, "status": "modified"}])
-            check("untouched policy file passes", p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia"), [])
+            check(
+                "untouched policy file passes",
+                p.check_policy_edit(R, 7, BASE, HEAD, "hgosalia"),
+                [],
+            )
 
             # caller removal
             CALLER_YML = ".github/workflows/chief-policy.yml"
@@ -147,15 +175,25 @@ class LegacyPolicy(unittest.TestCase):
             check("deleted caller fails", len(p.check_caller_present(R, 7, HEAD)), 1)
             p.api = fake_api([])
             p.file_text = fake_files({})
-            check("missing caller fails in hothsys/.github", len(p.check_caller_present("hothsys/.github", 7, HEAD)), 1)
+            check(
+                "missing caller fails in hothsys/.github",
+                len(p.check_caller_present("hothsys/.github", 7, HEAD)),
+                1,
+            )
             check("caller not yet adopted elsewhere passes", p.check_caller_present(R, 7, HEAD), [])
 
             # audit: missing or lower permission is drift, exact or higher matches
-            p.api = fake_api([], installation={"actions": "read", "contents": "write", "statuses": "write"})
+            p.api = fake_api(
+                [], installation={"actions": "read", "contents": "write", "statuses": "write"}
+            )
             check("weaker actions permission is drift", p.audit(R, POLICY, dry=True), 1)
-            p.api = fake_api([], installation={"actions": "write", "contents": "write", "statuses": "write"})
+            p.api = fake_api(
+                [], installation={"actions": "write", "contents": "write", "statuses": "write"}
+            )
             check("matching permissions pass", p.audit(R, POLICY, dry=True), 0)
-            p.api = fake_api([], installation={"actions": "admin", "contents": "admin", "statuses": "admin"})
+            p.api = fake_api(
+                [], installation={"actions": "admin", "contents": "admin", "statuses": "admin"}
+            )
             check("higher permissions pass", p.audit(R, POLICY, dry=True), 0)
         finally:
             p.api, p.file_text = orig_api, orig_ft
@@ -469,7 +507,10 @@ class PublisherBoundary(unittest.TestCase):
             with self.subTest(state=false_state):
                 if false_state == "success":
                     self.files = lambda *_: [{"filename": "changed.md", "status": "modified"}, {}]
-                self.assertEqual(publish(self, self.target, {**result, "state": false_state}, self.save), "pending")
+                self.assertEqual(
+                    publish(self, self.target, {**result, "state": false_state}, self.save),
+                    "pending",
+                )
         self.assertEqual([state for _, state in self.writes], ["pending", "pending"])
 
     def test_head_changed_or_ambiguous_never_writes(self):
@@ -549,7 +590,9 @@ class AdvisoryGateBoundary(unittest.TestCase):
 
 class PolicyEntrypoints(unittest.TestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("chief_cli", ROOT / ".github/scripts/chief.py")
+        spec = importlib.util.spec_from_file_location(
+            "chief_cli", ROOT / ".github/scripts/chief.py"
+        )
         self.cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.cli)
 
@@ -582,9 +625,15 @@ class PolicyEntrypoints(unittest.TestCase):
                 patch.object(p, "_advisory_target", return_value=(reads, target)),
                 patch.object(p, "load_policy", return_value={"version": 1}),
                 patch.object(p, "check", return_value=result) as evaluate,
-                patch.object(p, "post", side_effect=AssertionError("unexpected status write")) as post,
-                patch.object(p, "publish", side_effect=AssertionError("unexpected publisher")) as publish_only,
-                patch.object(p, "api", side_effect=AssertionError("unexpected legacy API")) as legacy_api,
+                patch.object(
+                    p, "post", side_effect=AssertionError("unexpected status write")
+                ) as post,
+                patch.object(
+                    p, "publish", side_effect=AssertionError("unexpected publisher")
+                ) as publish_only,
+                patch.object(
+                    p, "api", side_effect=AssertionError("unexpected legacy API")
+                ) as legacy_api,
             ):
                 self.assertIsNone(self.cli.main(["chief.py", "policy", "evaluate-pr"]))
                 evaluate.assert_called_once_with(reads, target)
@@ -594,7 +643,12 @@ class PolicyEntrypoints(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text().removeprefix("result=")), result)
 
     def test_existing_cli_audit_contract(self):
-        env = {"MODE": "audit", "REPO": REPO, "AUDIT_REPO": "hothsys/delta", "POLICY": "/trusted/policy"}
+        env = {
+            "MODE": "audit",
+            "REPO": REPO,
+            "AUDIT_REPO": "hothsys/delta",
+            "POLICY": "/trusted/policy",
+        }
         trusted_policy = {"version": 1}
         with (
             patch.object(sys, "argv", []),
@@ -611,7 +665,9 @@ class PolicyEntrypoints(unittest.TestCase):
     def test_evidence_transport_forces_get_and_complete_pages(self):
         response = subprocess.CompletedProcess([], 0, b"[[]]", b"")
         with patch.object(p.subprocess, "run", return_value=response) as transport:
-            self.assertEqual(p.github_get("repos/hothsys/.github/pulls?per_page=100", pages=True), [[]])
+            self.assertEqual(
+                p.github_get("repos/hothsys/.github/pulls?per_page=100", pages=True), [[]]
+            )
             args = transport.call_args.args[0]
             self.assertEqual(args[args.index("--method") + 1], "GET")
             self.assertIn("--paginate", args)

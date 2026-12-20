@@ -556,7 +556,11 @@ def _target(pr):
 def _base_is_local(pr):
     base = pr.get("base") if isinstance(pr, dict) else None
     repo = base.get("repo") if isinstance(base, dict) else None
-    return isinstance(repo, dict) and repo.get("full_name") == PR_POLICY_REPO and base.get("ref") == "main"
+    return (
+        isinstance(repo, dict)
+        and repo.get("full_name") == PR_POLICY_REPO
+        and base.get("ref") == "main"
+    )
 
 
 def resolve_wake(event_name, event, read_run, open_prs):
@@ -690,7 +694,11 @@ def payload(target, state, revision, review):
 
 
 def post(target, state):
-    body = {"context": PR_POLICY_ADVISORY_CONTEXT, "state": state, "description": _DESCRIPTIONS[state]}
+    body = {
+        "context": PR_POLICY_ADVISORY_CONTEXT,
+        "state": state,
+        "description": _DESCRIPTIONS[state],
+    }
     try:
         response = subprocess.run(
             [
@@ -722,9 +730,7 @@ def post(target, state):
         ) from None
 
 
-_GATE_FILES = (
-    ".github/scripts/chief/gate.py",
-)
+_GATE_FILES = (".github/scripts/chief/gate.py",)
 
 
 def rollout_ready(reads, local=None):
@@ -772,8 +778,10 @@ def _advisory_target():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     reads = PolicyReads()
     target = resolve_wake(
-        os.environ["GITHUB_EVENT_NAME"], event,
-        lambda n: reads.run(PR_POLICY_REPO, n), lambda: reads.open_prs(PR_POLICY_REPO),
+        os.environ["GITHUB_EVENT_NAME"],
+        event,
+        lambda n: reads.run(PR_POLICY_REPO, n),
+        lambda: reads.open_prs(PR_POLICY_REPO),
     )
     if target is None:
         print("No uniquely matched eligible policy target.")
@@ -808,7 +816,9 @@ def _publish_pr():
         if isinstance(result, dict) and result.get("target") == asdict(target):
             result = payload(target, "pending", None, None)
         else:
-            raise EvidenceUnavailable("publisher input did not match the evaluated target") from None
+            raise EvidenceUnavailable(
+                "publisher input did not match the evaluated target"
+            ) from None
     state = publish(reads, target, result)
     print(f"Published advisory status for PR #{target.pr} at {target.head}: {state}")
 
