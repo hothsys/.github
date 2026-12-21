@@ -451,7 +451,9 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         if size <= LOW_MAX_LINES:
             risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
             if lines > LOW_MAX_LINES:
-                risk_reasons.append(f"{size} changed lines for sizing, excluding npm lockfile lines")
+                risk_reasons.append(
+                    f"{size} changed lines for sizing, excluding npm lockfile lines"
+                )
     dependency_auto_merge = (
         dep_bot
         and verified
