@@ -9,8 +9,8 @@ For each open pull request it checks, with plain GitHub data:
   - are the reviewers going back and forth too long?
 Then it (a) keeps ONE report comment up to date, (b) sets risk labels, and in stage 2
 (c) sets the commit status "chief-of-staff" and (d) merges risk:low PRs that are fully green.
-Qualifying dependency-bot PRs may merge without peer approval when the checked head is
-low-risk, CI is passing, and the bump is patch or minor. Other bumps use normal review.
+Verified low-risk Dependabot patch/minor PRs require current-head peer approval and
+passing CI before auto-merge. The existing exception remains for other dependency bots.
 The bump comes from the verified manifest diff; unclear changes use normal review.
 
 Environment: GH_TOKEN, REPO (owner/name), STAGE ("1", "2", "3", or "4"; 3 adds the risk:low dependency-bot auto-approve, #440), APPROVERS (JSON list of logins),
@@ -37,7 +37,7 @@ OWN_CHECK_PREFIX = "admiral-worlock"
 STAGE4_HOLDS = {"hold", "on-hold", "do-not-merge", "no-chief"}
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 DEPENDENCY_BOTS = {"dependabot[bot]", "renovate[bot]"}
-DEPENDABOT_REVIEWERS = {"medium": "mindfazer", "high": "VetchTheSpy"}
+DEPENDABOT_REVIEWERS = {"low": "mindfazer", "medium": "mindfazer", "high": "VetchTheSpy"}
 MANUAL_TEST_NOTE_AUTHORS = frozenset({"hgosalia", "mindfazer", "vetchthespy"})
 WORKFLOW_ONLY_GLOBS = [".github/workflows/**", ".github/actions/**"]
 
@@ -396,7 +396,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
     ):
         risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
-    dependency_exception = (
+    dependency_auto_merge = (
         dep_bot
         and verified
         and bool(files)
@@ -405,6 +405,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and risk == "low"
         and bump in ("patch", "minor")
     )
+    dependency_exception = dependency_auto_merge and author != "dependabot[bot]"
     latest = latest_reviews(reviews, author, cfg["bot"], cfg["approvers"])
     approved_now = [
         login
@@ -492,9 +493,20 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     if escalate:
         action = "escalate"
     elif state == "success" and dep_bot:
-        action = "merge" if dependency_exception and ci == "passing" and not held else "wait_human"
-        auto3 = action == "merge" and (
-            cfg["stage"] == "3" or uses_verified_gate_policy(cfg["stage"])
+        action = (
+            "merge"
+            if (
+                dependency_auto_merge
+                and (approved_now or dependency_exception)
+                and ci == "passing"
+                and not held
+            )
+            else "wait_human"
+        )
+        auto3 = (
+            action == "merge"
+            and dependency_exception
+            and (cfg["stage"] == "3" or uses_verified_gate_policy(cfg["stage"]))
         )
     elif state == "success":
         docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
@@ -594,7 +606,7 @@ def next_step_text(d, stage):
                 d["bump"]
             )
         )
-    if d["action"] == "merge" and d.get("dep_bot"):
+    if d["action"] == "merge" and d.get("dependency_exception"):
         return (
             "Admiral Worlock will merge this dependency bump ({}), no peer approval needed.".format(
                 d["bump"]
