@@ -3,10 +3,13 @@
 
 import importlib.util
 import json
+import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / ".github/scripts/chief-release-notes.py"
 spec = importlib.util.spec_from_file_location("chief_release_notes", SCRIPT)
@@ -147,5 +150,73 @@ check("handoff missing body key prints nothing", result.stdout, "")
 result = run_handoff(42)
 check("handoff non-string body fails", result.returncode != 0, True)
 check("handoff non-string body prints nothing", result.stdout, "")
+
+
+def run_release_notice(guide, app_kind="electron", rebuilt="false"):
+    """Run only the workflow's notice assembly, never the release commands."""
+    workflow = SCRIPT.parents[1] / "workflows/reusable-release.yml"
+    source = workflow.read_text(encoding="utf-8")
+    step = source.split("      - name: Create or update the release\n", 1)[1]
+    assert re.search(
+        r"^      install-guide-url:\n(?:^        .*\n)*^        default: ''$", source, re.M
+    )
+    assert "INSTALL_GUIDE_URL: ${{ inputs.install-guide-url }}" in step
+    assembly = step.split("        run: |\n", 1)[1].split("          # Preserve existing notes", 1)[
+        0
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {
+            **os.environ,
+            "TMPDIR": tmp,
+            "APP_KIND": app_kind,
+            "REBUILT": rebuilt,
+            "INSTALL_GUIDE_URL": guide,
+        }
+        return subprocess.run(
+            ["bash", "-c", textwrap.dedent(assembly) + '\ncat "$notes"\n'],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+
+guide = "https://example.com/installing#first-launch"
+with_guide = run_release_notice(guide)
+check("guide fixture succeeds", with_guide.returncode, 0)
+check(
+    "guide fixture links only the maintained guide",
+    with_guide.stdout,
+    f"Installation: [see the app install guide](<{guide}>)\n\n",
+)
+no_guide = run_release_notice("")
+check("no-guide fixture succeeds", no_guide.returncode, 0)
+check("no guide omits first-launch instructions", no_guide.stdout, "")
+check("zip caller unchanged", run_release_notice(guide, app_kind="zip").stdout, "")
+check(
+    "rebuild warning survives without an install guide",
+    "not reused from a tested build" in run_release_notice("", rebuilt="true").stdout,
+    True,
+)
+check("non-HTTPS guide is rejected", run_release_notice("http://example.com").returncode, 1)
+check("guide cannot inject another line", run_release_notice(guide + "\nextra").returncode, 1)
+
+old_notice = f"{notes.START}\n{NOTICE}\n{notes.END}"
+handwritten = "Opening paragraph.\n\n"
+ending = "\n\nHand-written footer.\n\n"
+existing = handwritten + old_notice + ending
+expected_block = f"{notes.START}\n{with_guide.stdout.strip()}\n{notes.END}"
+updated = notes.merge(existing, with_guide.stdout)
+check(
+    "guide replaces marked old instructions, keeping handwritten bytes",
+    updated,
+    handwritten + expected_block + ending,
+)
+check("rerun with guide preserves notes", notes.merge(updated, with_guide.stdout), updated)
+check(
+    "rerun without guide removes only the marked block",
+    notes.merge(updated, no_guide.stdout),
+    handwritten + ending,
+)
 
 sys.exit(fail)
