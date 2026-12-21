@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from base64 import b64decode
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from urllib.parse import quote
@@ -28,6 +29,35 @@ MARK = re.compile(
 )
 GREEN = {"success", "neutral", "skipped"}
 FAILURE = {"failure", "timed_out", "startup_failure"}
+
+EXPECTED_ERRORS = (
+    KeyError,
+    TypeError,
+    ValueError,
+    RuntimeError,
+    OSError,
+    subprocess.SubprocessError,
+)
+
+
+class RetryProblem(RuntimeError):
+    # Closed vocabulary only: do not display subprocess errors or provider text.
+    def __init__(self, stage, outcome="unresolved"):
+        super().__init__(f"stage={stage} result={outcome}")
+
+
+class RetryResponseUnclear(RuntimeError):
+    pass
+
+
+@contextmanager
+def at_stage(stage):
+    try:
+        yield
+    except RetryProblem:
+        raise
+    except EXPECTED_ERRORS:
+        raise RetryProblem(stage) from None
 
 
 def bounded_retries_enabled(stage, repo):
@@ -105,22 +135,34 @@ class GitHub:
 
     def edit(self, ident, body):
         self.require_public()
-        gh(f"{self.root}/issues/comments/{ident}", "-X", "PATCH", "-f", f"body={body}")
+        return json.loads(
+            gh(f"{self.root}/issues/comments/{ident}", "-X", "PATCH", "-f", f"body={body}")
+        )
 
     def hold(self, number):
         self.require_public()
         gh(f"{self.root}/issues/{number}/labels", "-X", "POST", "-f", "labels[]=needs-human")
 
     def start(self, ident, *, failed=False):
-        self.require_public()
+        with at_stage("evidence"):
+            self.require_public()
         target = (
             f"actions/runs/{ident}/rerun-failed-jobs" if failed else f"actions/jobs/{ident}/rerun"
         )
-        response = gh("--include", f"{self.root}/{target}", "-X", "POST")
-        if not re.match(r"HTTP/\S+ 201\b", response):
-            raise RuntimeError(
-                "Rerun not confirmed; inspect the original run, don't repeat blindly"
+        try:
+            response = subprocess.run(
+                ["gh", "api", "--include", f"{self.root}/{target}", "-X", "POST"],
+                capture_output=True,
+                text=True,
+                timeout=25,
             )
+        except (OSError, subprocess.SubprocessError):
+            raise RetryResponseUnclear from None
+        status = re.match(r"HTTP/\S+ (\d{3})\b", response.stdout)
+        if status and status[1] in {"401", "403", "404"}:
+            raise RetryProblem("request", "refused")
+        if response.returncode != 0 or not status or status[1] != "201":
+            raise RetryResponseUnclear
 
 
 def pr_ok(pr, repo):
@@ -302,7 +344,12 @@ def eligible(api, graph, run, job):
     return (
         bound_job(job, run)
         and is_leaf(graph, job["name"])
-        and (job.get("conclusion") in FAILURE or no_runner(api, run, job))
+        # On an attempt after the original, a capacity-cancelled target has
+        # already used the allowance. Ordinary test failures are unchanged.
+        and (
+            job.get("conclusion") in FAILURE
+            or (run["run_attempt"] == 1 and no_runner(api, run, job))
+        )
     )
 
 
@@ -463,7 +510,88 @@ def choose_event(api, pr, run, history):
             return after, [job]
         if eligible(api, graph, run, job):
             return after, [job]
+    if run["run_attempt"] > 1 and any(
+        is_leaf(graph, job["name"]) and no_runner(api, run, job) for job in jobs
+    ):
+        return "capacity_limit", []
     return None
+
+
+def matching_new_attempt(api, pr, run, jobs, reserved, marker):
+    """One bounded read-back after an unclear POST. This function never writes."""
+    number, rid, attempt = pr["number"], run["id"], run["run_attempt"] + 1
+    original_actor = reserved.get("user") or {}
+    if original_actor.get("login") != BOT or not numeric(original_actor.get("id")):
+        return False
+    current = api.get(f"pulls/{number}")
+    next_run = api.get(f"actions/runs/{rid}")
+    now_actor = next_run.get("triggering_actor") or {}
+    if (
+        current.get("number") != number
+        or not pr_ok(current, api.repo)
+        or current["head"]["sha"] != pr["head"]["sha"]
+        or current["head"]["ref"] != pr["head"]["ref"]
+        or current["base"]["sha"] != pr["base"]["sha"]
+        or any(
+            next_run.get(k) != run.get(k)
+            for k in (
+                "id",
+                "workflow_id",
+                "head_sha",
+                "head_branch",
+                "event",
+                "path",
+            )
+        )
+        or any(
+            (next_run.get(k) or {}).get("full_name") != api.repo
+            for k in (
+                "repository",
+                "head_repository",
+            )
+        )
+        or next_run.get("run_attempt") != attempt
+        or now_actor.get("login") != BOT
+        or now_actor.get("id") != original_actor["id"]
+        or next_run.get("status")
+        not in {"queued", "requested", "waiting", "pending", "in_progress", "completed"}
+        or timestamp(next_run["updated_at"]) < timestamp(reserved["created_at"])
+        or timestamp(next_run["updated_at"]) <= timestamp(run["updated_at"])
+    ):
+        return False
+    entry = api.get(f"issues/comments/{reserved['id']}")
+    if (
+        entry.get("id") != reserved["id"]
+        or entry.get("issue_url") != f"https://api.github.com/{api.root}/issues/{number}"
+        or (entry.get("user") or {}).get("login") != BOT
+        or (entry.get("user") or {}).get("id") != original_actor["id"]
+        or entry.get("created_at") != reserved["created_at"]
+        or entry.get("body") != marker
+    ):
+        return False
+    response = api.get(f"actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
+    entries = response.get("jobs")
+    if (
+        not isinstance(entries, list)
+        or not 0 < len(entries) <= 100
+        or response.get("total_count") != len(entries)
+    ):
+        return False
+    exact = {j["name"]: j["id"] for j in jobs}
+    new_targets = [j for j in entries if j.get("name") in exact and j.get("run_attempt") == attempt]
+    return (
+        len(new_targets) == len(exact)
+        and {j.get("name") for j in new_targets} == exact.keys()
+        and len({j.get("id") for j in new_targets}) == len(new_targets)
+        and all(
+            j.get("head_sha") == run["head_sha"]
+            and j.get("run_id") == rid
+            and numeric(j.get("id"))
+            and j["id"] not in exact.values()
+            and j.get("status") in {"queued", "waiting", "pending", "in_progress", "completed"}
+            for j in new_targets
+        )
+    )
 
 
 def perform(api, pr, run, jobs, slot, dry):
@@ -481,53 +609,89 @@ def perform(api, pr, run, jobs, slot, dry):
             for k in ("id", "head_sha", "run_attempt", "status", "conclusion", "triggering_actor")
         )
     ):
-        return "stopped: evidence changed before the write"
+        return "stopped: stage=evidence result=changed-before-write"
     fresh_jobs = jobs_for(api, latest)
     if any(job not in fresh_jobs for job in jobs) or (
         slot == "auto" and [job for job in fresh_jobs if job.get("conclusion") not in GREEN] != jobs
     ):
-        return "stopped: exact job set changed before the write"
+        return "stopped: stage=evidence result=exact-job-set-changed"
     if slot == "stop":
         # Never tag an inapplicable head or mention anyone before we have a
         # durable terminal receipt. The existing Digest lists the PR normally.
-        api.comment(
-            number,
-            receipt(
-                api,
-                run,
-                jobs,
-                slot,
-                "exhausted",
-                "CI is still red after two Admiral retries",
-                human=True,
-            ),
-        )
-        api.hold(number)
+        with at_stage("reservation"):
+            api.comment(
+                number,
+                receipt(
+                    api,
+                    run,
+                    jobs,
+                    slot,
+                    "exhausted",
+                    "CI is still red after two Admiral retries",
+                    human=True,
+                ),
+            )
+            api.hold(number)
         return "exhausted: owner notified and PR held"
-    reserved = api.comment(
-        number, receipt(api, run, jobs, slot, "reserved", "Checking one CI retry")
-    )
+    marker = receipt(api, run, jobs, slot, "reserved", "Checking one CI retry")
+    with at_stage("reservation"):
+        reserved = api.comment(number, marker)
+        if (
+            not isinstance(reserved, dict)
+            or not numeric(reserved.get("id"))
+            or (reserved.get("user") or {}).get("login") != BOT
+            or reserved.get("body") != marker
+        ):
+            raise RetryProblem("reservation")
     # Reserve before calling GitHub. An ambiguous reply is never retried blind.
     # Recheck the current SHA and attempt again after that network write.
     last_pr, last_run = api.get(f"pulls/{number}"), api.get(f"actions/runs/{run['id']}")
     if (
         not pr_ok(last_pr, api.repo)
         or not run_ok(last_run, last_pr, api.repo)
-        or last_run["head_sha"] != run["head_sha"]
-        or last_run["run_attempt"] != run["run_attempt"]
+        or any(
+            last_run.get(k) != run.get(k)
+            for k in (
+                "id",
+                "head_sha",
+                "run_attempt",
+                "triggering_actor",
+                "status",
+                "conclusion",
+            )
+        )
         or last_pr["base"]["sha"] != pr["base"]["sha"]
     ):
-        return "stopped: the current head or original attempt changed"
-    if len(jobs) > 1:
-        # This endpoint can only touch the verified all-capacity cohort; we
-        # excluded every target with dependents before reserving the run.
-        if [job for job in jobs_for(api, last_run) if job.get("conclusion") not in GREEN] != jobs:
-            return "stopped: all-capacity cohort changed"
-        api.start(run["id"], failed=True)
-    else:
-        api.start(jobs[0]["id"])
-    api.edit(reserved["id"], receipt(api, run, jobs, slot, "accepted", "Queued one CI retry"))
-    return f"queued {slot} retry"
+        return "stopped: stage=evidence result=original-attempt-changed"
+    last_jobs = jobs_for(api, last_run)
+    if any(job not in last_jobs for job in jobs) or (
+        len(jobs) > 1 and [job for job in last_jobs if job.get("conclusion") not in GREEN] != jobs
+    ):
+        return "stopped: stage=evidence result=exact-job-set-changed"
+    recovered = False
+    try:
+        if len(jobs) > 1:
+            api.start(run["id"], failed=True)
+        else:
+            api.start(jobs[0]["id"])
+    except RetryProblem:
+        raise  # A verified denial or preflight error is not an ambiguous POST.
+    except EXPECTED_ERRORS:
+        with at_stage("confirmation"):
+            recovered = matching_new_attempt(api, pr, run, jobs, reserved, marker)
+        if not recovered:
+            raise RetryProblem("request") from None
+    with at_stage("confirmation"):
+        accepted = receipt(api, run, jobs, slot, "accepted", "Queued one CI retry")
+        updated = api.edit(reserved["id"], accepted)
+        if (
+            not isinstance(updated, dict)
+            or updated.get("id") != reserved["id"]
+            or (updated.get("user") or {}).get("login") != BOT
+            or updated.get("body") != accepted
+        ):
+            raise RetryProblem("confirmation")
+    return f"stage={'confirmation' if recovered else 'request'} result=accepted slot={slot}"
 
 
 def handle(api, event, mode, dry=False, expected=None, replay_before=None):
@@ -571,6 +735,8 @@ def handle(api, event, mode, dry=False, expected=None, replay_before=None):
         return "ignored: exact live PR or run not verified"
     history = ledger(api, pr["number"], run["head_sha"])
     selected = choose_event(api, pr, run, history)
+    if selected and selected[0] == "capacity_limit":
+        return "stage=evidence result=capacity-allowance-used"
     return (
         perform(api, pr, run, selected[1], selected[0], dry)
         if selected
@@ -674,15 +840,17 @@ def reconcile(api, number, dry):
                     expected=number,
                 )
             )
-        except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        except EXPECTED_ERRORS as exc:
+            safe = str(exc) if isinstance(exc, RetryProblem) else "stage=evidence result=unresolved"
             print(
-                f"::error::Could not verify PR #{number} run {rid if numeric(rid) else 'unknown'}; continued the sweep."
+                f"::error::CI retry {safe} PR #{number} run {rid if numeric(rid) else 'unknown'}; continued the sweep."
             )
             failed = True
     try:
         recover_comments(api, issue, recent, dry)
-    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
-        print(f"::error::Could not reconcile recent retry comments on PR #{number}.")
+    except EXPECTED_ERRORS as exc:
+        safe = str(exc) if isinstance(exc, RetryProblem) else "stage=evidence result=unresolved"
+        print(f"::error::CI retry {safe} while checking comments for PR #{number}.")
         failed = True
     return failed
 
@@ -703,9 +871,11 @@ def execute():
     if not public_repo(metadata, repo, identity, event=True):
         return 0
     api = GitHub(repo, identity)
-    api.require_public()
+    with at_stage("discovery" if "--discover" in sys.argv else "evidence"):
+        api.require_public()
     if "--discover" in sys.argv:
-        items = discover(api, mode, event)
+        with at_stage("discovery"):
+            items = discover(api, mode, event)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"items={json.dumps(items, separators=(',', ':'))}\n")
         return 0
@@ -719,17 +889,19 @@ def execute():
 
         obligations.sweep(api, number, dry)
         return 1 if failed else 0
-    print(handle(api, event, mode, dry, expected=number))
+    with at_stage("evidence"):
+        print(handle(api, event, mode, dry, expected=number))
     return 0
 
 
 def main():
     try:
         return execute()
-    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
-        print(
-            "::error::Stage 4 evidence or GitHub response was not confirmed. Inspect; do not retry blindly."
-        )
+    except RetryProblem as exc:
+        print(f"::error::CI retry {exc}; no repeat request.")
+        return 1
+    except EXPECTED_ERRORS:
+        print("::error::CI retry stage=evidence result=unresolved; no repeat request.")
         return 1
 
 
