@@ -141,6 +141,16 @@ class Obligation(unittest.TestCase):
             self.assertEqual(pending[0], o.moment(T))
             check.assert_called_once()
 
+    def test_current_pr_url_is_not_legacy_evidence_regardless_of_punctuation_or_case(self):
+        current = source(PR)
+        for ref in (f'`{PR}`', f'{PR}:', PR.upper()):
+            with self.subTest(ref=ref):
+                reply = c('one', LATER, f'Context for {ref}', node_id='reply')
+                with snapshot(current, reply, f'<p><code>{ref}</code></p>'):
+                    self.assertIsNotNone(o.outstanding_ask(current, [reply], [], {'one'}))
+        distinct_pr = c('one', LATER, f'Work is in {PR}3.')
+        self.assertIsNone(o.outstanding_ask(current, [distinct_pr], [], {'one'}))
+
     def test_existing_completion_commit_run_review_and_blocker_evidence(self):
         first = source(PR)
         for text in (

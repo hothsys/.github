@@ -165,7 +165,7 @@ def legacy_evidence(issue, item):
     # The current PR is where the ask lives, not proof that work landed in a PR.
     thread = issue.get("html_url") or ""
     if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", thread):
-        body = re.sub(re.escape(thread) + r"(?=$|[\s)\]>,.!;])", "", body)
+        body = re.sub(re.escape(thread) + r"(?!\d)", "", body, flags=re.I)
     return bool(CLEAR.search(body) or BLOCKER.search(body))
 
 
