@@ -26,4 +26,31 @@ check "newest matching run wins (list is newest first)" "$(pick "$SHA" '[{"datab
 check "no match prints nothing" "$(pick "$SHA" '[{"databaseId":7,"headSha":"'$OTHER'"}]')" ""
 check "empty run list prints nothing" "$(pick "$SHA" '[]')" ""
 
+TMP_OUTPUT=$(mktemp)
+trap 'rm -f "$TMP_OUTPUT"' EXIT
+if pick "$SHA" '' >"$TMP_OUTPUT" 2>&1; then
+  check "missing run data is not a confirmed no-build result" success failure
+else
+  check "missing run data is not a confirmed no-build result" failure failure
+fi
+
+# The API returns one JSON object per page; confirm the full listing before fallback.
+artifact() { printf '%s\n' "$1" | bash "$SCRIPT" --pick-artifact 'delta mac'; }
+select_artifact() {
+  if value=$(artifact "$2"); then check "$1" "$value" "$3"; else check "$1" lookup-failed "$3"; fi
+}
+select_artifact "live exact artifact selected by ID" '{"total_count":2,"artifacts":[{"id":7,"name":"other","expired":false},{"id":9,"name":"delta mac","expired":false}]}' 9
+select_artifact "empty listing proves artifact is missing" '{"total_count":0,"artifacts":[]}' ""
+select_artifact "expired exact artifact does not select another name" '{"total_count":2,"artifacts":[{"id":7,"name":"other","expired":false},{"id":9,"name":"delta mac","expired":true}]}' ""
+select_artifact "complete listing can span pages" '{"total_count":2,"artifacts":[{"id":7,"name":"other","expired":false}]} {"total_count":2,"artifacts":[{"id":9,"name":"delta mac","expired":false}]}' 9
+reject() {
+  if artifact "$2" >"$TMP_OUTPUT" 2>&1; then check "$1" success failure; else check "$1" failure failure; fi
+}
+reject "partial listing does not mean missing" '{"total_count":2,"artifacts":[{"id":7,"name":"other","expired":false}]}'
+reject "duplicate listed IDs do not prove completeness" '{"total_count":2,"artifacts":[{"id":7,"name":"other","expired":false},{"id":7,"name":"other","expired":false}]}'
+reject "multiple live artifacts with the intended name are ambiguous" '{"total_count":2,"artifacts":[{"id":7,"name":"delta mac","expired":false},{"id":9,"name":"delta mac","expired":false}]}'
+reject "missing expiration metadata is not confirmation" '{"total_count":1,"artifacts":[{"id":9,"name":"delta mac"}]}'
+reject "empty response is not an empty listing" ''
+reject "an error payload does not trigger a fallback" '{"message":"forbidden"}'
+
 exit $fail

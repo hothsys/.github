@@ -62,38 +62,61 @@ jobs:
           bash .release-src/.github/scripts/chief-release-lookup.sh --check-tag "$TAG"
           echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_ENV"
 
-      - name: Find the tag commit's latest successful build run
+      - name: Find the tested build and its live artifact
         id: lookup
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
         run: |
+          set -euo pipefail
           # sha is set via GITHUB_ENV in the previous step
           # shellcheck disable=SC2154
-          gh run list --commit "$sha" --workflow build.yml --status success --limit 20 \
+          run_id=$(gh run list --commit "$sha" --workflow build.yml --status success --limit 20 \
             --json databaseId,headSha \
-            | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-run "$sha" > run_id
-          echo "run_id=$(cat run_id)" >> "$GITHUB_OUTPUT"
+            | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-run "$sha")
+          artifact_id=''
+          reason=no-build
+          if [ -n "$run_id" ]; then
+            artifact_id=$(gh api --method GET --paginate \
+              "repos/{owner}/{repo}/actions/runs/$run_id/artifacts" \
+              -f name="$ARTIFACT_NAME" -F per_page=100 \
+              | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-artifact "$ARTIFACT_NAME")
+            reason=artifact-unavailable
+          fi
+          {
+            printf 'run_id=%s\n' "$run_id"
+            printf 'artifact_id=%s\n' "$artifact_id"
+            printf 'fallback_reason=%s\n' "$reason"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Download the tested artifact
-        if: steps.lookup.outputs.run_id != ''
+        if: steps.lookup.outputs.artifact_id != ''
         uses: actions/download-artifact@v8
         with:
-          name: ${{ inputs.artifact-name }}
+          artifact-ids: ${{ steps.lookup.outputs.artifact_id }}
           path: release-asset
           run-id: ${{ steps.lookup.outputs.run_id }}
           github-token: ${{ github.token }}
 
       - name: Rebuild when no tested artifact exists
-        if: steps.lookup.outputs.run_id == ''
+        if: steps.lookup.outputs.artifact_id == ''
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
+          FALLBACK_REASON: ${{ steps.lookup.outputs.fallback_reason }}
+          RUN_ID: ${{ steps.lookup.outputs.run_id }}
         run: |
+          # sha is set via GITHUB_ENV at tag validation.
+          # shellcheck disable=SC2154
+          case "$FALLBACK_REASON" in
+            no-build) reason="no successful build run for $sha" ;;
+            artifact-unavailable) reason="the requested artifact from build run $RUN_ID is missing or expired" ;;
+            *) echo '::error::tested artifact lookup did not confirm a fallback reason' >&2; exit 1 ;;
+          esac
           if [ -z "$BUILD_COMMAND" ]; then
-            # shellcheck disable=SC2154
-          echo "::error::no successful build run for $sha and this repo sets no build-command; nothing releasable"
+            echo "::error::$reason and this repo sets no build-command; nothing releasable"
             exit 1
           fi
-          echo "::warning::no tested artifact for $sha; rebuilding on the tag, this is not the CI-tested build"
+          echo "::warning::$reason; rebuilding on the tag, this is not the CI-tested build"
           echo "REBUILT=true" >> "$GITHUB_ENV"
           sh -c "$BUILD_COMMAND"
 
