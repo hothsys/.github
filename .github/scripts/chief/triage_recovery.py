@@ -154,7 +154,44 @@ def work_started(api, number):
     )
 
 
-def eligible(issue, rows, repo, number, backlog, receipt):
+def open_action_items(bodies):
+    """A blank heading or routine nudge cannot clear a prior request."""
+    for text in reversed(bodies):
+        if not text or board.NUDGE_MARK in text:
+            continue
+        block = board.action_block(text)
+        if not block:
+            continue
+        for line in block.splitlines():
+            item = re.sub(r"^\s*(?:[-*+]\s+|[0-9]+[.)]\s+)", "", line).strip()
+            if (
+                item
+                and not re.fullmatch(r"none[.!]?", item, re.I)
+                and not re.match(r"^\[x\](?:\s|$)", item, re.I)
+            ):
+                return True
+        return False
+    return False
+
+
+def matching_receipt(rows, number, assignment):
+    """Concurrent fallback comments describe one assignment, not two chances."""
+    if assignment is None:
+        return None
+    matches = [(c, r) for c in rows if (r := record(c)) and r[0] == number]
+    if not matches or any(
+        r[1] != assignment or type(c.get("id")) is not int or c["id"] <= 0 for c, r in matches
+    ):
+        return None
+    if len({c["id"] for c, _ in matches}) != len(matches):
+        return None
+    spent = [(c, r) for c, r in matches if r[-1] != "pending"]
+    if spent:
+        return spent[0] if len(spent) == 1 else None
+    return min(matches, key=lambda match: match[0]["id"])
+
+
+def eligible(issue, rows, repo, number, backlog):
     """Treat stale status, competing evidence and existing asks as no authority."""
     if (
         not issue_ok(issue, repo, number)
@@ -165,26 +202,11 @@ def eligible(issue, rows, repo, number, backlog, receipt):
     view = graph_view(issue, rows)
     comments = view["comments"]["nodes"]
     contents = [issue.get("body"), *(c.get("body") for c in comments)]
-    if (
-        board.has_spec_signal(view)
-        or board.lane_override(comments)
-        or board.boss_has_action_item(contents)
-    ):
+    if board.has_spec_signal(view) or board.lane_override(comments) or open_action_items(contents):
         return False
     # Conservatively leave explicit dependency threads alone, even if a dependency
     # just closed and the normal board pass has not yet reconciled it.
-    if any(board.blocker_refs(s) for s in contents):
-        return False
-    when = receipt.get("created_at") or ""
-    if not when:
-        return False
-    for c in rows:
-        if c.get("id") == receipt.get("id") or (c.get("updated_at") or "") < when:
-            continue
-        block = board.action_block(c.get("body") or "") or ""
-        if re.search(r"(?im)^\s*-\s*\[ \]\s+", block):
-            return False
-    return True
+    return not any(board.blocker_refs(s) for s in contents)
 
 
 def fall_back(api, number, run):
@@ -219,19 +241,17 @@ def claim_one(api, run, backlog, refresh=None):
         if not issue_ok(i, api.repo, n) or i.get("node_id") not in backlog:
             continue
         rows = api.rows(f"issues/{n}/comments")
-        receipts = [(c, r) for c in rows if (r := record(c)) and r[0] == n]
-        if len(receipts) != 1:
+        if not any(record(c) for c in rows):
             continue
-        receipt, (_, assignment, origin, claimed_run, status) = receipts[0]
-        if (
-            status not in {"pending", "claimed"}
-            or origin == run
-            or last_assignment(api, n) != assignment
-        ):
+        hit = matching_receipt(rows, n, last_assignment(api, n))
+        if hit is None:
+            continue
+        receipt, (_, assignment, origin, claimed_run, status) = hit
+        if status not in {"pending", "claimed"} or origin == run:
             continue
         live = api.get(f"issues/{n}")
         current_backlog = refresh() if refresh else backlog
-        if not eligible(live, rows, api.repo, n, current_backlog, receipt) or work_started(api, n):
+        if not eligible(live, rows, api.repo, n, current_backlog) or work_started(api, n):
             continue
         if status == "claimed":
             # A completed sweep may have lost its model reply or stopped before
@@ -265,16 +285,15 @@ def claim_one(api, run, backlog, refresh=None):
 def verified_claim(api, number, comment_id, run, backlog):
     live = api.get(f"issues/{number}")
     rows = api.rows(f"issues/{number}/comments")
-    receipts = [(c, r) for c in rows if (r := record(c)) and r[0] == number]
-    if len(receipts) != 1:
+    hit = matching_receipt(rows, number, last_assignment(api, number))
+    if hit is None:
         return None
-    receipt, (_, assignment, origin, claim, state) = receipts[0]
+    receipt, (_, assignment, origin, claim, state) = hit
     if (
         receipt.get("id") != comment_id
         or claim != run
         or state != "claimed"
-        or not eligible(live, rows, api.repo, number, backlog, receipt)
-        or last_assignment(api, number) != assignment
+        or not eligible(live, rows, api.repo, number, backlog)
         or work_started(api, number)
     ):
         return None

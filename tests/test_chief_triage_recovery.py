@@ -81,12 +81,12 @@ class API:
         return copy.deepcopy(result)
 
     def replace(self, comment, value):
-        assert comment == 300
-        self.comments[0]["body"] = value
+        row = next(c for c in self.comments if c["id"] == comment)
+        row["body"] = value
         self.writes.append("replace")
         if self.uncertain:
             raise RuntimeError("response lost after write")
-        return copy.deepcopy(self.comments[0])
+        return copy.deepcopy(row)
 
 
 class RecoveryTest(unittest.TestCase):
@@ -236,6 +236,78 @@ class RecoveryTest(unittest.TestCase):
                     )
                 self.assertIsNone(self.claim())
                 self.assertEqual(self.api.writes.count("replace"), 0)
+
+    def test_latest_nonempty_action_items_hold_irrespective_of_receipt_time_or_checkbox(self):
+        author = {"type": "User", "login": "mindfazer"}
+        for placement, item in (
+            ("body", "- [ ] VetchTheSpy: Confirm scope."),
+            ("before", "- [ ] VetchTheSpy: Confirm scope."),
+            ("after", "VetchTheSpy: Confirm scope."),
+        ):
+            with self.subTest(placement=placement):
+                self.setUp()
+                block = f"## Action Items\n{item}"
+                if placement == "body":
+                    self.api.case["body"] += "\n\n" + block
+                if placement == "before":
+                    self.api.comments.append(
+                        {
+                            "id": 299,
+                            "user": author,
+                            "body": block,
+                            "updated_at": "2026-12-21T11:00:00Z",
+                        }
+                    )
+                self.record()
+                if placement == "after":
+                    self.api.comments.append(
+                        {
+                            "id": 301,
+                            "user": author,
+                            "body": block,
+                            "updated_at": "2026-12-21T13:00:00Z",
+                        }
+                    )
+                self.api.comments.append({"id": 302, "user": author, "body": "## Action Items"})
+                self.assertIsNone(self.claim())
+                self.api.comments.append(
+                    {"id": 303, "user": author, "body": "## Action Items\nNone."}
+                )
+                self.assertEqual(self.claim(), (125, 300))
+
+    def test_duplicate_pending_receipts_use_one_claim_and_never_spend_the_other(self):
+        self.record()
+        duplicate = copy.deepcopy(self.api.comments[0])
+        duplicate["id"] = 301
+        duplicate["body"] = duplicate["body"].replace("origin=101", "origin=110")
+        self.api.comments.append(duplicate)
+        self.assertEqual(self.claim(), (125, 300))
+        self.assertIsNotNone(recovery.verified_claim(self.api, 125, 300, 102, self.backlog))
+        self.assertIsNone(recovery.verified_claim(self.api, 125, 301, 102, self.backlog))
+        recovery.finish(self.api, 125, 300, 102, self.backlog, "")
+        self.assertEqual(recovery.record(self.api.comments[0])[-1], "question")
+        self.assertEqual(recovery.record(self.api.comments[1])[-1], "pending")
+        self.assertIsNone(self.claim(103))
+        self.assertEqual(self.api.writes, ["record", "replace", "replace"])
+
+    def test_spent_duplicate_overrides_a_lower_pending_receipt_and_mixed_claims_stop(self):
+        self.record()
+        ri = copy.deepcopy(self.api.comments[0])
+        ri["id"] = 301
+        ri["body"] = (
+            ri["body"]
+            .replace("origin=101", "origin=110")
+            .replace("claim=0 state=pending", "claim=102 state=claimed")
+        )
+        self.api.comments.append(ri)
+        self.assertIsNone(self.claim(103))
+        self.assertIsNotNone(recovery.verified_claim(self.api, 125, 301, 102, self.backlog))
+        self.api.comments[0]["body"] = self.api.comments[0]["body"].replace(
+            "claim=0 state=pending", "claim=103 state=claimed"
+        )
+        self.assertIsNone(recovery.verified_claim(self.api, 125, 301, 102, self.backlog))
+        self.assertIsNone(self.claim(104))
+        self.assertEqual(self.api.writes, ["record"])
 
     def test_rerun_does_not_pass_pre_model_verification(self):
         env = {
