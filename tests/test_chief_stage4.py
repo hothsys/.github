@@ -135,8 +135,8 @@ class Stage4Gate(unittest.TestCase):
             self.assertNotIn('will merge', posts[0])
             self.assertFalse(any(c.kwargs.get('method') == 'PUT' for c in api.call_args_list))
 
-    def test_dependency_exception_survives_stage4(self):
-        pr = {**PR, 'user':{'login':'dependabot[bot]'}, '_verified_dependency_head':HEAD,
+    def test_renovate_dependency_exception_survives_stage4(self):
+        pr = {**PR, 'user':{'login':'renovate[bot]'}, '_verified_dependency_head':HEAD,
               '_patches':[{'filename':'package.json', 'patch':'@@ -1 +1 @@\n-"example": "1.0.0"\n+"example": "1.0.1"'}]}
         result = g.decide(pr, ['package.json'], [], 0, GREEN, [], [], CFG)
         self.assertTrue(result['auto3'])

@@ -67,14 +67,16 @@ check("hostile patch text does not crash", g.bump_from_patches([{"filename": "pa
 # End to end through decide(): a green grouped dependabot PR.
 GREEN = [{"name": "test", "status": "completed", "conclusion": "success"}]
 cfg = {"stage": "2", "bot": "admiral-worlock[bot]", "approvers": set(), "agents": set()}
-def decide(title, entries, ci=GREEN, files=None):
+def decide(title, entries, ci=GREEN, files=None, reviews=()):
     pr = {"number": 75, "title": title, "user": {"login": "dependabot[bot]"}, "head": {"sha": "e88c490"}, "_verified_dependency_head": "e88c490", "labels": [],
           "additions": 33, "deletions": 33, "mergeable_state": "clean", "_patches": entries}
-    return g.decide(pr, files or [e["filename"] for e in entries], [], 0, ci, [], [], cfg)
+    return g.decide(pr, files or [e["filename"] for e in entries], reviews, 0, ci, [], [], cfg)
 GROUP = "build(deps-dev): bump the minor-and-patch group with 4 updates"
+PEER = [{"state": "APPROVED", "user": {"login": "peer"}, "author_association": "MEMBER", "commit_id": "e88c490"}]
 d = decide(GROUP, delta75)
-check("delta#75: merge", (d["action"], d["bump"], d["risk"]), ("merge", "minor", "low"))
-check("delta#75: says it read the diff", "read from the diff" in d["why"], True)
+check("delta#75: waits for approval", (d["action"], d["bump"], d["risk"]), ("wait", "minor", "low"))
+d = decide(GROUP, delta75, reviews=PEER)
+check("delta#75: merges after peer approval", (d["action"], d["bump_src"]), ("merge", "diff"))
 d = decide(GROUP, pkg(("a", "^1.0.0", "^2.0.0")))
 check("grouped with a major: human, as for any major", (d["action"], d["bump"]), ("wait", "major"))
 check("major message unchanged", g.next_step_text(d, "2"), "Waiting for independent approval on the latest commit.")
@@ -86,7 +88,7 @@ check("grouped minor but CI failing: no merge", d["action"], "wait")
 d = decide(GROUP, delta75, files=[".github/workflows/x.yml", "package.json"])
 check("grouped minor touching a sensitive path: risk high, human", (d["risk"], d["action"]), ("high", "wait"))
 d = decide("chore(deps): update uv requirement from >=0.13.10 to >=0.13.12", pip)
-check("single bump comes from the manifest", (d["bump"], d["bump_src"], d["action"]), ("minor", "diff", "merge"))
+check("single bump comes from the manifest", (d["bump"], d["bump_src"], d["action"]), ("minor", "diff", "wait"))
 
 # Image files (not svg, which can carry script) and .gitignore count as low risk (hothsys/.github#371), but only when nothing else is touched.
 def risk(files, lines=27): return g.risk_of(files, lines, [], [])[0]

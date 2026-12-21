@@ -73,6 +73,58 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.posts, ["mindfazer"])
         self.assertEqual(self.decision["action"], "wait")
 
+    def test_low_routes_once_to_mindfazer(self):
+        self.decision["risk"] = "low"
+        self.route()
+        self.route()
+        self.assertEqual(self.posts, ["mindfazer"])
+
+    def test_low_waits_for_trusted_peer_on_the_current_head(self):
+        self.pr.update(
+            {
+                "mergeable_state": "clean",
+                "_stage4_proven": True,
+                "_verified_dependency_head": HEAD,
+                "_patches": [
+                    {
+                        "filename": "requirements.txt",
+                        "patch": "-fastapi>=0.168.1\n+fastapi>=0.168.3",
+                    }
+                ],
+                "additions": 1,
+                "deletions": 1,
+            }
+        )
+        green = [{"name": "Tests", "conclusion": "success", "status": "completed"}]
+        red = [{**green[0], "conclusion": "failure"}]
+        peer = self.review("mindfazer", "APPROVED")
+        for stage in ("2", "3", "4"):
+            for reviews, checks, expected in (
+                ([], green, "wait"),
+                ([self.review("mindfazer", "APPROVED", "e" * 40)], green, "wait"),
+                ([self.review("mindfazer")], green, "wait"),
+                ([self.review(CFG["bot"], "APPROVED")], green, "wait"),
+                ([peer], red, "wait"),
+                ([peer], green, "merge"),
+            ):
+                with self.subTest(stage=stage, reviews=reviews, checks=checks):
+                    verdict = gate.decide(
+                        self.pr,
+                        ["requirements.txt"],
+                        reviews,
+                        0,
+                        checks,
+                        [],
+                        [],
+                        {**CFG, "stage": stage},
+                    )
+                    self.assertEqual(
+                        (verdict["risk"], verdict["bump"], verdict["action"]),
+                        ("low", "patch", expected),
+                    )
+                    self.assertFalse(verdict["dependency_exception"])
+                    self.assertNotIn("no peer approval needed", gate.report_body(verdict, stage))
+
     def test_high(self):
         self.decision["risk"] = "high"
         self.route()
@@ -182,7 +234,6 @@ class RoutingTests(unittest.TestCase):
 
     def test_no_routing_read_for_out_of_scope_decisions(self):
         for change in (
-            {"risk": "low"},
             {"author": "renovate[bot]"},
             {"author": "developer"},
             {"held": True},

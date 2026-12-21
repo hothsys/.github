@@ -1,4 +1,4 @@
-"""Stage-3 tests (#440): the risk:low dependency-bot auto-approve path. Exercises decide()
+"""Stage-3 tests (#440): the preserved risk:low Renovate auto-approve path. Exercises decide()
 directly with in-memory PR data; no network. Both stages require a verified low-risk dependency head."""
 import importlib.util, pathlib, sys
 
@@ -18,7 +18,7 @@ GREEN_RUNS = [{"name": "test", "status": "completed", "conclusion": "success"}]
 
 def dep_pr(files, stage, title="bump urllib3 from 1.26.12 to 1.26.20", labels=None, patches=None):
     pr = {"number": 42, "title": title, "body": "", "labels": labels or [],
-          "user": {"login": "dependabot[bot]"}, "mergeable_state": "clean", "head": {"sha": "f" * 40}, "_verified_dependency_head": "f" * 40,
+          "user": {"login": "renovate[bot]"}, "mergeable_state": "clean", "head": {"sha": "f" * 40}, "_verified_dependency_head": "f" * 40,
           "additions": 2, "deletions": 2, "requested_reviewers": [], "assignees": []}
     if patches is None:
         version = "2.0.0" if "2.0.0" in title else "1.26.20"

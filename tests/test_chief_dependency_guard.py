@@ -53,7 +53,9 @@ def decision(verified, reviews=(), files=("package.json",), **patch):
     return gate.decide(data, list(files), reviews, 0, ci, [], [], config)
 
 
-assert decision(head)["action"] == "merge"
+assert decision(head)["action"] == "wait"
+assert decision(head, [review])["action"] == "merge"
+assert decision(previous, [review])["action"] == "wait_human"
 assert decision(previous)["action"] == "wait"
 assert decision(head, files=("src/fixture.py",))["action"] == "wait"
 assert decision(head, files=("package.json", "src/fixture.py"))["action"] == "wait"
@@ -81,7 +83,6 @@ assert (
     )["action"]
     == "wait"
 )
-d = decision(head)
 with (
     mock_patch.object(gate, "api", return_value=[]),
     mock_patch.object(gate, "gh") as gh,
@@ -89,7 +90,11 @@ with (
     mock_patch.object(gate.subprocess, "run") as merge,
 ):
     merge.return_value.returncode = 0
-    gate.apply("fixture/shared", d, "2", False, config | {"label_policy": ([], set())})
-    assert gh.call_args.args[0][-1] == "commit_id=" + head
+    labels = {"label_policy": ([], set())}
+    gate.apply("fixture/shared", decision(head), "2", False, config | labels)
+    merge.assert_not_called()
+    gh.assert_not_called()
+    gate.apply("fixture/shared", decision(head, [review]), "2", False, config | labels)
+    gh.assert_not_called()
     assert merge.call_args.args[0][-2:] == ["--match-head-commit", head]
 print("Dependency merge eligibility and review boundaries passed.")
