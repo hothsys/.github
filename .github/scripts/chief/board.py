@@ -310,8 +310,13 @@ def has_spec_signal(issue):
         # GraphQL normally returns the Bot login without the [bot] suffix.
         if login.removesuffix("[bot]") == "admiral-worlock":
             notice = TRIAGE_ASSIGNMENT_NOTICE.fullmatch(body.rstrip("\r\n"))
-            if kind == "Bot" and notice and notice[1].lower() in assignees:
-                return True
+            if kind == "Bot":
+                from chief.triage_recovery import ready_notice
+
+                if (notice and notice[1].lower() in assignees) or ready_notice(
+                    body, issue.get("number"), assignees
+                ):
+                    return True
         elif kind == "User" and not login.endswith("[bot]") and login not in assignees:
             return True
     return False

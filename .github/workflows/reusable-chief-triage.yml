@@ -318,13 +318,17 @@ jobs:
       - name: Fall back to the default assignee when every model is down
         # Triage falls back, never fails: when every model failed on a transient
         # error, assign the default (mindfazer) so the issue is never left unowned.
-        # An outage is not the same as unclear. No comment is posted.
+        # An outage is not the same as unclear. Record the verified fallback, not a spec notice.
         if: needs.triage.result == 'failure' && needs.triage.outputs.models_down == 'true'
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
         run: |
           N=${{ github.event.issue.number }}
-          gh issue edit "$N" --add-assignee mindfazer
+          owned=$(gh issue view "$N" --repo "$GITHUB_REPOSITORY" --json assignees --jq '.assignees | length')
+          if [ "$owned" = 0 ]; then
+            gh issue edit "$N" --repo "$GITHUB_REPOSITORY" --add-assignee mindfazer
+            python3 .chief-src/.github/scripts/chief.py triage-recovery record "$N"
+          fi
       - name: Verify the triage landed on the event issue
         # Runs even after a failed model run, so it also checks the fallback's assignment.
         if: always() && needs.triage.outputs.skip != 'true'

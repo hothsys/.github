@@ -22,5 +22,6 @@ REGISTRY = {
     "policy": "chief.policy:run",
     "priority": "chief.priority:run",
     "react": "chief.react:run",
+    "triage-recovery": "chief.triage_recovery:run",
     "unblock": "chief.unblock:run",
 }
