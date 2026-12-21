@@ -1,6 +1,8 @@
 """Offline current-head CI replay tests. No network or mutation of real GitHub."""
 from copy import deepcopy
 from base64 import b64encode
+from contextlib import redirect_stdout
+from io import StringIO
 import importlib.util
 from pathlib import Path
 import shutil
@@ -33,7 +35,7 @@ class Fake:
                    'draft':False,'labels':[],'base':{'ref':'main','sha':BASE,'repo':REPO_INFO},'user':{'login':'VetchTheSpy'}}
         self.run = {'id':RUN,'workflow_id':33,'path':'.github/workflows/tests.yml','name':'Tests',
                     'head_repository':REPO_INFO,'repository':REPO_INFO,'event':'pull_request','head_sha':HEAD,
-                    'head_branch':'topic','run_attempt':1,'status':'completed','conclusion':'failure','triggering_actor':{'login':'dependabot[bot]'}}
+                    'head_branch':'topic','run_attempt':1,'status':'completed','conclusion':'failure','triggering_actor':{'login':'dependabot[bot]'},'updated_at':'2026-12-18T00:09:00Z'}
         self.comments, self.calls, self.labels = [], [], []
         self.multi, self.other, self.race, self.fail = False, 'success', False, False
         self.diff = False
@@ -51,6 +53,11 @@ class Fake:
         if path == f'actions/runs/{RUN}':return deepcopy(self.run)
         if path == f'pulls/{NUM}':return deepcopy(self.pr)
         if path == f'issues/{NUM}':return {**deepcopy(self.pr),'pull_request':{'url':'x'}}
+        if path == f'issues/comments/{100}':
+            return deepcopy(self.comments[0])
+        if path == f'actions/runs/{RUN}/attempts/{self.run["run_attempt"]}/jobs?per_page=100':
+            jobs = self.rows('expected/jobs')
+            return {'total_count':len(jobs),'jobs':jobs}
         if path.startswith('contents/'):
             data = b'tests' if not self.diff or path.endswith(BASE) else b'modified'
             return {'type':'file','encoding':'base64','size':len(data),'content':b64encode(data).decode()}
@@ -73,13 +80,17 @@ class Fake:
         raise AssertionError(path)
 
     def comment(self,number,body):
-        rec = {'id':100+len(self.comments),'user':{'login':r.BOT},'body':body}
+        rec = {'id':100+len(self.comments),'user':{'id':333,'login':r.BOT},'body':body,
+               'issue_url':f'https://api.github.com/{self.root}/issues/{number}',
+               'created_at':'2026-12-18T00:10:00Z'}
         self.comments.append(rec)
         if self.race:self.pr['head']['sha']=BASE
         return deepcopy(rec)
 
     def edit(self,ident,body):
-        next(x for x in self.comments if x['id']==ident)['body']=body
+        record = next(x for x in self.comments if x['id']==ident)
+        record['body'] = body
+        return deepcopy(record)
 
     def start(self,ident, *, failed=False):
         self.calls.append(('failed', ident) if failed else ident)
@@ -109,7 +120,7 @@ class Retry(unittest.TestCase):
         self.g = self.graph_patch.start()
         self.addCleanup(patch.stopall)
 
-    def test_auto_counts_then_two_admiral_attempts_then_owner_even_for_capacity(self):
+    def test_ordinary_failure_retries_still_work_after_first_capacity_retry(self):
         f=Fake(capacity=True)
         f.multi=True  # Successful sibling, no downstream jobs.
         self.assertIn('would auto',r.handle(f,f.event(),'completed',dry=True))
@@ -117,7 +128,7 @@ class Retry(unittest.TestCase):
         r.handle(f,f.event(),'completed')
         r.handle(f,f.event(),'completed')
         self.assertEqual(f.calls,[JOB])
-        f.complete(2)
+        f.complete(2, kind='failure')
         r.handle(f,command(),'comment')
         r.handle(f,command(),'comment')
         self.assertEqual(f.calls,[JOB,JOB+1])
@@ -149,8 +160,8 @@ class Retry(unittest.TestCase):
         r.handle(f, command('VetchTheSpy'), 'comment', expected=NUM)
         r.reconcile(f, NUM, False)
         r.handle(f, f.event(), 'completed', expected=NUM)
-        self.assertEqual(f.calls, [JOB, JOB + 1])
-        self.assertEqual(set(r.ledger(f, NUM, HEAD)), {'auto', 'one'})
+        self.assertEqual(f.calls, [JOB])
+        self.assertEqual(set(r.ledger(f, NUM, HEAD)), {'auto'})
 
     def test_ordinary_failed_job_after_agent_retry(self):
         f=Fake()
@@ -197,8 +208,8 @@ class Retry(unittest.TestCase):
         self.assertEqual(f.calls,[('failed',RUN)])
         f.complete(2)
         r.handle(f,command(pair=(RUN,10000)),'comment')
-        self.assertEqual(f.calls,[('failed',RUN),10000])
-        self.assertIn('slot=one',f.comments[-1]['body'])
+        self.assertEqual(f.calls,[('failed',RUN)])
+        self.assertIn('slot=auto',f.comments[-1]['body'])
 
     def test_sweep_isolates_each_failed_run_and_reports_nonzero_condition(self):
         f=Fake()
@@ -265,6 +276,78 @@ class Retry(unittest.TestCase):
         with self.assertRaises(RuntimeError):r.handle(f,command(),'comment')
         r.handle(f,command(),'comment');self.assertEqual(f.calls,[JOB+1])
 
+    def test_ambiguous_capacity_post_is_read_back_once_and_cannot_spend_another_try(self):
+        f = Fake(capacity=True)
+
+        def accepted(ident, *, failed=False):
+            f.calls.append(ident)
+            f.complete(2,kind='capacity')
+            f.run.update(status='queued',updated_at='2026-12-18T00:10:01Z',triggering_actor={'login':r.BOT,'id':333})
+            raise r.RetryResponseUnclear
+
+        f.start = accepted
+        self.assertIn('stage=confirmation result=accepted',r.handle(f,f.event(),'completed'))
+        self.assertEqual(r.ledger(f,NUM,HEAD)['auto'][3],'accepted')
+        f.complete(2,kind='capacity')
+        r.handle(f,command('VetchTheSpy'),'comment')
+        r.handle(f,f.event(),'completed')
+        r.reconcile(f,NUM,False)
+        self.assertEqual(f.calls,[JOB])
+
+    def test_unclear_post_with_missing_or_unrelated_state_does_not_consume_another_request(self):
+        for kind in ('absent','head','job','job-id','run','actor','attempt','reservation','time','page'):
+            with self.subTest(kind=kind):
+                f = Fake(capacity=True)
+                real_get = f.get
+                def accepted(ident, *, failed=False):
+                    f.calls.append(ident)
+                    if kind != 'absent':
+                        f.complete(2,kind='capacity')
+                        f.run.update(status='queued',updated_at='2026-12-18T00:10:01Z',triggering_actor={'login':r.BOT,'id':333})
+                    if kind == 'head':
+                        f.pr['head']['sha'] = BASE
+                    if kind == 'run':
+                        f.run['workflow_id'] = 99
+                    if kind == 'actor':
+                        f.run['triggering_actor']['id'] = 999
+                    if kind == 'attempt':
+                        f.run['run_attempt'] = 3
+                    if kind == 'time':
+                        f.run['updated_at'] = '2026-12-18T00:08:59Z'
+                    if kind == 'reservation':
+                        f.comments[0]['issue_url'] += '0'
+                    raise r.RetryResponseUnclear
+                def get(path):
+                    result = real_get(path)
+                    if '/jobs?' in path:
+                        if kind == 'job':
+                            result['jobs'][0]['name'] = 'unrelated'
+                        if kind == 'job-id':
+                            result['jobs'][0]['id'] = JOB
+                        if kind == 'page':
+                            result['total_count'] += 1
+                    return result
+                f.get = get
+                f.start = accepted
+                with self.assertRaisesRegex(r.RetryProblem,'stage=request result=unresolved'):
+                    r.handle(f,f.event(),'completed')
+                self.assertEqual(r.ledger(f,NUM,HEAD)['auto'][3],'reserved')
+                self.assertEqual(f.calls,[JOB])
+
+    def test_reservation_confirmation_and_discovery_diagnostics_never_echo_errors(self):
+        for method, stage in (('comment','reservation'), ('edit','confirmation')):
+            with self.subTest(stage=stage):
+                f = Fake(capacity=True)
+                with patch.object(f,method,side_effect=RuntimeError('unexpected external details')):
+                    with self.assertRaisesRegex(r.RetryProblem,f'stage={stage} result=unresolved') as hit:
+                        r.handle(f,f.event(),'completed')
+                self.assertNotIn('external details',str(hit.exception))
+                self.assertEqual(f.calls,[JOB] if stage == 'confirmation' else [])
+        stream = StringIO()
+        with patch.object(r,'execute',side_effect=r.RetryProblem('discovery')), redirect_stdout(stream):
+            self.assertEqual(r.main(),1)
+        self.assertIn('stage=discovery result=unresolved',stream.getvalue())
+
     def test_configured_aliases_replace_fixed_usernames(self):
         with patch.dict(r.os.environ, {'INSTINCT_LOGIN':' ReviewBot  ', 'MUSE_LOGIN':' NewPeer '}, clear=True):
             api = r.GitHub(REPO)
@@ -326,11 +409,31 @@ class PublicScope(unittest.TestCase):
                 r.json.dumps(self.repo), r.json.dumps({**self.repo, 'private': True}),
             ]) as gh:
                 api.require_public()  # Valid when the job started.
-                with self.assertRaisesRegex(ValueError, 'not verified public'):
+                with self.assertRaisesRegex((ValueError, r.RetryProblem), 'not verified public|stage=evidence'):
                     write()
                 self.assertEqual(gh.call_args_list, [unittest.mock.call(api.root)] * 2)
-        with patch.object(r, 'gh', side_effect=[r.json.dumps(self.repo), 'HTTP/2 201']):
+        with (
+            patch.object(r, 'gh', return_value=r.json.dumps(self.repo)),
+            patch.object(r.subprocess, 'run', return_value=r.subprocess.CompletedProcess([], 0, 'HTTP/2 201', '')) as post,
+        ):
             api.start(JOB)
+            post.assert_called_once()
+
+    def test_request_refusal_and_ambiguous_statuses_do_not_echo_response_text(self):
+        api = r.GitHub(REPO, 75)
+        for status in ('403','422','503'):
+            with (
+                self.subTest(status=status),
+                patch.object(r,'gh',return_value=r.json.dumps(self.repo)),
+                patch.object(r.subprocess,'run',return_value=r.subprocess.CompletedProcess([],1,f'HTTP/2 {status}\nprivate body','private stderr')) as post,
+            ):
+                error = r.RetryProblem if status == '403' else r.RetryResponseUnclear
+                with self.assertRaises(error) as hit:
+                    api.start(JOB)
+                self.assertNotIn('private',str(hit.exception))
+                if status == '403':
+                    self.assertIn('stage=request result=refused',str(hit.exception))
+                post.assert_called_once()
 
     def test_route_guards_match_for_all_entry_points_and_legacy_complement(self):
         if not shutil.which('ruby'):
