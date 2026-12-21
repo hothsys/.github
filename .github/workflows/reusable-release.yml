@@ -24,6 +24,10 @@ on:
         description: 'electron attaches installers as-is; zip packs the paths into one zip'
         type: string
         required: true
+      install-guide-url:
+        description: 'Optional HTTPS link to the app-maintained installation guide for Electron releases'
+        type: string
+        default: ''
       build-command:
         description: 'Rebuild fallback when no tested artifact exists; empty fails the release instead'
         type: string
@@ -127,6 +131,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           APP_KIND: ${{ inputs.app-kind }}
+          INSTALL_GUIDE_URL: ${{ inputs.install-guide-url }}
         run: |
           set -e
           notes="$(mktemp)"
@@ -135,9 +140,15 @@ jobs:
               echo "> These assets were rebuilt on the tag, not reused from a tested build run."
               echo
             fi
-            if [ "$APP_KIND" = electron ]; then
-              echo "Unsigned build: on first launch, right-click the app and choose Open."
-              echo
+            if [ "$APP_KIND" = electron ] && [ -n "$INSTALL_GUIDE_URL" ]; then
+              case "$INSTALL_GUIDE_URL" in
+                https://?*) ;;
+                *) echo "::error::install-guide-url must be an HTTPS URL" >&2; exit 1 ;;
+              esac
+              case "$INSTALL_GUIDE_URL" in
+                *[[:space:]\<\>]*) echo "::error::install-guide-url must not contain spaces or angle brackets" >&2; exit 1 ;;
+              esac
+              printf 'Installation: [see the app install guide](<%s>)\n\n' "$INSTALL_GUIDE_URL"
             fi
           } > "$notes"
           # Preserve existing notes on a rerun (#570): read the body first,
