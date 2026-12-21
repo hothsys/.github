@@ -127,7 +127,11 @@ fi
 # needs-human. An outage fallback assigns the same default in the workflow.
 if [ "$needs" = 0 ] && [ "$assigned" = 0 ] && [ "$owned" = 0 ]; then
   echo "::error::triage reply for #$num has no ASSIGN line and no question; assigning the default (mindfazer)"
-  gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee mindfazer >/dev/null || echo "::warning::could not assign mindfazer"
+  if gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-assignee mindfazer >/dev/null; then
+    python3 "$(dirname "$0")/chief.py" triage-recovery record "$num" || echo "::warning::could not record incomplete triage"
+  else
+    echo "::warning::could not assign mindfazer"
+  fi
   exit 1
 fi
 exit 0

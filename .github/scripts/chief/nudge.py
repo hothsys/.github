@@ -62,14 +62,20 @@ def public_page(url):
         return json.loads(raw), ",".join(res.headers.get_all("Link", []))
 
 
-def ready_url(after=None):
-    params = dict(READY_QUERY)
+def ready_url(after=None, *, lane="Ready"):
+    params = lane_query(lane)
     if after:
         params["after"] = after
     return PROJECT_URL + "/items?" + urllib.parse.urlencode(params)
 
 
-def next_ready_cursor(link):
+def lane_query(lane):
+    if lane not in {"Ready", "Backlog"}:
+        raise ValueError("unsupported public board lane")
+    return {**READY_QUERY, "q": f"status:{lane} is:open"}
+
+
+def next_ready_cursor(link, *, lane="Ready"):
     matches = re.findall(r'<([^>]+)>;\s*rel="next"', link)
     if not matches and 'rel="next"' not in link:
         return None
@@ -84,15 +90,16 @@ def next_ready_cursor(link):
         raise ValueError("unexpected Ready collection")
     args = urllib.parse.parse_qs(parsed.query, strict_parsing=True)
     after = args.pop("after", [])
-    if args != {k: [v] for k, v in READY_QUERY.items()} or len(after) != 1:
+    if args != {k: [v] for k, v in lane_query(lane).items()} or len(after) != 1:
         raise ValueError("Ready filter changed during pagination")
     if not re.fullmatch(r"[A-Za-z0-9_=+/-]{1,256}", after[0]):
         raise ValueError("invalid Ready cursor")
     return after[0]
 
 
-def ready_for_repo(repo, read=public_page):
-    """Return a complete set of exact open issue node IDs in this repo's Ready lane."""
+def ready_for_repo(repo, read=public_page, *, lane="Ready"):
+    """Return complete open issue node IDs for this repo and the requested lane."""
+    lane_query(lane)
     if not REPO_NAME.fullmatch(repo) or repo.lower() in EXCLUDED_REPOS:
         return set()
     repo_api = "https://api.github.com/repos/" + repo
@@ -108,7 +115,7 @@ def ready_for_repo(repo, read=public_page):
     ready, seen_items, seen_cursors = set(), set(), set()
     cursor = None
     for _ in range(4):
-        rows, link = read(ready_url(cursor))
+        rows, link = read(ready_url(cursor, lane=lane))
         if not isinstance(rows, list) or len(rows) > 100:
             raise ValueError("invalid Ready page")
         for row in rows:
@@ -139,7 +146,7 @@ def ready_for_repo(repo, read=public_page):
             ):
                 raise ValueError("unverified Ready issue")
             ready.add(node_id)
-        cursor = next_ready_cursor(link)
+        cursor = next_ready_cursor(link, lane=lane)
         if cursor is None:
             if len(rows) == 100 and not link:
                 raise ValueError("full Ready page without pagination metadata")
