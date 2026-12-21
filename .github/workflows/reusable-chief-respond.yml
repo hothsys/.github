@@ -217,25 +217,38 @@ jobs:
         if: steps.guard.outputs.ok == 'true'
         run: echo '.chief-src/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
 
-      - uses: actions/cache@v6
-        id: opencode-cache
+      # Only the archive is cached. Verify it on every run before extracting a fresh executable.
+      - uses: actions/cache/restore@v6
+        if: steps.guard.outputs.ok == 'true'
+        id: opencode-archive
         with:
-          path: ~/.opencode/bin
-          key: opencode-${{ runner.os }}-${{ runner.arch }}-1.19.6
-      - name: Install opencode (pinned and checksummed)
-        if: steps.guard.outputs.ok == 'true' && steps.opencode-cache.outputs.cache-hit != 'true'
+          path: ${{ runner.temp }}/chief-opencode/opencode.tar.gz
+          key: opencode-archive-v1-${{ runner.os }}-${{ runner.arch }}-1.19.6
+      - name: Install opencode from the verified archive
+        if: steps.guard.outputs.ok == 'true'
+        shell: bash
         run: |
           case "$(uname -m)" in
             x86_64) asset=opencode-linux-x64.tar.gz; sha=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057 ;;
             aarch64|arm64) asset=opencode-linux-arm64.tar.gz; sha=5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac ;;
             *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
           esac
-          curl -fsSL -o /tmp/opencode.tar.gz "https://github.com/sst/opencode/releases/download/v1.19.6/$asset"
-          echo "$sha  /tmp/opencode.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.opencode/bin"
-          tar -xzf /tmp/opencode.tar.gz -C "$HOME/.opencode/bin"
-      - name: Put opencode on PATH (cache restores skip the install step)
-        run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          archive="$RUNNER_TEMP/chief-opencode/opencode.tar.gz"
+          if [[ ! -f "$archive" ]]; then
+            mkdir -p "$(dirname "$archive")"
+            curl -fsSL -o "$archive" "https://github.com/sst/opencode/releases/download/v1.19.6/$asset"
+          fi
+          printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+          bin_dir="$(mktemp -d "$RUNNER_TEMP/chief-opencode-bin.XXXXXX")"
+          tar -xzf "$archive" -C "$bin_dir"
+          test -x "$bin_dir/opencode"
+          printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v6
+        if: steps.guard.outputs.ok == 'true' && steps.opencode-archive.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/chief-opencode/opencode.tar.gz
+          key: opencode-archive-v1-${{ runner.os }}-${{ runner.arch }}-1.19.6
       # The live free-model list, ordered by CHIEF_MODEL_PREFERRED then context
       # length, minus models on a cooldown recorded by an earlier chief run.
       - name: Pick the model list
