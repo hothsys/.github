@@ -14,6 +14,30 @@ T='2026-12-17T12:00:00Z'
 def c(who, time, text, **extra):
     return {'user':{'login':who},'created_at':time,'body':text,**extra}
 
+LATER = '2026-12-17T14:12:00Z'
+ISSUE = 'https://github.com/hothsys/.github/issues/689'
+PR = 'https://github.com/hothsys/.github/pull/689'
+RECOMMENDATION = 'Use the named build artifact first. Rebuild only after it expires.'
+
+
+def source(url=ISSUE, body=ASK, at=T):
+    return c('hgosalia', at, body, html_url=url, node_id='source', updated_at=LATER)
+
+
+def answer(url=ISSUE, at=LATER, who='one'):
+    return c(who, at, f'{RECOMMENDATION} [Original ask]({url})', node_id='reply')
+
+
+def rendered(url=ISSUE):
+    return f'<p>{RECOMMENDATION} <a href="{url}">Original ask</a></p>'
+
+
+def snapshot(original, reply, html_text=None, **source_fields):
+    return patch.object(o, 'linked_snapshot', return_value=(
+        {'body': original['body'], 'lastEditedAt': None, **source_fields},
+        {'body': reply['body'], 'bodyHTML': html_text if html_text is not None else rendered(original['html_url'])},
+    ))
+
 
 class Obligation(unittest.TestCase):
     def test_only_real_work_resets_action_item(self):
@@ -25,6 +49,121 @@ class Obligation(unittest.TestCase):
         self.assertIsNone(o.outstanding_ask(first,[status,again,link],[],{'one'}))
         other=c('hgosalia','2026-12-17T18:00:00Z','## Action Items\nNone')
         self.assertIsNone(o.outstanding_ask(first,[other],[],{'one'}))
+
+    def test_actual_sweep_clears_exact_issue_body_link_before_first_nudge(self):
+        first = source()
+        linked = answer()
+
+        class Fake:
+            agents = {'one'}
+            def __init__(self, answers):
+                self.comments = answers[:]
+                self.posts = []
+            def get(self, path):
+                return {**first, 'number': 689, 'state': 'open', 'labels': []}
+            def rows(self, path):
+                return self.comments
+            def comment(self, n, body):
+                self.posts.append(body)
+
+        plain = Fake([c('one', LATER, RECOMMENDATION)])
+        with_link = Fake([linked])
+        with snapshot(first, linked) as check, patch.object(o, 'red_obligation', return_value=None), patch.object(o, 'branchless_obligation', return_value=None):
+            o.sweep(plain, 689, now=o.moment('2026-12-17T15:00:00Z'))
+            o.sweep(with_link, 689, now=o.moment('2026-12-17T15:00:00Z'))
+        self.assertEqual(len(plain.posts), 1)
+        self.assertEqual(with_link.posts, [])
+        check.assert_called_once_with('source', 'reply')
+
+    def test_matches_exact_comment_on_issue_or_pr_and_not_another_anchor(self):
+        for base in (ISSUE, PR):
+            for suffix in ('issuecomment-321', 'pullrequestreview-321') if base == PR else ('issuecomment-321',):
+                with self.subTest(base=base, suffix=suffix):
+                    first = source(base, body='Context only.')
+                    original = source(f'{base}#{suffix}')
+                    right = answer(original['html_url'])
+                    wrong = answer(f'{base}#issuecomment-789')
+                    thread = answer(base)
+                    with snapshot(original, right) as check:
+                        self.assertIsNotNone(o.outstanding_ask(first, [original, wrong, thread], [], {'one'}))
+                        check.assert_not_called()
+                        self.assertIsNone(o.outstanding_ask(first, [original, right], [], {'one'}))
+                        check.assert_called_once_with('source', 'reply')
+
+    def test_wrong_person_or_non_later_reply_does_not_need_snapshot(self):
+        first = source()
+        with patch.object(o, 'linked_snapshot') as check:
+            for item in (answer(who='two'), answer(at=T), answer(at='2026-12-17T11:20:00Z')):
+                with self.subTest(item=item):
+                    self.assertIsNotNone(o.outstanding_ask(first, [item], [], {'one', 'two'}))
+            check.assert_not_called()
+
+    def test_ambiguous_link_in_one_source_does_not_clear(self):
+        linked = answer()
+        for extra in ('- [ ] @one: Another ask.', '- [ ] @two: Another ask.', '- [ ] Do a thing.'):
+            with self.subTest(extra=extra), patch.object(o, 'linked_snapshot') as check:
+                first = source(body=f'{ASK}\n{extra}')
+                self.assertIsNotNone(o.outstanding_ask(first, [linked], [], {'one', 'two'}))
+                check.assert_not_called()
+
+    def test_link_only_quote_code_wrong_href_and_edited_source_stay_open(self):
+        first, linked = source(), answer()
+        for text in (
+            f'<blockquote>{rendered()}</blockquote><p>Unrelated prose.</p>',
+            f'<pre>{rendered()}</pre><p>Unrelated prose.</p>',
+            f'<h2>Action Items</h2><p><a href="{ISSUE}">Original ask</a></p>',
+            rendered(f'{ISSUE}#issuecomment-321'),
+        ):
+            with self.subTest(text=text), snapshot(first, linked, text):
+                self.assertIsNotNone(o.outstanding_ask(first, [linked], [], {'one'}))
+        for fields in ({'lastEditedAt': T}, {'body': 'Concurrent source edit.'}):
+            with self.subTest(fields=fields), snapshot(first, linked, **fields):
+                self.assertIsNotNone(o.outstanding_ask(first, [linked], [], {'one'}))
+
+    def test_link_answers_original_even_when_reply_opens_its_own_ask(self):
+        first = source()
+        reply = answer()
+        reply['body'] += '\n\nWould you check the fallback?\n## Action Items\n- [ ] @two: Verify the fallback.'
+        with snapshot(first, reply):
+            self.assertEqual(o.outstanding_ask(first, [reply], [], {'one', 'two'})[:2], (o.moment(LATER), 'two'))
+
+    def test_repeating_same_ask_keeps_original_anchor_and_clock(self):
+        first = source()
+        same = source(f'{ISSUE}#issuecomment-745', at='2026-12-17T13:00:00Z')
+        linked = answer()
+        with snapshot(first, linked) as check:
+            self.assertIsNone(o.outstanding_ask(first, [same, linked], [], {'one'}))
+            check.assert_called_once_with('source', 'reply')
+        wrong = answer(same['html_url'])
+        with snapshot(first, wrong, rendered(same['html_url'])) as check:
+            pending = o.outstanding_ask(first, [same, wrong], [], {'one'})
+            self.assertIsNotNone(pending)
+            self.assertEqual(pending[0], o.moment(T))
+            check.assert_called_once()
+
+    def test_current_pr_url_is_not_legacy_evidence_regardless_of_punctuation_or_case(self):
+        current = source(PR)
+        for ref in (f'`{PR}`', f'{PR}:', PR.upper()):
+            with self.subTest(ref=ref):
+                reply = c('one', LATER, f'Context for {ref}', node_id='reply')
+                with snapshot(current, reply, f'<p><code>{ref}</code></p>'):
+                    self.assertIsNotNone(o.outstanding_ask(current, [reply], [], {'one'}))
+        distinct_pr = c('one', LATER, f'Work is in {PR}3.')
+        self.assertIsNone(o.outstanding_ask(current, [distinct_pr], [], {'one'}))
+
+    def test_existing_completion_commit_run_review_and_blocker_evidence(self):
+        first = source(PR)
+        for text in (
+            'Use https://github.com/hothsys/.github/pull/123',
+            'Use https://github.com/hothsys/.github/commit/123abcd',
+            'Check https://github.com/hothsys/.github/actions/runs/123',
+            'Verified the test suite.',
+            'Still blocked on the prerequisite.',
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(o.outstanding_ask(first, [c('one', LATER, text)], [], {'one'}))
+        for state in ('APPROVED', 'CHANGES_REQUESTED'):
+            self.assertIsNone(o.outstanding_ask(first, [], [c('one', LATER, '', state=state)], {'one'}))
 
     def test_allowed_clock_and_rungs(self):
         self.assertEqual(o.working_hours(o.moment('2026-12-17T23:00:00Z'),o.moment('2026-12-18T14:00:00Z')),5)

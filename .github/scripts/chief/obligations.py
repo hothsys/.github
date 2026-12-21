@@ -4,9 +4,11 @@ No model. Same per-thread lock as the retry controller. Existing idle reminders
 still cover routine Ready issues; the ladder covers owed Action Items and red CI.
 """
 
+import json
 import re
 from datetime import datetime, time, timedelta, timezone
 from hashlib import sha256
+from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -14,6 +16,7 @@ BOT = "admiral-worlock[bot]"
 BOSS = "hgosalia"
 MARK = re.compile(r"<!-- stage4-obligation key=([0-9a-f]{64}) rung=([123]) -->")
 ACTION = re.compile(r"^\s*[-*]\s+\[ \]\s+@([\w-]+)\s*:?[ \t]+(.+?)\s*$")
+OPEN_ITEM = re.compile(r"^\s*[-*+]\s+\[ \]\s+")
 HEADING = re.compile(r"^\s*#{1,6}\s+action items\s*$", re.I)
 ANY_HEADING = re.compile(r"^\s*#{1,6}\s+")
 BLOCKER = re.compile(
@@ -43,8 +46,8 @@ def working_hours(start, end):
     return total / 3600
 
 
-def parse_actions(body):
-    result = None
+def action_details(body):
+    result, count = None, 0
     inside, fence = False, False
     for line in (body or "").splitlines():
         if line.strip().startswith("```"):
@@ -57,9 +60,113 @@ def parse_actions(body):
             continue
         if ANY_HEADING.match(line):
             inside = False
-        if inside and (match := ACTION.fullmatch(line)):
-            result[match[1].casefold()] = " ".join(match[2].split())
-    return result
+        if inside and OPEN_ITEM.match(line):
+            count += 1
+            if match := ACTION.fullmatch(line):
+                result[match[1].casefold()] = " ".join(match[2].split())
+    return result, count
+
+
+def parse_actions(body):
+    return action_details(body)[0]
+
+
+class ReplyLinks(HTMLParser):
+    """Use GitHub's rendered links, not URLs copied into quotes, code, or labels."""
+
+    excluded = ("blockquote", "pre", "code", "h1", "h2", "h3", "h4", "h5", "h6")
+
+    def __init__(self):
+        super().__init__()
+        self.ignored = self.in_link = 0
+        self.links = set()
+        self.prose = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.excluded:
+            self.ignored += 1
+        if tag == "a":
+            self.in_link += 1
+            if not self.ignored:
+                self.links.add(dict(attrs).get("href"))
+
+    def handle_endtag(self, tag):
+        if tag in self.excluded:
+            self.ignored = max(0, self.ignored - 1)
+        if tag == "a":
+            self.in_link = max(0, self.in_link - 1)
+
+    def handle_data(self, data):
+        if not self.ignored and not self.in_link and any(ch.isalnum() for ch in data):
+            self.prose = True
+
+
+ASK_SNAPSHOT = """query($source:ID!,$reply:ID!){
+  source:node(id:$source){... on Comment{body lastEditedAt}}
+  reply:node(id:$reply){... on Comment{body bodyHTML}}
+}"""
+
+
+def linked_answer(issue, source, item):
+    url, thread = source.get("html_url"), issue.get("html_url")
+    body = item.get("body") or ""
+    if not url or not thread or url not in body:
+        return False
+    if url != thread and not re.fullmatch(
+        re.escape(thread) + r"#(?:issuecomment|pullrequestreview)-[1-9]\d*", url
+    ):
+        return False
+    if action_details(source.get("body"))[1] != 1:
+        return False
+    source_id, item_id = source.get("node_id"), item.get("node_id")
+    if not source_id or not item_id:
+        return False
+    original, reply = linked_snapshot(source_id, item_id)
+    if (
+        original.get("body") != source.get("body")
+        or "lastEditedAt" not in original
+        or original["lastEditedAt"] is not None
+        or reply.get("body") != body
+        or not isinstance(reply.get("bodyHTML"), str)
+    ):
+        return False
+    links = ReplyLinks()
+    links.feed(reply["bodyHTML"])
+    return links.prose and url in links.links
+
+
+def linked_snapshot(source_id, item_id):
+    # REST updated_at also changes when an issue gets a comment or label. The
+    # exact body snapshot and its edit time are needed to trust a mutable link.
+    from rerun import gh
+
+    result = json.loads(
+        gh(
+            "graphql",
+            "-f",
+            f"query={ASK_SNAPSHOT}",
+            "-f",
+            f"source={source_id}",
+            "-f",
+            f"reply={item_id}",
+        )
+    )
+    if result.get("errors"):
+        raise RuntimeError("could not verify the linked Action Item")
+    return result["data"]["source"] or {}, result["data"]["reply"] or {}
+
+
+def legacy_evidence(issue, item):
+    if item.get("state") in {"APPROVED", "CHANGES_REQUESTED"}:
+        return True
+    body = item.get("body") or ""
+    # A PR discussion anchor points to a comment or review, not a landed-work receipt.
+    body = re.sub(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+#[^\s)\]>,]+", "", body, flags=re.I)
+    # The current PR is where the ask lives, not proof that work landed in a PR.
+    thread = issue.get("html_url") or ""
+    if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", thread):
+        body = re.sub(re.escape(thread) + r"(?!\d)", "", body, flags=re.I)
+    return bool(CLEAR.search(body) or BLOCKER.search(body))
 
 
 def key_for(*parts):
@@ -83,28 +190,24 @@ def outstanding_ask(issue, comments, reviews, agents):
             # Only the latest Action Items from each requester count. Repeating
             # the same ask cannot restart the clock.
             current = seen.get(who, {})
-            seen[who] = {
-                target: (
-                    text,
-                    current[target][1]
-                    if target in current and text.casefold() == current[target][0].casefold()
-                    else when,
-                )
-                for target, text in asks.items()
-            }
+            next_asks = {}
+            for target, text in asks.items():
+                old = current.get(target)
+                if old and text.casefold() == old[0].casefold():
+                    next_asks[target] = old
+                else:
+                    next_asks[target] = (text, when, item)
+            seen[who] = next_asks
     candidates = []
     for requester, asks in seen.items():
         if BOSS in asks:
             continue
-        for target, (text, since) in asks.items():
+        for target, (text, since, source) in asks.items():
             if target not in agents or requester == target:
                 continue
             later = [item for at, item in by_author.get(target, []) if at > since]
-            if any(
-                item.get("state") in {"APPROVED", "CHANGES_REQUESTED"}
-                or CLEAR.search(item.get("body") or "")
-                or BLOCKER.search(item.get("body") or "")
-                for item in later
+            if any(legacy_evidence(issue, item) for item in later) or any(
+                linked_answer(issue, source, item) for item in later
             ):
                 continue
             candidates.append(
