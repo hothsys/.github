@@ -376,6 +376,51 @@ def bump_from_patches(entries):
     return best if seen else None
 
 
+def npm_lockfile_size_for_bump(pr, files, lines):
+    """Count all but modified npm lockfiles when complete file stats match the PR."""
+    entries = pr.get("_patches")
+    if not isinstance(entries, list) or len(entries) != len(files) or len(set(files)) != len(files):
+        return lines
+    totals = (pr.get("additions"), pr.get("deletions"))
+    if any(type(n) is not int or n < 0 for n in totals):
+        return lines
+    seen = set()
+    added = removed = npm_lines = 0
+    for row in entries:
+        name = row.get("filename")
+        counts = (row.get("additions"), row.get("deletions"))
+        if (
+            name not in files
+            or name in seen
+            or row.get("status") != "modified"
+            or row.get("previous_filename")
+            or any(type(n) is not int or n < 0 for n in counts)
+        ):
+            return lines
+        seen.add(name)
+        added += counts[0]
+        removed += counts[1]
+        if name.rsplit("/", 1)[-1] == "package-lock.json":
+            npm_lines += sum(counts)
+    return lines - npm_lines if (added, removed) == totals else lines
+
+
+def npm_size_medium_label_is_computed(events, bot):
+    """Do not let the size exception override an owner-applied or unknown label."""
+    latest = None
+    for row in events or []:
+        if (row.get("label") or {}).get("name") == "risk:medium" and row.get("event") in (
+            "labeled",
+            "unlabeled",
+        ):
+            latest = row
+    return bool(
+        latest
+        and latest.get("event") == "labeled"
+        and (latest.get("actor") or {}).get("login") == bot
+    )
+
+
 def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
     author = pr["user"]["login"]
     dep_bot = author in DEPENDENCY_BOTS
@@ -392,10 +437,21 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and "labeled risk:medium" not in risk_reasons
         and files
         and len(files) <= LOW_MAX_FILES
-        and lines <= LOW_MAX_LINES
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
     ):
-        risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
+        size = lines
+        if (
+            lines > LOW_MAX_LINES
+            and author == "dependabot[bot]"
+            and verified
+            and bump in ("patch", "minor")
+            and ("risk:medium" not in labels or pr.get("_npm_size_computed_medium") is True)
+        ):
+            size = npm_lockfile_size_for_bump(pr, files, lines)
+        if size <= LOW_MAX_LINES:
+            risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
+            if lines > LOW_MAX_LINES:
+                risk_reasons.append(f"{size} changed lines for sizing, excluding npm lockfile lines")
     dependency_auto_merge = (
         dep_bot
         and verified
@@ -1077,11 +1133,25 @@ def collect(repo, number, cfg):
     entries = api(f"repos/{repo}/pulls/{number:d}/files?per_page=100", paginate=True)
     files = [f["filename"] for f in entries]
     if pr["user"]["login"] in DEPENDENCY_BOTS:
-        pr["_patches"] = [{"filename": f["filename"], "patch": f.get("patch")} for f in entries]
+        pr["_patches"] = entries
         commits = api(f"repos/{repo}/pulls/{number:d}/commits?per_page=100", paginate=True)
         pr["_verified_dependency_head"] = verified_dependency_head(pr, commits)
         if len(files) != pr.get("changed_files"):
             pr["_verified_dependency_head"] = None
+        lines = pr.get("additions", 0) + pr.get("deletions", 0)
+        if (
+            pr["user"]["login"] == "dependabot[bot]"
+            and pr["_verified_dependency_head"]
+            and LOW_MAX_LINES < lines <= TOO_BIG
+            and any(label["name"] == "risk:medium" for label in pr.get("labels", []))
+            and bump_from_patches(entries) in ("patch", "minor")
+            and npm_lockfile_size_for_bump(pr, files, lines) <= LOW_MAX_LINES
+        ):
+            try:
+                events = api(f"repos/{repo}/issues/{number:d}/events?per_page=100", paginate=True)
+            except (OSError, RuntimeError):
+                events = None
+            pr["_npm_size_computed_medium"] = npm_size_medium_label_is_computed(events, cfg["bot"])
     reviews = api(f"repos/{repo}/pulls/{number:d}/reviews?per_page=100", paginate=True)
     owner, name = repo.split("/")
     q = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}"
