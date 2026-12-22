@@ -483,6 +483,11 @@ check(
     ),
     None,
 )
+check("an outside lane directive never directs", b.lane_override([cm("@admiral-worlock lane Ready", "outsider")]), None)
+check("a trusted lane directive directs", b.lane_override([cm("@admiral-worlock lane Ready", "mindfazer")]), "Ready")
+check("outside None does not clear a Boss wait", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] @hgosalia: decide"), ("outsider", "## Action Items\nNone")]), True)
+check("trusted None clears a Boss wait", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] @hgosalia: decide"), ("VetchTheSpy", "## Action Items\nNone")]), False)
+check("lane shortcut cannot override needs-human", b.lane_for_issue(issue(assignees=1, labels=["needs-human"], comments=["@admiral-worlock lane Ready"]), set()), "Blocked")
 check(
     "a forced lane beats the computed one",
     b.lane_for_issue(

@@ -66,6 +66,11 @@ def gql(query, **v):
 
 
 BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
+TRUSTED_LOGINS = {
+    x.strip().lower()
+    for x in os.environ.get("TRUSTED_LOGINS", f"{BOSS},mindfazer,VetchTheSpy").split(",")
+    if x.strip()
+}
 STATE = os.environ.get("CHIEF_BOARD_STATE", "/tmp/chief-board-state.json")
 COOLDOWN = 3600  # a move back to the previous lane waits this long
 FLIP_CAP = 3  # lane moves per 24h before the card holds its lane
@@ -163,8 +168,9 @@ def lane_override(comments):
     for c in comments:
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        # Bot comments never direct. A marker quoted by a human is just text.
-        if not login or login.endswith("[bot]"):
+        # Only trusted accounts direct. Bot comments never do, and a marker
+        # quoted by a human is just text.
+        if login.lower() not in TRUSTED_LOGINS or NUDGE_MARK in body:
             continue
         for m in LANE_OVERRIDE_RE.finditer(body):
             forced = LANE_BY_WORD.get(m.group(1).lower())
@@ -197,12 +203,13 @@ def boss_line_is_open_item(line):
     return not PRIORITY_ONLY_RE.match(line.strip())
 
 
-def boss_has_action_item(bodies):
-    """True when the latest non-empty Action Items block names the Boss as the owner of an open item.
-    bodies run oldest to newest. A comment with no block, an empty block, or one of our own nudges says nothing
-    about the Boss, so it does not clear an open item. A block that has content but no Boss item (for example
-    'None') does clear it. A line that only asks for a priority call is not an open item."""
-    for body in reversed(bodies):
+def boss_has_action_item(entries):
+    """True when the latest trusted non-empty Action Items block names the Boss on an open item.
+    entries run oldest to newest as (login, body). Only trusted accounts can set or clear
+    an owner wait; an outside block (for example 'None') is ignored entirely."""
+    for login, body in reversed(entries):
+        if (login or "").lower() not in TRUSTED_LOGINS:
+            continue
         if not body or NUDGE_MARK in body:
             continue
         block = action_block(body)
@@ -326,11 +333,16 @@ def has_spec_signal(issue):
 def lane_for_issue(issue, branches, open_nums=frozenset(), *, ignore_blockers=False):
     if issue["state"] != "OPEN":
         return "Done"
-    bodies = [issue.get("body")] + [c.get("body") for c in issue["comments"]["nodes"]]
+    bodies = [((issue.get("author") or {}).get("login"), issue.get("body"))] + [
+        ((c.get("author") or {}).get("login"), c.get("body"))
+        for c in issue["comments"]["nodes"]
+    ]
+    names = {lbl["name"] for lbl in issue["labels"]["nodes"]}
     override = lane_override(issue["comments"]["nodes"])
     if override and not (ignore_blockers and override == "Blocked"):
+        if not ignore_blockers and "needs-human" in names and override != "Blocked":
+            return "Blocked"
         return override
-    names = {lbl["name"] for lbl in issue["labels"]["nodes"]}
     if (
         not ignore_blockers
         and "digest" not in names
