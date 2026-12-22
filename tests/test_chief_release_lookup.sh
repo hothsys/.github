@@ -21,10 +21,23 @@ SHA=1111111111111111111111111111111111111111
 OTHER=2222222222222222222222222222222222222222
 pick() { printf '%s' "$2" | bash "$SCRIPT" --pick-run "$1"; }
 
-check "exact headSha match wins" "$(pick "$SHA" '[{"databaseId":7,"headSha":"'$OTHER'"},{"databaseId":9,"headSha":"'$SHA'"}]')" 9
-check "newest matching run wins (list is newest first)" "$(pick "$SHA" '[{"databaseId":9,"headSha":"'$SHA'"},{"databaseId":7,"headSha":"'$SHA'"}]')" 9
-check "no match prints nothing" "$(pick "$SHA" '[{"databaseId":7,"headSha":"'$OTHER'"}]')" ""
+check "exact headSha match wins" "$(pick "$SHA" '[{"databaseId":7,"headSha":"'$OTHER'","event":"push"},{"databaseId":9,"headSha":"'$SHA'","event":"push"}]')" 9
+check "newest matching run wins (list is newest first)" "$(pick "$SHA" '[{"databaseId":9,"headSha":"'$SHA'","event":"push"},{"databaseId":7,"headSha":"'$SHA'","event":"push"}]')" 9
+check "no match prints nothing" "$(pick "$SHA" '[{"databaseId":7,"headSha":"'$OTHER'","event":"push"}]')" ""
 check "empty run list prints nothing" "$(pick "$SHA" '[]')" ""
+check "pull request run never supplies the artifact" "$(pick "$SHA" '[{"databaseId":9,"headSha":"'$SHA'","event":"pull_request"}]')" ""
+check "push run wins over a newer pull request run" "$(pick "$SHA" '[{"databaseId":11,"headSha":"'$SHA'","event":"pull_request"},{"databaseId":9,"headSha":"'$SHA'","event":"push"}]')" 9
+
+# Only a tagged commit that is part of main may publish (#700).
+on_main() { if printf '%s' "$2" | bash "$SCRIPT" --check-on-main "$1" >/dev/null 2>&1; then got=0; else got=1; fi; check "$3" "$got" "$4"; }
+on_main "$SHA" '{"status":"identical","merge_base_commit":{"sha":"'$SHA'"}}' "tag on the main tip passes" 0
+on_main "$SHA" '{"status":"behind","merge_base_commit":{"sha":"'$SHA'"}}' "tag on an older main commit passes" 0
+on_main "$SHA" '{"status":"ahead","merge_base_commit":{"sha":"'$OTHER'"}}' "unmerged branch tag is refused" 1
+on_main "$SHA" '{"status":"diverged","merge_base_commit":{"sha":"'$OTHER'"}}' "diverged tag is refused" 1
+on_main "$SHA" '{"status":"behind","merge_base_commit":{"sha":"'$OTHER'"}}' "merge base mismatch is refused" 1
+on_main "$SHA" '{"status":"behind"}' "missing merge base is refused" 1
+on_main "$SHA" '{"message":"forbidden"}' "error payload is refused" 1
+on_main "$SHA" '' "empty comparison is refused" 1
 
 TMP_OUTPUT=$(mktemp)
 trap 'rm -f "$TMP_OUTPUT"' EXIT

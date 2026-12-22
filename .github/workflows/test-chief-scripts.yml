@@ -1,6 +1,10 @@
 name: Chief script tests
 on:
   pull_request:
+  # After each merge too (#704): two PRs that pass alone can break
+  # combined, and the tag promotion waits on this run.
+  push:
+    branches: [main]
   workflow_dispatch:
 jobs:
   test:

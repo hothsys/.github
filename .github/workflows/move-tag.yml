@@ -20,9 +20,10 @@ env:
 jobs:
   move-tag:
     if: github.ref == 'refs/heads/main'
-    timeout-minutes: 10
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     permissions:
+      actions: read # wait for this commit's push checks before promoting
       contents: write
     concurrency:
       group: move-active-major-tag
@@ -45,6 +46,33 @@ jobs:
             echo 'Only the active major tag can be moved.' >&2
             exit 1
           fi
+
+      # Promote only once this commit's push checks pass (#704), so a
+      # broken merge never reaches every repo through the shared tag.
+      # Scoped to runs the push to main triggered: check runs for a main
+      # commit keep appearing from scheduled and dispatched work, so
+      # waiting on all of them would never settle. The helper excludes
+      # this run and the approval-gated deploy run, and requires the
+      # script tests and lints to have registered and passed. This runs
+      # on manual dispatch too, and before the write token is minted.
+      - name: Wait for green push checks on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 40); do
+            counts=$(gh api --method GET --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs" \
+              -f head_sha="$GITHUB_SHA" -f event=push -F per_page=100 \
+              | bash .github/scripts/push-checks-status.sh)
+            read -r pending failed total missing <<< "$counts"
+            echo "attempt $i: $total push checks, $pending pending, $failed failed, $missing expected not green yet"
+            [ "$failed" -gt 0 ] && { echo "Push checks failed on $GITHUB_SHA; not promoting the tag."; exit 1; }
+            [ "$total" -gt 0 ] && [ "$pending" -eq 0 ] && [ "$missing" -eq 0 ] && exit 0
+            sleep 30
+          done
+          echo "Push checks still pending after 20 minutes; not promoting the tag."
+          exit 1
 
       - id: chief
         uses: actions/create-github-app-token@v3

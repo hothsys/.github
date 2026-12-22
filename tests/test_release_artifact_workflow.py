@@ -60,8 +60,8 @@ esac
             "sha": SHA,
         }
 
-    def lookup(self, payload, *, api_status=0, matches=True, run_status=0):
-        runs = [{"databaseId": 123, "headSha": SHA}] if matches else []
+    def lookup(self, payload, *, api_status=0, matches=True, run_status=0, event="push"):
+        runs = [{"databaseId": 123, "headSha": SHA, "event": event}] if matches else []
         _, script = step("Find the tested build and its live artifact")
         return self.run_shell(
             script,
@@ -129,6 +129,29 @@ esac
         self.assertIn("build run 123 is missing or expired", result.stdout)
         self.assertIn("sets no build-command", result.stdout)
         self.assertFalse((self.work / "environment").exists())
+
+    def test_pull_request_build_is_not_reused(self):
+        # A successful pull request run for the tag commit does not count
+        # (#700); the lookup reports no build, as if it were absent.
+        result = self.fallback(
+            self.lookup("unused", event="pull_request"), 'printf "fixture rebuild\\n"'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"no successful build run for {SHA}", result.stdout)
+        self.assertIn("--event push", WORKFLOW)
+        self.assertIn("--json databaseId,headSha,event", WORKFLOW)
+
+    def test_release_gates_and_token_handling(self):
+        # The tagged commit must be on main before anything is chosen or
+        # published, and checkout must not leave a write token on disk
+        # for a rebuild that installs outside packages (#700, #705).
+        validate, _ = step("Validate the tag and resolve its commit")
+        self.assertIn("compare/main...$sha", validate)
+        self.assertIn("--check-on-main", validate)
+        self.assertEqual(WORKFLOW.count("persist-credentials: false"), 2)
+        rebuild, _ = step("Rebuild when no tested artifact exists")
+        self.assertNotIn("GH_TOKEN", rebuild)
+        self.assertNotIn("github.token", rebuild)
 
     def test_no_build_retains_the_existing_fallback(self):
         result = self.fallback(self.lookup("unused", matches=False), 'printf "fixture rebuild\\n"')

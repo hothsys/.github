@@ -1,10 +1,14 @@
 name: Release app (reusable)
 # Shared release for the hothsys apps (#376). Thin callers carry the tag-push
-# trigger and pass their build artifact name and paths; this job reuses the
-# artifact from the tag commit's latest successful build run, so what was
-# tested is what ships. When no successful run or live artifact exists for the
-# tag SHA, the caller's build-command rebuilds as a fallback, and the release
-# notes say so loudly. contents: write lives only here.
+# trigger and pass their build artifact name and paths. The release stops
+# unless the tagged commit is part of main (#700), and this job reuses the
+# artifact from the tag commit's latest successful push build run, never a
+# pull request run, so what was tested is what ships. When no successful
+# push run or live artifact exists for the tag SHA, the caller's
+# build-command rebuilds as a fallback, and the release notes say so loudly.
+# Checkout does not persist credentials (#705), so a rebuild that installs
+# outside packages runs with no saved write token on disk; steps that call
+# the API pass the token explicitly. contents: write lives only here.
 on:
   workflow_call:
     inputs:
@@ -48,19 +52,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
+          persist-credentials: false
       # This reusable's own scripts, from the ref the caller pinned.
       - uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .release-src
+          persist-credentials: false
 
       - name: Validate the tag and resolve its commit
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
           bash .release-src/.github/scripts/chief-release-lookup.sh --check-tag "$TAG"
-          echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_ENV"
+          sha=$(git rev-parse "$TAG^{commit}")
+          # Only reviewed main publishes (#700): stop unless the tagged
+          # commit is part of main. The compare response is checked by
+          # the helper, and any failure here stops the release.
+          gh api "repos/{owner}/{repo}/compare/main...$sha" \
+            | bash .release-src/.github/scripts/chief-release-lookup.sh --check-on-main "$sha"
+          echo "sha=$sha" >> "$GITHUB_ENV"
 
       - name: Find the tested build and its live artifact
         id: lookup
@@ -71,8 +85,12 @@ jobs:
           set -euo pipefail
           # sha is set via GITHUB_ENV in the previous step
           # shellcheck disable=SC2154
-          run_id=$(gh run list --commit "$sha" --workflow build.yml --status success --limit 20 \
-            --json databaseId,headSha \
+          # Push builds only (#700): a pull request run for the same
+          # commit never supplies the published artifact. The helper
+          # checks the event again on the listing it reads.
+          run_id=$(gh run list --commit "$sha" --workflow build.yml --status success \
+            --event push --limit 20 \
+            --json databaseId,headSha,event \
             | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-run "$sha")
           artifact_id=''
           reason=no-build

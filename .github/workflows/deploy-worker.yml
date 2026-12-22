@@ -37,8 +37,10 @@ jobs:
           for i in $(seq 1 20); do
             # Check runs, not the combined-status endpoint: that endpoint never includes
             # Actions check runs, so it read pending forever. This workflow's own "deploy"
-            # check run is in progress, so it is excluded.
-            counts=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --jq '[.check_runs[] | select(.name != "deploy")] | "\([.[] | select(.status != "completed")] | length) \([.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")] | length) \(length)"')
+            # check run is in progress, so it is excluded. The "move-tag" run is excluded
+            # too: tag promotion waits on the push checks itself (#704), and it is not a
+            # code check for the worker.
+            counts=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --jq '[.check_runs[] | select(.name != "deploy" and .name != "move-tag")] | "\([.[] | select(.status != "completed")] | length) \([.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")] | length) \(length)"')
             read -r pending failed total <<< "$counts"
             echo "attempt $i: $total checks, $pending pending, $failed failed"
             [ "$failed" -gt 0 ] && { echo "Checks failed on $GITHUB_SHA; not deploying."; exit 1; }
