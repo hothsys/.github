@@ -113,6 +113,22 @@ check("branchless nudge asks for work or a blocker", "Push a branch or state the
 check("branchless nudge stays visible to the board activity report", n.nudge_text("mindfazer", 4, dcfg, True).splitlines()[1].startswith("No branch or PR yet after about 4 hours. @mindfazer, start"), True)
 check("Vetch branchless Ready wait is 3h", n.decide_nudge(issue(["VetchTheSpy"], False), now, ago(4), None, dict(dcfg, no_branch_idle=3.0))[0], "VetchTheSpy")
 check("ordinary reviews retain Vetch's extra time", n.decide_nudge(pr, now, ago(4), None, dcfg), None)
+check("PR repeat before three hours skips", n.decide_nudge(pr, now, ago(10), ago(2.99), dcfg), None)
+check("PR repeat after three hours still targets agent reviewer", n.decide_nudge(pr, now, ago(3), ago(3), dcfg), ("VetchTheSpy", 3.0))
+check("PR activity resets the repeat idle clock", n.decide_nudge(pr, now, ago(2), ago(6), dcfg), None)
+check("issue with branch keeps the 24h repeat cooldown", n.decide_nudge(issue(["mindfazer"], True), now, ago(10), ago(3), dcfg), None)
+for label in ("needs-human", "no-chief"):
+    check(f"PR repeat still skips {label}", n.decide_nudge(dict(pr, labels=[{"name": label}]), now, ago(10), ago(4), dcfg), None)
+check("draft PR still skips repeat", n.decide_nudge(dict(pr, draft=True), now, ago(10), ago(4), dcfg), None)
+check("no human gets a reminder", n.targets_for(dict(pr, user={"login": "hgosalia"}, requested_reviewers=[]), cfg), [])
+pr30 = dict(pr, number=30)
+check("PR repeat skips a human-only review queue", n.pr_repeat_blocked(dict(pr30, requested_reviewers=[{"login": "hgosalia"}]), [], set(), dcfg), True)
+check("PR repeat skips a trusted open owner action", n.pr_repeat_blocked(dict(pr30, body=boss_item["body"]), [], set(), dcfg), True)
+block = {"user": {"login": "mindfazer"}, "body": "Blocked by #31"}
+check("PR repeat skips a verified open blocker", n.pr_repeat_blocked(pr30, [block], {30, 31}, dcfg), True)
+check("closed blocker does not prevent a PR repeat", n.pr_repeat_blocked(pr30, [block], {30}, dcfg), False)
+check("outside comment cannot block repeat reminders", n.pr_repeat_blocked(pr30, [dict(block, user={"login": "outsider"})], {30, 31}, dcfg), False)
+
 # Exercise the whole nudge run with inert offline fixtures before any posting.
 from unittest.mock import patch
 import subprocess

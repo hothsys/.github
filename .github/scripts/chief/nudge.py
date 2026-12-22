@@ -9,7 +9,8 @@ restart the clock; explicit blocker declarations do. Keep the existing exclusion
 For a PR, prefer requested agent reviewers, or else an agent author. Muse keeps its extra idle time for
 existing PR and branched issue reminders.
 A nudge is a plain reminder. It is NOT an order, and it never pre-approves anything.
-At most one nudge per item per COOLDOWN_HOURS, decided by comparing timestamps of our own earlier nudges.
+Repeat idle PR reminders after three hours; issues retain COOLDOWN_HOURS.
+The first reminder thresholds are independent of the repeat cooldown.
 
 Environment: GH_TOKEN, PR_NUDGE_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
 MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (3), NO_BRANCH_MAX (5). Flag: --dry-run
@@ -27,6 +28,7 @@ import urllib.parse
 import urllib.request
 
 MARK = "<!-- admiral-worlock-nudge -->"
+PR_REPEAT_HOURS = 3
 BRANCH = re.compile(r"^[a-z]+/(?:#|issue-)?(\d+)-")
 
 PROJECT_URL = "https://api.github.com/orgs/hothsys/projectsV2/2"
@@ -157,9 +159,8 @@ def ready_for_repo(repo, read=public_page, *, lane="Ready"):
     raise ValueError("Ready pagination exceeded the page budget")
 
 
-def waiting_on_boss(item, comments):
-    """True when the latest non-empty Action Items block names the Boss: the ball is with him, not the assignee.
-    Shares the rule with the board (chief-board.py) so the two never disagree."""
+def load_board_rules():
+    """Use the existing trusted owner-action and dependency rules."""
     import importlib.util
     import pathlib
 
@@ -168,9 +169,34 @@ def waiting_on_boss(item, comments):
     )  # sibling in the chief package
     board = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(board)
+    return board
+
+
+def waiting_on_boss(item, comments, board=None):
+    """True when the latest trusted Action Items block leaves work with the owner."""
+    board = board or load_board_rules()
     entries = [((item.get("user") or {}).get("login"), item.get("body"))]
     entries += [((c.get("user") or {}).get("login"), c.get("body")) for c in comments]
     return board.boss_has_action_item(entries)
+
+
+def pr_repeat_blocked(item, comments, open_numbers, cfg):
+    """Do not speed up reminders when no agent can move this PR."""
+    reviewers = item.get("requested_reviewers", [])
+    if reviewers and not any(r["login"] in (cfg["instinct"], cfg["muse"]) for r in reviewers):
+        return True
+    board = load_board_rules()
+    if waiting_on_boss(item, comments, board):
+        return True
+    trusted = [
+        c
+        for c in [item, *comments]
+        if ((c.get("user") or {}).get("login") or "").lower() in board.TRUSTED_LOGINS
+    ]
+    return bool(
+        set().union(*(board.blocker_refs(c.get("body")) for c in trusted))
+        & (open_numbers - {item["number"]})
+    )
 
 
 def parse_ts(s):
@@ -234,12 +260,16 @@ def decide_nudge(item, now, last_act, last_nudge_ts, cfg):
     targets = targets_for(item, cfg)
     if not targets:
         return None
-    if last_nudge_ts is not None and hours_between(now, last_nudge_ts) < cfg["cooldown"]:
+    pr_repeat = item.get("is_pr") and last_nudge_ts is not None
+    cooldown = PR_REPEAT_HOURS if pr_repeat else cfg["cooldown"]
+    if last_nudge_ts is not None and hours_between(now, last_nudge_ts) < cooldown:
         return None
     idle = hours_between(now, last_act)
     for login in targets:
         need = cfg["idle"] + (cfg["muse_extra"] if login == cfg["muse"] else 0)
-        if not item.get("is_pr") and not item.get("has_branch"):
+        if pr_repeat:
+            need = PR_REPEAT_HOURS
+        elif not item.get("is_pr") and not item.get("has_branch"):
             need = cfg.get("no_branch_idle", 3.0)
         if idle >= need:
             return login, idle
@@ -355,10 +385,13 @@ def main():
         for b in api_list(f"repos/{repo}/branches?per_page=100")
         if (m := BRANCH.match(b["name"]))
     }
+    open_numbers = set()
     for i in api_list(f"repos/{repo}/issues?state=open&per_page=100"):
+        open_numbers.add(i["number"])
         if "pull_request" not in i and i.get("assignees"):
             items.append(dict(i, is_pr=False, has_branch=i["number"] in branches))
     for p in api_list(f"repos/{repo}/pulls?state=open&per_page=100"):
+        open_numbers.add(p["number"])
         if p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo:
             items.append(dict(p, is_pr=True))
     ready = set()
@@ -396,8 +429,13 @@ def main():
             act = last_activity(
                 item["created_at"], comments, reviews, commits, cfg["bot"], assignees
             )
-            res = decide_nudge(item, now, act, last_nudge(comments, cfg["bot"]), cfg)
-            if not res:
+            previous = last_nudge(comments, cfg["bot"])
+            res = decide_nudge(item, now, act, previous, cfg)
+            if not res or (
+                item["is_pr"]
+                and previous is not None
+                and pr_repeat_blocked(item, comments, open_numbers, cfg)
+            ):
                 continue
             login, idle = res
             reviewer = item["is_pr"] and any(
