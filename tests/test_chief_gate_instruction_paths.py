@@ -17,6 +17,8 @@ def check(name, a, b):
 check("root AGENTS.md is high", g.risk_of(["AGENTS.md"], 5, [], [])[0], "high")
 check("nested AGENTS.md is high", g.risk_of(["docs/AGENTS.md"], 5, [], [])[0], "high")
 check(".github AGENTS.md stays high", g.risk_of([".github/AGENTS.md"], 5, [], [])[0], "high")
+for path in ["CLAUDE.md","docs/CLAUDE.md","GEMINI.md",".github/muse-instructions.md","muse-instructions.md",".cursorrules"]:
+    check(path+" is high", g.risk_of([path], 5, [], [])[0], "high")
 check("README stays low", g.risk_of(["README.md"], 5, [], [])[0], "low")
 check("docs stay low", g.risk_of(["docs/usage.md"], 5, [], [])[0], "low")
 check("application code stays medium", g.risk_of(["app/main.py"], 50, [], [])[0], "medium")
