@@ -6,11 +6,20 @@
 #       Exit 0 when TAG is a semver release tag (v1.2.3), else exit 1 with a
 #       clear message on stderr.
 #
+#   chief-release-lookup.sh --check-on-main SHA
+#       Read the compare response for main...SHA on stdin. Exit 0 only when
+#       SHA is identical to or behind main and is the merge base, which is
+#       exactly the tagged commit being part of main. Anything else, or
+#       malformed data, exits nonzero so the release stops.
+#
 #   chief-release-lookup.sh --pick-run SHA
-#       Read `gh run list --json databaseId,headSha` output on stdin and print
-#       the databaseId of the first run whose headSha is exactly SHA (the list
-#       comes newest first). Prints nothing when no run matches: a tag can
-#       point at a commit whose only runs are older or failed.
+#       Read `gh run list --json databaseId,headSha,event,headBranch` output
+#       on stdin and print the databaseId of the first push-to-main run
+#       whose headSha is exactly SHA (the list comes newest first). Pull
+#       request runs never count, and neither do tag pushes or other
+#       branch pushes for the same commit: only the reviewed main build
+#       supplies the published artifact. Prints nothing when no main push
+#       run matches.
 #
 #   chief-release-lookup.sh --pick-artifact NAME
 #       Read the successful run's artifact pages on stdin. Print the exact live
@@ -27,6 +36,27 @@ case "$mode" in
     echo "tag '$tag' is not a semver release tag (want v1.2.3 shape); refusing to release" >&2
     exit 1
     ;;
+  --check-on-main)
+    sha="${2:-}"
+    if [ -z "$sha" ]; then
+      echo "usage: chief-release-lookup.sh --check-on-main SHA" >&2
+      exit 2
+    fi
+    jq -sr --arg sha "$sha" '
+      if length != 1 or (.[0] | type != "object")
+          or (.[0].status | type != "string")
+          or (.[0].merge_base_commit | type != "object")
+          or (.[0].merge_base_commit.sha | type != "string") then
+        error("invalid main comparison")
+      elif (.[0].status == "identical" or .[0].status == "behind")
+          and .[0].merge_base_commit.sha == $sha then
+        empty
+      elif .[0].status == "ahead" or .[0].status == "diverged"
+          or .[0].status == "identical" or .[0].status == "behind" then
+        error("tagged commit is not on main; refusing to release")
+      else error("invalid main comparison") end
+    '
+    ;;
   --pick-run)
     sha="${2:-}"
     if [ -z "$sha" ]; then
@@ -35,10 +65,12 @@ case "$mode" in
     fi
     jq -sr --arg sha "$sha" '
       if length != 1 or (.[0] | type != "array") then error("invalid build-run listing")
-      elif any(.[0][]; type != "object" or (.headSha | type != "string")) then
+      elif any(.[0][]; type != "object" or (.headSha | type != "string")
+          or (.event | type != "string")
+          or (.headBranch | type != "string")) then
         error("invalid build-run record")
       else
-        [.[0][] | select(.headSha == $sha)]
+        [.[0][] | select(.headSha == $sha and .event == "push" and .headBranch == "main")]
         | if length == 0 then empty
           elif (.[0].databaseId | type == "number" and . > 0 and floor == .) then
             .[0].databaseId
@@ -77,7 +109,7 @@ case "$mode" in
     '
     ;;
   *)
-    echo "usage: chief-release-lookup.sh --check-tag TAG | --pick-run SHA | --pick-artifact NAME" >&2
+    echo "usage: chief-release-lookup.sh --check-tag TAG | --check-on-main SHA | --pick-run SHA | --pick-artifact NAME" >&2
     exit 2
     ;;
 esac
