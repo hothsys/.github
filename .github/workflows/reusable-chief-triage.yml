@@ -197,7 +197,7 @@ jobs:
             # bash -e would end the step on a non-zero timeout (124); capture the code instead so the
             # next model runs and the failed attempt is recorded.
             rc=0
-            config="$(jq -cn --arg model "$m" --arg charter "$CHIEF_CHARTER" '{small_model: $model, instructions: [$charter]}')"
+            config="$(jq -cn --arg model "$m" --arg charter "$CHIEF_CHARTER" '{small_model: $model, instructions: [$charter], permission: {"*": "deny", read: {"*": "allow", "*.env": "deny", "*.env.*": "deny"}, bash: {"*": "deny", "gh issue view *": "allow", "gh issue list *": "allow", "gh pr view *": "allow", "gh pr list *": "allow", "*--jq*": "deny", "*--template*": "deny", "*--web*": "deny", "* -q*": "deny", "* -t*": "deny", "*>*": "deny", "*<*": "deny", "*|*": "deny", "*;*": "deny", "*&&*": "deny", "*$(*": "deny", "*`*": "deny"}}}')"
             OPENCODE_CONFIG_CONTENT="$config" timeout 300 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
             if [ "$rc" -eq 124 ]; then
               echo "Time budget (300s) exhausted on $m; cooling it and trying the next model."

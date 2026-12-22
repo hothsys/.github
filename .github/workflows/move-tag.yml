@@ -80,6 +80,7 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: hothsys
+          repositories: .github
           permission-contents: write
 
       - name: Move the tag to this commit, never backward
