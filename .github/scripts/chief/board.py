@@ -169,8 +169,8 @@ def lane_override(comments):
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
         # Only trusted accounts direct. Bot comments never do, and a marker
-        # quoted by a human is just text.
-        if login.lower() not in TRUSTED_LOGINS or NUDGE_MARK in body:
+        # quoted by a trusted human is just text.
+        if login.lower() not in TRUSTED_LOGINS:
             continue
         for m in LANE_OVERRIDE_RE.finditer(body):
             forced = LANE_BY_WORD.get(m.group(1).lower())
