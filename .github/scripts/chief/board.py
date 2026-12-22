@@ -334,8 +334,7 @@ def lane_for_issue(issue, branches, open_nums=frozenset(), *, ignore_blockers=Fa
     if issue["state"] != "OPEN":
         return "Done"
     bodies = [((issue.get("author") or {}).get("login"), issue.get("body"))] + [
-        ((c.get("author") or {}).get("login"), c.get("body"))
-        for c in issue["comments"]["nodes"]
+        ((c.get("author") or {}).get("login"), c.get("body")) for c in issue["comments"]["nodes"]
     ]
     names = {lbl["name"] for lbl in issue["labels"]["nodes"]}
     override = lane_override(issue["comments"]["nodes"])
