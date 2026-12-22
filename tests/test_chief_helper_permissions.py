@@ -45,8 +45,21 @@ for rel, commands in expected_bash.items():
     check(f"{rel} keeps env files unreadable", '"*.env": "deny"' in text)
     for command in commands:
         check(f"{rel} allows {command}", f'"{command}": "allow"' in text)
+    # Check the model config line itself, not an earlier permission block.
+    config = next(
+        line for line in text.splitlines() if 'permission: {"*": "deny", read:' in line
+    )
     for banned in ("webfetch", "websearch", '"edit": "allow"', "gh api", "curl"):
-        check(f"{rel} does not allow {banned}", f'"{banned}' not in text.split("permission:")[1].split("\n")[0])
+        check(f"{rel} does not allow {banned}", f'"{banned}' not in config)
+    # Output filters can print the job environment, and shell syntax can
+    # chain or redirect past an allowed prefix. Deny rules come after the
+    # allows because the last matching rule wins.
+    for denied in ("*--jq*", "*--template*", "*--web*", "* -q*", "* -t*", "*>*", "*|*", "*;*"):
+        check(f"{rel} denies {denied}", f'"{denied}": "deny"' in config)
+        check(
+            f"{rel} deny {denied} follows the allows",
+            config.rindex('"allow"') < config.index(f'"{denied}": "deny"'),
+        )
 
 # The sweep recovery step keeps its stricter deny-all setting.
 sweep = read(".github/workflows/reusable-chief-sweep.yml")
@@ -68,6 +81,13 @@ check(
 check(
     "board item token keeps org project access",
     "permission-organization-projects: write" in board_item,
+)
+
+move_tag = read(".github/workflows/move-tag.yml")
+check(
+    "move-tag token is limited to this repo",
+    "owner: hothsys\n          repositories: .github\n          permission-contents: write"
+    in move_tag,
 )
 
 # The Worker only starts workflows, so its token asks for Actions write only.
