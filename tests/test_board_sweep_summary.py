@@ -57,7 +57,7 @@ def pull(n, head="abc", reviewers=("mindfazer",)):
 
 
 class BoardSweepSummary(unittest.TestCase):
-    def run_sweep(self, inputs=(), reviews=(), responses=None, done=(), incomplete=False):
+    def run_sweep(self, inputs=(), reviews=(), responses=None, done=(), incomplete=False, remaining=50):
         calls = Counter()
         responses = responses or {}
 
@@ -81,7 +81,7 @@ class BoardSweepSummary(unittest.TestCase):
                     for row in done
                 ]
             if path == "/rate_limit":
-                return {"resources": {"core": {"remaining": 50}}}
+                return {"resources": {"core": {"remaining": remaining}}}
             return responses[path]
 
         return functions["report"](read, "slot", lambda: None), calls
@@ -261,8 +261,65 @@ class BoardSweepSummary(unittest.TestCase):
             out, _ = self.run_sweep(inputs=[item])
             self.assertEqual(out["state"], "partial")
             self.assertIn("No report or checkpoint was published", self.render(out))
+            self.assertIn("No requests were verified in this partial scan", self.render(out))
             self.assertNotIn("Activity sweep complete", self.render(out))
             self.assertNotIn("Fixture", self.render(out))
+
+    def test_discussion_pulls_do_not_spend_review_budget(self):
+        items = [candidate(n, ASK, pr=True) for n in range(1, 8)]
+        out, calls = self.run_sweep(inputs=items)
+        self.assertEqual(out["state"], "complete")
+        self.assertEqual([row["number"] for row in out["items"]], list(range(1, 8)))
+        self.assertFalse(any("/pulls/" in path for path in calls))
+
+    def test_comment_review_ask_reads_discussion_before_current_head(self):
+        ask = ASK.replace("Confirm the fix", "Review the fix")
+        responses = {
+            "/repos/hothsys/example/issues/1/comments": [comment(1, 90, "VetchTheSpy", ask)],
+            "/repos/hothsys/example/pulls/1": pull(1),
+            "/repos/hothsys/example/pulls/1/reviews": [],
+        }
+        out, calls = self.run_sweep(inputs=[candidate(1, comments=1, pr=True)], responses=responses)
+        self.assertEqual(out["items"][0]["anchor"], 90)
+        self.assertEqual(list(calls)[-3:], list(responses))
+
+    def test_review_cap_does_not_hide_verified_discussion(self):
+        pulls = [candidate(n, pr=True) for n in range(2, 8)]
+        responses = {}
+        for n in range(2, 7):
+            responses[f"/repos/hothsys/example/pulls/{n}"] = pull(n)
+            responses[f"/repos/hothsys/example/pulls/{n}/reviews"] = []
+        out, calls = self.run_sweep(inputs=[candidate(1, ASK)], reviews=pulls, responses=responses)
+        self.assertEqual(out["state"], "partial")
+        self.assertEqual([row["number"] for row in out["items"]], list(range(1, 7)))
+        self.assertNotIn("/repos/hothsys/example/pulls/7", calls)
+        self.assertIn("checkpoint not advanced", self.render(out))
+        self.assertIn("https://github.com/hothsys/example/issues/1", self.render(out))
+        self.assertIsNone(functions["build_digest"](out, None, 200))
+
+    def test_discussion_survives_unavailable_exact_head_on_same_pull(self):
+        both = candidate(1, comments=1, pr=True)
+        later = candidate(2, comments=1)
+        responses = {
+            "/repos/hothsys/example/issues/1/comments": [comment(1, 90, "VetchTheSpy", ASK)],
+            "/repos/hothsys/example/issues/2/comments": [comment(2, 91, "VetchTheSpy", ASK)],
+        }
+        out, calls = self.run_sweep(inputs=[both, later], reviews=[both], responses=responses)
+        self.assertEqual(out["state"], "partial")
+        self.assertEqual([row["signals"] for row in out["items"]], [["input"], ["input"]])
+        self.assertEqual(list(calls)[-3:], [*responses, "/repos/hothsys/example/pulls/1"])
+        self.assertIsNone(functions["build_digest"](out, None, 200))
+
+    def test_core_budget_preserves_earlier_verified_requests(self):
+        items = [candidate(1, comments=1), candidate(2, comments=1)]
+        out, calls = self.run_sweep(inputs=items, remaining=1, responses={
+            "/repos/hothsys/example/issues/1/comments": [comment(1, 91, "VetchTheSpy", ASK)],
+        })
+        self.assertEqual(out["state"], "partial")
+        self.assertEqual([row["number"] for row in out["items"]], [1])
+        self.assertNotIn("/repos/hothsys/example/issues/2/comments", calls)
+        self.assertIn("#issuecomment-91", self.render(out))
+        self.assertNotIn("Activity sweep complete", self.render(out))
 
     def test_digest_cutover_partial_and_later_delivery(self):
         import sys
