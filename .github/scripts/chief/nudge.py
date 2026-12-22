@@ -189,11 +189,14 @@ def pr_repeat_blocked(item, comments, open_numbers, cfg):
     if waiting_on_boss(item, comments, board):
         return True
     trusted = [
-        c for c in [item, *comments]
+        c
+        for c in [item, *comments]
         if ((c.get("user") or {}).get("login") or "").lower() in board.TRUSTED_LOGINS
     ]
-    return bool(set().union(*(board.blocker_refs(c.get("body")) for c in trusted))
-                & (open_numbers - {item["number"]}))
+    return bool(
+        set().union(*(board.blocker_refs(c.get("body")) for c in trusted))
+        & (open_numbers - {item["number"]})
+    )
 
 
 def parse_ts(s):
@@ -428,8 +431,11 @@ def main():
             )
             previous = last_nudge(comments, cfg["bot"])
             res = decide_nudge(item, now, act, previous, cfg)
-            if not res or (item["is_pr"] and previous is not None
-                           and pr_repeat_blocked(item, comments, open_numbers, cfg)):
+            if not res or (
+                item["is_pr"]
+                and previous is not None
+                and pr_repeat_blocked(item, comments, open_numbers, cfg)
+            ):
                 continue
             login, idle = res
             reviewer = item["is_pr"] and any(
