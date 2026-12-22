@@ -102,7 +102,13 @@ check(
 check(
     "assigned with only a nudge stays Backlog",
     b.lane_for_issue(
-        issue(assignees=1, comments=["<!-- admiral-worlock-nudge -->\nNo activity"]), set()
+        issue(
+            assignees=1,
+            comments=["<!-- admiral-worlock-nudge -->\nNo activity"],
+            commenters=["admiral-worlock"],
+            commenter_types=["Bot"],
+        ),
+        set()
     ),
     "Backlog",
 )
@@ -466,8 +472,15 @@ check(
     None,
 )
 check(
-    "a nudge never directs",
+    "a marker quoted by a human does not hide their directive",
     b.lane_override([cm("<!-- admiral-worlock-nudge -->\n@admiral-worlock lane Ready")]),
+    "Ready",
+)
+check(
+    "an Admiral nudge never directs",
+    b.lane_override(
+        [cm("<!-- admiral-worlock-nudge -->\n@admiral-worlock lane Ready", "admiral-worlock[bot]")]
+    ),
     None,
 )
 check(

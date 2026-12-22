@@ -286,7 +286,12 @@ def main(dry):
     num = os.environ["DIGEST_ISSUE_NUMBER"]
     # upsert: replace the marked section on the digest issue, or add it
     comments = api(f"repos/{issue_repo}/issues/{num}/comments?per_page=100")
-    mine = [c for c in comments if MARK in (c.get("body") or "")]
+    mine = [
+        c
+        for c in comments
+        if (c.get("user") or {}).get("login") == "admiral-worlock[bot]"
+        and MARK in (c.get("body") or "")
+    ]
     if mine:
         subprocess.run(
             [

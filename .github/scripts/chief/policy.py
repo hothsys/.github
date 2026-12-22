@@ -174,7 +174,13 @@ def audit(repo, policy, dry):
         "App permissions listed above, or say the policy should change."
     )
     issues = api(f"repos/{repo}/issues?state=open&per_page=100", paginate=True) or []
-    mine = [i for i in issues if AUDIT_MARK in (i.get("body") or "") and "pull_request" not in i]
+    mine = [
+        i
+        for i in issues
+        if (i.get("user") or {}).get("login") == "admiral-worlock[bot]"
+        and AUDIT_MARK in (i.get("body") or "")
+        and "pull_request" not in i
+    ]
     if mine:
         api(f"repos/{repo}/issues/{mine[0]['number']}", method="PATCH", fields={"body": body})
         print(f"audit: updated issue #{mine[0]['number']}")
