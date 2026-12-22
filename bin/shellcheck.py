@@ -2,7 +2,9 @@
 """Shellcheck every shell surface in this repo.
 
 Covers scripts/**/*.sh, .github/scripts/**/*.sh and every run: block in
-.github/workflows/*.yml. GitHub expressions (${{ ... }}) are masked before
+.github/workflows/*.yml, and lints the workflow files themselves: valid
+YAML with no duplicate keys, a trigger, and jobs that each either call a
+reusable workflow or run steps on a runner. GitHub expressions (${{ ... }}) are masked before
 shellcheck runs and each extracted block gets a bash shebang, so the findings
 are about our shell, not the Actions expression syntax.
 
@@ -22,6 +24,57 @@ import yaml
 
 EXPR = re.compile(r"\$\{\{.*?\}\}", re.S)
 SEVERITY = "warning"
+
+
+class _NoDuplicates(yaml.SafeLoader):
+    """SafeLoader that refuses duplicate mapping keys instead of keeping the last."""
+
+
+def _mapping(loader, node):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        if key in seen:
+            raise ValueError(f"duplicate key {key!r} at line {key_node.start_mark.line + 1}")
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node)
+
+
+_NoDuplicates.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+
+
+def load_workflow(text: str):
+    return yaml.load(text, Loader=_NoDuplicates)
+
+
+def workflow_problems(doc) -> list:
+    """Structural problems GitHub would reject or silently misread."""
+    if not isinstance(doc, dict):
+        return ["top level is not a mapping"]
+    problems = []
+    if not (doc.get("on") or doc.get(True)):
+        problems.append("no trigger (on:)")
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return [*problems, "no jobs"]
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            problems.append(f"job {name}: not a mapping")
+            continue
+        if "uses" in job:
+            if "steps" in job or "runs-on" in job:
+                problems.append(f"job {name}: reusable call also sets steps or runs-on")
+            continue
+        if "runs-on" not in job:
+            problems.append(f"job {name}: no runs-on and no reusable uses")
+        steps = job.get("steps")
+        if not isinstance(steps, list) or not steps:
+            problems.append(f"job {name}: no steps")
+            continue
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict) or ("run" in step) == ("uses" in step):
+                problems.append(f"job {name} step {i}: needs exactly one of run or uses")
+    return problems
 
 
 def mask(text: str) -> str:
@@ -56,7 +109,15 @@ def main() -> int:
         findings += run_shellcheck(sc, os.path.relpath(sc, root))
     for wf in sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.yml"))):
         with open(wf) as fh:
-            doc = yaml.safe_load(fh)
+            try:
+                doc = load_workflow(fh.read())
+            except (yaml.YAMLError, ValueError) as exc:
+                print(f"--- {os.path.relpath(wf, root)}\n{exc}")
+                findings += 1
+                continue
+        for problem in workflow_problems(doc):
+            print(f"--- {os.path.relpath(wf, root)}\n{problem}")
+            findings += 1
         for job_name, job in ((doc or {}).get("jobs") or {}).items():
             for i, step in enumerate((job or {}).get("steps") or []):
                 body = (step or {}).get("run")

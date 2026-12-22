@@ -54,7 +54,7 @@ class TestMain(unittest.TestCase):
                 f.write("#!/usr/bin/env bash\necho hi\n")
             with open(os.path.join(root, ".github", "workflows", "w.yml"), "w") as f:
                 f.write(
-                    "on: push\njobs:\n  build:\n    steps:\n"
+                    "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
                     "      - run: echo one\n      - uses: actions/checkout@v7\n      - run: echo two\n"
                 )
             calls = []
@@ -73,11 +73,27 @@ class TestMain(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, ".github", "workflows"))
             with open(os.path.join(root, ".github", "workflows", "w.yml"), "w") as f:
-                f.write("on: push\njobs:\n  build:\n    steps:\n      - run: echo one\n")
+                f.write("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo one\n")
             with mock.patch.dict(os.environ, {"GITHUB_WORKSPACE": root}):
                 with mock.patch("subprocess.run", return_value=FakeCompleted(1, "bad")):
                     with mock.patch("builtins.print"):
                         self.assertEqual(sc.main(), 1)
+
+
+class TestWorkflowLint(unittest.TestCase):
+    def test_duplicate_keys_are_refused(self):
+        with self.assertRaises(ValueError):
+            sc.load_workflow("on: push\non: pull_request\njobs: {}\n")
+
+    def test_structural_problems(self):
+        self.assertIn("no trigger (on:)", sc.workflow_problems({"jobs": {"a": {"uses": "x/y@v1"}}}))
+        problems = sc.workflow_problems(
+            {"on": "push", "jobs": {"a": {"steps": [{"run": "echo", "uses": "x/y@v1"}]}}}
+        )
+        self.assertTrue(any("no runs-on" in p for p in problems))
+        self.assertTrue(any("exactly one of run or uses" in p for p in problems))
+        good = {"on": "push", "jobs": {"a": {"runs-on": "ubuntu-latest", "steps": [{"run": "echo"}]}}}
+        self.assertEqual(sc.workflow_problems(good), [])
 
 
 if __name__ == "__main__":

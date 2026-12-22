@@ -5,7 +5,7 @@ name: E2E screenshots (reusable)
 # docs/images). The per-repo capture.js is a thin driver over the shared
 # capture core (#408), which this workflow checks out from hothsys/.github at
 # core-ref and exposes as HOTHSYS_CAPTURE_CORE. Callers carry their own triggers
-# (pull_request + push to main) and pin @v2; v2 moves to the merge commit
+# (pull_request + push to main) and pin @v3; v3 moves to the merge commit
 # after this lands, per move-tag.yml. The check runs on ubuntu-latest only,
 # with a fixed Playwright browser build, per docs/screenshots.md. The check
 # never regenerates images: it compares fresh captures against what is
@@ -49,7 +49,7 @@ on:
       core-ref:
         description: 'Ref of hothsys/.github the shared capture core is checked out at. Match the ref the caller pins this workflow at.'
         type: string
-        default: v2
+        default: v3
 
 jobs:
   e2e-screenshots:

@@ -6,7 +6,7 @@ name: Security audit (reusable)
 # visible; when the repo comes back clean it closes that issue.
 #
 # Callers use the thin security-audit.yml shown in DEVELOPMENT.md, pinned
-# to the floating @v2 tag like the lint caller.
+# to the floating @v3 tag like the lint caller.
 on:
   workflow_call:
 
@@ -25,7 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="2.7.1"
-          curl -sSfL "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64" -o /tmp/osv-scanner
+          curl -fsSL --max-time 60 "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64" -o /tmp/osv-scanner
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  /tmp/osv-scanner" | sha256sum -c -
           chmod +x /tmp/osv-scanner
           /tmp/osv-scanner --version
 

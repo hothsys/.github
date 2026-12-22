@@ -9,6 +9,7 @@ on:
 permissions: {}
 concurrency:
   group: read-only-activity-summary
+  queue: max
   cancel-in-progress: false
 jobs:
   report:

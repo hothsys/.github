@@ -168,6 +168,15 @@ class ReportStep(unittest.TestCase):
         self.assertNotIn("matching Dependabot PR when one exists", body)
 
 
+    def test_daily_scanner_download_is_verified_like_the_pr_one(self):
+        daily = WORKFLOW.read_text()
+        pr = WORKFLOW.with_name("reusable-pr-security-audit.yml").read_text()
+        hashes = lambda text: set(__import__("re").findall(r"\b[0-9a-f]{64}\b", text))
+        self.assertTrue(hashes(daily))
+        self.assertEqual(hashes(daily), hashes(pr))
+        self.assertIn("sha256sum -c -", daily)
+
+
 class AdvisoryScan(unittest.TestCase):
     def run_advisory(self, code, ready="success"):
         workflow = WORKFLOW.with_name("reusable-pr-security-audit.yml").read_text()
