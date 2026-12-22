@@ -1,9 +1,11 @@
-"""Trigger and separation guards for sync-dependabot.yml (#568).
+"""Trigger and separation guards for sync-dependabot.yml (#568, #703, #709).
 
 Stdlib only, like the rest of tests/: the chief script test job installs no
 PyYAML, so these read the workflow as text. They pin the acceptance criteria:
 the renderer is a push trigger, a weekly schedule exists, the schedule runs
-only the read-only drift check, and the drift check cannot write.
+only the read-only drift check, the drift check cannot write, the sync job
+only runs from main, each sync branch is rebuilt fresh from main, and a
+repo that needs no sync PR has any stale sync branch and PR removed.
 """
 
 import os
@@ -51,6 +53,72 @@ class TestSyncDependabotWorkflow(unittest.TestCase):
     def test_schedule_runs_only_the_drift_check(self):
         self.assertIn("github.event_name != 'schedule'", self.sync)
         self.assertIn("github.event_name == 'schedule'", self.drift)
+
+    def test_sync_only_runs_from_main(self):
+        # A manual dispatch from any other ref skips the sync job, so it
+        # never runs that branch's copy of the renderer (#703).
+        self.assertIn("github.ref == 'refs/heads/main'", self.sync)
+
+    def test_sync_branch_is_rebuilt_fresh_from_main(self):
+        # The branch starts from the target repo's main every run, never
+        # from the existing remote sync branch (#709).
+        self.assertIn("fetch -q --depth 1 origin main", self.sync)
+        self.assertIn('git checkout -q -B "chore/dependabot-sync" FETCH_HEAD', self.sync)
+        self.assertNotIn("fetch -q --depth 1 origin chore/dependabot-sync", self.sync)
+        self.assertNotIn('git checkout -q -b "chore/dependabot-sync"', self.sync)
+
+    def test_sync_push_leases_against_the_recorded_remote_tip(self):
+        # Replacing the old sync branch is a leased force push: it fails
+        # rather than clobbering a branch updated since the tip was read.
+        # The same lease covers the absent-branch case (empty expected
+        # value), so there is no unleased plain push.
+        self.assertIn(
+            "ls-remote origin refs/heads/chore/dependabot-sync", self.sync
+        )
+        self.assertIn(
+            '--force-with-lease="refs/heads/chore/dependabot-sync:${remote_sync}"',
+            self.sync,
+        )
+        self.assertNotIn('git push -q origin "chore/dependabot-sync"', self.sync)
+        # A missing main is decided by an exact ref check, so a fetch
+        # failure is a real error, not a skip.
+        self.assertIn("ls-remote origin refs/heads/main", self.sync)
+        self.assertNotIn('if ! git -C "$work" fetch', self.sync)
+
+    def test_no_drift_removes_stale_sync_branch_and_pr(self):
+        # When the config already matches main (or no ecosystem applies),
+        # an existing sync PR must not stay open with stale contents: the
+        # branch is deleted under the same lease, then the PR is closed
+        # or explained. The PR lookup is scoped to this org's branch, so
+        # a fork branch with the same name is never touched.
+        self.assertIn(
+            'origin ":refs/heads/chore/dependabot-sync"', self.sync
+        )
+        self.assertIn('head="hothsys:chore/dependabot-sync"', self.sync)
+        self.assertIn("gh pr close", self.sync)
+        self.assertLess(
+            self.sync.index('origin ":refs/heads/chore/dependabot-sync"'),
+            self.sync.index("gh pr close"),
+        )
+        self.assertNotIn("gh pr close", self.drift)
+
+    def test_render_failure_is_not_no_applicable_ecosystems(self):
+        # A renderer crash fails the sync; it is never read as an empty
+        # render, which would skip the repo and could remove a sync PR.
+        self.assertIn(
+            'if ! python3 "$GITHUB_WORKSPACE/scripts/render-dependabot.py"',
+            self.sync,
+        )
+        self.assertIn("Rendering dependabot config failed", self.sync)
+
+    def test_existing_sync_pr_checked_before_create(self):
+        # An already-open sync PR is found by lookup, so a real
+        # `gh pr create` failure is never masked as "already exists".
+        self.assertNotIn('|| echo "PR already exists', self.sync)
+        self.assertLess(
+            self.sync.index("existing_pr=$(gh api"),
+            self.sync.index("gh pr create"),
+        )
 
     def test_both_jobs_keep_the_enable_gate_and_repo_exclusion(self):
         for section in (self.sync, self.drift):

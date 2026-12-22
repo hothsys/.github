@@ -4,7 +4,11 @@ name: Sync Dependabot configs
 # exist in that repo) and opens a PR when a repo drifts.
 #
 # A push to main that changes the template or the renderer, or a manual
-# dispatch, runs the sync (the write path). The weekly schedule runs a
+# dispatch from main, runs the sync (the write path). Dispatching from any
+# other ref skips the sync job, so it never runs another branch's copy of
+# the renderer. Each sync PR branch is rebuilt fresh from that repo's main,
+# so no earlier commits ride along, and a repo that needs no sync PR has
+# any stale sync branch and PR removed. The weekly schedule runs a
 # separate read-only drift check instead: it re-renders every repo and
 # reports drift, so a repo that gains a manifest or a newly created repo is
 # picked up within a week, but it pushes no branches and opens no PRs.
@@ -27,7 +31,7 @@ on:
 jobs:
   sync:
     timeout-minutes: 10
-    if: vars.DEPENDABOT_SYNC_ENABLED == 'true' && github.event_name != 'schedule'
+    if: vars.DEPENDABOT_SYNC_ENABLED == 'true' && github.event_name != 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,28 +52,63 @@ jobs:
             [ "$repo" = ".github" ] && continue
             work=$(mktemp -d)
             git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/hothsys/${repo}.git" "$work"
+            # Always rebuild the sync branch fresh from main so no earlier
+            # commits ride along in the sync PR. Record the remote sync
+            # branch tip first so the pushes below can lease against it
+            # (an empty lease asserts the branch is still absent) and fail
+            # instead of clobbering a branch updated in the meantime.
+            remote_sync=$(git -C "$work" ls-remote origin refs/heads/chore/dependabot-sync | awk '$2 == "refs/heads/chore/dependabot-sync" {print $1}')
+            main_tip=$(git -C "$work" ls-remote origin refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
+            if [ -z "$main_tip" ]; then
+              echo "No main branch in $repo; skipping"
+              rm -rf "$work"
+              continue
+            fi
+            git -C "$work" fetch -q --depth 1 origin main
             cd "$work"
             git config user.name "hothsys-bot"; git config user.email "bot@hothsys.local"
-            # Base on the remote sync branch when it exists so the push is a fast-forward, never a force.
-            if git fetch -q --depth 1 origin chore/dependabot-sync 2>/dev/null; then
-              git checkout -q -B "chore/dependabot-sync" FETCH_HEAD
-            else
-              git checkout -q -b "chore/dependabot-sync"
-            fi
+            git checkout -q -B "chore/dependabot-sync" FETCH_HEAD
             mkdir -p .github
-            if python3 "$GITHUB_WORKSPACE/scripts/render-dependabot.py" "$GITHUB_WORKSPACE/configs/dependabot.template.yml" "$work" > .github/dependabot.yml.new && [ -s .github/dependabot.yml.new ]; then
-              if ! cmp -s .github/dependabot.yml .github/dependabot.yml.new 2>/dev/null; then
-                mv .github/dependabot.yml.new .github/dependabot.yml
-                git add .github/dependabot.yml
-                git commit -q -m "chore: sync dependabot config from org template"
-                git push -q origin "chore/dependabot-sync"
+            if ! python3 "$GITHUB_WORKSPACE/scripts/render-dependabot.py" "$GITHUB_WORKSPACE/configs/dependabot.template.yml" "$work" > .github/dependabot.yml.new; then
+              echo "::error::Rendering dependabot config failed for $repo"
+              exit 1
+            fi
+            if [ -s .github/dependabot.yml.new ] && ! cmp -s .github/dependabot.yml .github/dependabot.yml.new; then
+              mv .github/dependabot.yml.new .github/dependabot.yml
+              git add .github/dependabot.yml
+              git commit -q -m "chore: sync dependabot config from org template"
+              git push -q --force-with-lease="refs/heads/chore/dependabot-sync:${remote_sync}" origin "chore/dependabot-sync"
+              existing_pr=$(gh api --method GET "repos/hothsys/${repo}/pulls" -f state=open -f base=main -f head="hothsys:chore/dependabot-sync" --jq '.[0].number // empty')
+              if [ -n "$existing_pr" ]; then
+                echo "Sync PR #${existing_pr} already open for $repo; branch updated fresh from main"
+              else
                 gh pr create --repo "hothsys/${repo}" --base main --head "chore/dependabot-sync" \
                   --title "chore: sync dependabot config from org template" \
-                  --body "Regenerated from [configs/dependabot.template.yml](https://github.com/hothsys/.github/blob/main/configs/dependabot.template.yml), filtered to the ecosystems present in this repo." \
-                  || echo "PR already exists for $repo"
+                  --body "Regenerated from [configs/dependabot.template.yml](https://github.com/hothsys/.github/blob/main/configs/dependabot.template.yml), filtered to the ecosystems present in this repo."
               fi
             else
-              echo "No applicable ecosystems in $repo; skipping"
+              if [ -s .github/dependabot.yml.new ]; then
+                echo "$repo already in sync"
+              else
+                echo "No applicable ecosystems in $repo"
+              fi
+              # No sync PR is needed, so an existing sync branch or PR is
+              # stale. Delete the branch first, leased against the tip
+              # recorded above, then close or explain the PR, so a branch
+              # updated in the meantime is never clobbered.
+              if [ -n "$remote_sync" ]; then
+                stale_pr=$(gh api --method GET "repos/hothsys/${repo}/pulls" -f state=open -f base=main -f head="hothsys:chore/dependabot-sync" --jq '.[0].number // empty')
+                git push -q --force-with-lease="refs/heads/chore/dependabot-sync:${remote_sync}" origin ":refs/heads/chore/dependabot-sync"
+                if [ -n "$stale_pr" ]; then
+                  stale_note="Closing: $repo needs no dependabot config sync PR now, so this stale sync PR is closed and its branch removed. A later drift opens a fresh sync PR from main."
+                  if [ "$(gh pr view --repo "hothsys/${repo}" "$stale_pr" --json state --jq .state)" = "OPEN" ]; then
+                    gh pr close --repo "hothsys/${repo}" "$stale_pr" --comment "$stale_note"
+                  else
+                    gh pr comment --repo "hothsys/${repo}" "$stale_pr" --body "$stale_note"
+                  fi
+                fi
+                echo "Removed stale sync branch for $repo"
+              fi
             fi
             cd - >/dev/null
             rm -rf "$work"
