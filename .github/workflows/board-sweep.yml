@@ -226,6 +226,9 @@ jobs:
           PUBLIC_CORE_LIMIT = 50
           DONE_PATH = '/orgs/hothsys/projectsV2/2/items'
 
+          class CommentCountChanged(ValueError):
+              """Search and the live comment list disagree for one thread."""
+
           def discussion(read, item, repo, signals):
               n = item['number']
               base = f'/repos/hothsys/{repo}'
@@ -235,8 +238,10 @@ jobs:
               comments = []
               if 'input' in signals and item['comments']:
                   rows = read(f'{base}/issues/{n}/comments', {'per_page': COMMENT_LIMIT})
+                  if not isinstance(rows, list):
+                      raise ValueError('Invalid comment list')
                   if len(rows) != item['comments']:
-                      raise ValueError('Comment inventory changed or exceeded the budget')
+                      raise CommentCountChanged
                   for c in rows:
                       if c.get('issue_url') != f'https://api.github.com{base}/issues/{n}':
                           raise ValueError('Could not verify the comment belongs to the candidate')
@@ -420,7 +425,11 @@ jobs:
                           if 'input' in signals and item['comments'] and (budget < 1 or time.monotonic() >= deadline):
                               result['warnings'].append('Public API allowance exhausted; partial scan')
                               continue
-                          thread = discussion(bounded_read, item, repo, signals)
+                          try:
+                              thread = discussion(bounded_read, item, repo, signals)
+                          except CommentCountChanged:
+                              result['warnings'].append('Input comment count differed from search; thread deferred')
+                              continue
                           status, detail = outstanding(thread, url) if 'input' in signals else ('none', None)
                           latest = latest_request([thread] + thread['comments']['nodes'])
                           review_input = (resource == 'pull' and status in ('outstanding', 'unclear')

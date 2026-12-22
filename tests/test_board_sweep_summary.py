@@ -265,6 +265,39 @@ class BoardSweepSummary(unittest.TestCase):
             self.assertNotIn("Activity sweep complete", self.render(out))
             self.assertNotIn("Fixture", self.render(out))
 
+    def test_comment_inventory_change_defers_only_that_thread(self):
+        import sys
+
+        sys.path.insert(0, str(workflow.parents[1] / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        earlier = candidate(1, comments=1)
+        changed = candidate(2, comments=1, pr=True)
+        later = candidate(3, comments=1)
+        prefix = "/repos/hothsys/example/issues"
+        responses = {
+            f"{prefix}/1/comments": [comment(1, 80, "VetchTheSpy", ASK)],
+            f"{prefix}/2/comments": [
+                comment(2, 81, "VetchTheSpy", ASK),
+                comment(2, 82, "mindfazer", "Reply posted after search."),
+            ],
+            f"{prefix}/3/comments": [comment(3, 83, "VetchTheSpy", ASK)],
+        }
+        for reviews in ([], [changed]):
+            with self.subTest(formal_review=bool(reviews)):
+                out, calls = self.run_sweep(inputs=[earlier, changed, later], reviews=reviews, responses=responses)
+                self.assertEqual(out["state"], "partial")
+                self.assertEqual([row["number"] for row in out["items"]], [1, 3])
+                self.assertEqual([calls[path] for path in responses], [1, 1, 1])
+                if not reviews:
+                    self.assertEqual(list(calls)[-3:], list(responses))
+                self.assertNotIn("/repos/hothsys/example/pulls/2", calls)
+                summary = self.render(out)
+                self.assertIn("Input comment count differed from search; thread deferred", summary)
+                self.assertIn("checkpoint not advanced", summary)
+                self.assertNotIn("#issuecomment-81", summary)
+                self.assertNotIn("Reply posted after search", summary)
+                self.assertIsNone(functions["build_digest"](out, None, 200))
+
     def test_discussion_pulls_do_not_spend_review_budget(self):
         items = [candidate(n, ASK, pr=True) for n in range(1, 8)]
         out, calls = self.run_sweep(inputs=items)
