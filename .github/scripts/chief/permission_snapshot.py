@@ -111,7 +111,8 @@ def report(snapshot, expected):
         print(f"::warning::App permission audit: {low} grant(s) are below policy")
     if not excess and not low:
         print("App permission audit: grants match policy")
-    return 0
+        return 0
+    return 1
 
 
 def main():

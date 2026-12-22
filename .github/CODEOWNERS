@@ -1,33 +1,20 @@
-# The shared workflows, the dispatch worker and the lint configs are the most
-# leveraged files in the org; all three of us review changes to them.
-/.github/** @hgosalia @VetchTheSpy @mindfazer
-/worker/** @hgosalia @VetchTheSpy @mindfazer
-/configs/** @hgosalia @VetchTheSpy @mindfazer
-/scripts/** @hgosalia @VetchTheSpy @mindfazer
-/bin/** @hgosalia @VetchTheSpy @mindfazer
-/AGENTS.md @hgosalia @VetchTheSpy @mindfazer
+# Catch-all first: every path has an owner, including paths no later line
+# names. Later lines win where they match, so keep this line at the top.
+* @hgosalia
 
-# Changes to approval, merge and promotion controls require owner review.
-/.github/CODEOWNERS @hgosalia
-/.github/chief-policy.json @hgosalia
-/.github/scripts/chief/policy.py @hgosalia
-/.github/scripts/chief/gate.py @hgosalia
-/.github/workflows/chief-policy.yml @hgosalia
-/.github/workflows/reusable-chief-policy.yml @hgosalia
-/.github/workflows/chief-gate.yml @hgosalia
-/.github/workflows/reusable-chief-gate.yml @hgosalia
-/.github/workflows/move-tag.yml @hgosalia
-/.github/scripts/move-tag.sh @hgosalia
-
-# The definitions and tooling for these checks are part of the review controls.
-/.github/workflows/test-chief-scripts.yml @hgosalia
-/.github/workflows/lint.yml @hgosalia
-/.github/workflows/reusable-lint.yml @hgosalia
-/.github/workflows/shell-lint.yml @hgosalia
-/.github/workflows/reusable-shell-lint.yml @hgosalia
-/bin/shellcheck.py @hgosalia
-/configs/biome.json @hgosalia
-/configs/ruff.toml @hgosalia
-/ruff.toml @hgosalia
+# Shared workflows, scripts, the Worker, lint configs and the charter are
+# the most leveraged files in the org. The owner is their only code owner:
+# an agent approval alone does not satisfy the code-owner rule for them.
+# Agents still review these changes as requested reviewers.
+/.github/** @hgosalia
+/worker/** @hgosalia
+/configs/** @hgosalia
+/scripts/** @hgosalia
+/bin/** @hgosalia
+/AGENTS.md @hgosalia
 /DEVELOPMENT.md @hgosalia
+/ruff.toml @hgosalia
+
+# Tests keep all three code owners. A PR that also touches an owner-only
+# path above still needs owner approval for that path.
 /tests/** @hgosalia @VetchTheSpy @mindfazer

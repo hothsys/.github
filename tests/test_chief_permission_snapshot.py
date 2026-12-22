@@ -67,7 +67,7 @@ class ManualBaselineTests(unittest.TestCase):
             )
             self.assertIn(b"Verified OK", examined.stdout)
 
-    def test_warning_report_counts_without_details(self):
+    def test_mismatch_report_fails_and_counts_without_details(self):
         result = io.StringIO()
         with contextlib.redirect_stdout(result):
             self.assertEqual(
@@ -82,13 +82,28 @@ class ManualBaselineTests(unittest.TestCase):
                     },
                     {"contents": "write", "actions": "read"},
                 ),
-                0,
+                1,
             )
         text = result.getvalue()
         self.assertIn("2 grant(s) exceed policy", text)
         self.assertIn("1 grant(s) are below policy", text)
         for value in ("contents", "actions", "checks"):
             self.assertNotIn(value, text)
+
+    def test_matching_grants_pass(self):
+        result = io.StringIO()
+        with contextlib.redirect_stdout(result):
+            self.assertEqual(
+                snapshot.report(
+                    {
+                        "account": {"login": "hothsys", "type": "Organization"},
+                        "permissions": {"contents": "write", "metadata": "read"},
+                    },
+                    {"contents": "write"},
+                ),
+                0,
+            )
+        self.assertIn("grants match policy", result.getvalue())
 
     def test_wrong_org_or_missing_grants_stop(self):
         for document in (
