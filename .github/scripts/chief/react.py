@@ -20,8 +20,10 @@ Environment: GH_TOKEN, REPO (owner/name), BOSS_LOGIN (hgosalia),
 optional CHIEF_REACT_STATE, MAX_ACTIONS (5). Flag: --dry-run
 """
 
+import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -145,6 +147,47 @@ def save_state(state):
         json.dump(state, f)
 
 
+ROCKET_MARK = re.compile(
+    r"<!-- admiral-worlock-rocket reaction=(\d+) sha=([0-9a-f]+|none) state=(recorded|dropped) -->"
+)
+ROCKET_FRESH_SECONDS = 6 * 3600
+
+
+def parse_ts(value):
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc  # noqa: UP017
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def rocket_record(comments, reaction_id):
+    """Latest permanent rocket record for one reaction, or None. The record lives in a
+    PR comment, so losing the cache state file cannot make an old rocket count again."""
+    found = None
+    for c in comments:
+        for m in ROCKET_MARK.finditer(c.get("body") or ""):
+            if int(m.group(1)) == reaction_id:
+                found = {"sha": m.group(2), "state": m.group(3)}
+    return found
+
+
+def rocket_marker(reaction_id, sha, state):
+    return f"<!-- admiral-worlock-rocket reaction={reaction_id} sha={sha} state={state} -->"
+
+
+def head_predates_rocket(pr, reaction):
+    """True only when the head commit is no newer than the rocket. A push after the
+    rocket, even before the next sweep sees it, needs a fresh decision."""
+    reacted = parse_ts(reaction.get("created_at"))
+    if reacted is None:
+        return False
+    commit = api(f"repos/{REPO}/commits/{pr['head']['sha']}")
+    committed = parse_ts(((commit.get("commit") or {}).get("committer") or {}).get("date"))
+    return committed is not None and committed <= reacted
+
+
 def comment(number, body):
     api(f"repos/{REPO}/issues/{number}/comments", "POST", {"body": body})
 
@@ -193,9 +236,50 @@ def main():
     for pr in pr_pages[0]:
         if actions >= MAX_ACTIONS:
             break
-        hits = new_reactions(api(f"repos/{REPO}/issues/{pr['number']}/reactions"), MERGE, seen)
-        for r in hits:
+        rockets = new_reactions(api(f"repos/{REPO}/issues/{pr['number']}/reactions"), MERGE, {})
+        if not rockets:
+            continue
+        comments = api_list(f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100", "id")
+        for r in rockets:
+            record = rocket_record(comments, r["id"])
+            if record is not None:
+                seen[str(r["id"])] = now
+                if record["state"] == "recorded" and record["sha"] != "none":
+                    pending.setdefault(
+                        str(pr["number"]),
+                        {"reaction_id": r["id"], "at": now, "sha": record["sha"]},
+                    )
+                continue
+            if str(r["id"]) in seen:
+                continue
+            reacted = parse_ts(r.get("created_at"))
+            if reacted is None or now - reacted.timestamp() > ROCKET_FRESH_SECONDS:
+                # No permanent record and not fresh: do nothing instead of guessing
+                # which commit this old rocket approved.
+                print(f"PR #{pr['number']}: rocket without a record; ignoring")
+                continue
+            if not head_predates_rocket(pr, r):
+                print(f"PR #{pr['number']}: head pushed after the rocket; needs a fresh rocket")
+                if not DRY:
+                    comment(
+                        pr["number"],
+                        "The head was pushed after the Boss's rocket reaction, so it was "
+                        "not merged. React again on the current head to approve it.\n\n"
+                        + rocket_marker(r["id"], "none", "dropped")
+                        + "\n\n## Action Items\nNone",
+                    )
+                    seen[str(r["id"])] = now
+                actions += 1
+                continue
             print(f"PR #{pr['number']}: Boss rocket -> merge when green")
+            if not DRY:
+                comment(
+                    pr["number"],
+                    f"Rocket recorded for head {pr['head']['sha'][:7]}; merges when green "
+                    "only if that head is unchanged.\n\n"
+                    + rocket_marker(r["id"], pr["head"]["sha"], "recorded")
+                    + "\n\n## Action Items\nNone",
+                )
             pending[str(pr["number"])] = {
                 "reaction_id": r["id"],
                 "at": now,
@@ -227,7 +311,9 @@ def main():
                     n,
                     "This merge was queued before the reviewed head was recorded, so there "
                     "is no commit on record to merge safely. React again on the current "
-                    "head to approve it.\n\n## Action Items\nNone",
+                    "head to approve it.\n\n"
+                    + rocket_marker(pending[num_str].get("reaction_id", 0), "none", "dropped")
+                    + "\n\n## Action Items\nNone",
                 )
                 del pending[num_str]
             continue
@@ -238,7 +324,9 @@ def main():
             if not DRY:
                 comment(
                     n,
-                    "The head changed after the Boss's rocket reaction, so the queued merge was dropped. React again on the current head to approve it.\n\n## Action Items\nNone",
+                    "The head changed after the Boss's rocket reaction, so the queued merge was dropped. React again on the current head to approve it.\n\n"
+                    + rocket_marker(pending[num_str].get("reaction_id", 0), "none", "dropped")
+                    + "\n\n## Action Items\nNone",
                 )
                 del pending[num_str]
             continue

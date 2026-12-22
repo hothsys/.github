@@ -31,8 +31,16 @@ def check(name, a, e):
         fails += 1
 
 
-def rxn(rid, content, login):
-    return {"id": rid, "content": content, "user": {"login": login}}
+def rxn(rid, content, login, created_at=None):
+    import datetime as _dt
+
+    now = _dt.datetime.now(_dt.timezone.utc)  # noqa: UP017
+    return {
+        "id": rid,
+        "content": content,
+        "user": {"login": login},
+        "created_at": created_at or now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
 
 
 # Only the Boss's reactions of the named kind count, and seen ids never refire.
@@ -177,6 +185,10 @@ class FakeAPI:
             return {"check_runs": ok}
         if path.endswith("/pulls/9/reviews?per_page=100"):
             return []
+        if path.endswith("/issues/9/comments?per_page=100"):
+            return []
+        if "/commits/" in path:
+            return {"commit": {"committer": {"date": "2020-01-01T00:00:00Z"}}}
         if path.endswith("/issues/9/comments") and method == "POST":
             self.commented.append(payload["body"])
             return {"id": 10}
@@ -220,13 +232,8 @@ state, fake, cli, text = run_pending("aaa111", "bbb222")
 check("moved head drops the queued merge", state["pending_merges"], {})
 check("moved head never calls merge", cli.call_count, 0)
 check("moved head says why", "head moved since the rocket" in text, True)
-check(
-    "moved head asks for a fresh decision",
-    fake.commented,
-    [
-        "The head changed after the Boss's rocket reaction, so the queued merge was dropped. React again on the current head to approve it.\n\n## Action Items\nNone"
-    ],
-)
+check("moved head asks for a fresh decision", "React again" in fake.commented[0], True)
+check("moved head records the drop permanently", "state=dropped" in fake.commented[0], True)
 
 
 # A fresh rocket on the new head records it and merges that exact SHA.
@@ -272,11 +279,8 @@ check(
     cli.call_args.args[0][-2:],
     ["--match-head-commit", "bbb222"],
 )
-check(
-    "fresh head merge still needs no approval",
-    fake.commented,
-    ["Merged on the Boss's rocket reaction.\n\n## Action Items\nNone"],
-)
+check("fresh rocket records its head permanently", "state=recorded" in fake.commented[0] and "sha=bbb222" in fake.commented[0], True)
+check("fresh head merge still needs no approval", fake.commented[-1], "Merged on the Boss's rocket reaction.\n\n## Action Items\nNone")
 
 
 # Legacy pending entries queued before head recording fail closed.
@@ -302,14 +306,58 @@ state, fake, cli, text = run_pending_legacy()
 check("legacy pending without a recorded head never calls merge", cli.call_count, 0)
 check("legacy pending entry is dropped", state["pending_merges"], {})
 check("legacy pending says why", "predates head recording" in text, True)
-check(
-    "legacy pending asks for a fresh decision",
-    fake.commented,
-    [
-        "This merge was queued before the reviewed head was recorded, so there is no commit on record to merge safely. React again on the current head to approve it.\n\n## Action Items\nNone"
-    ],
-)
+check("legacy pending asks for a fresh decision", "React again" in fake.commented[0], True)
 
+
+# Push after the rocket, before discovery: never binds the newer head.
+class PushedAfterAPI(FakeAPI):
+    def __call__(self, path, method="GET", payload=None):
+        if "/commits/" in path:
+            return {"commit": {"committer": {"date": "2999-01-01T00:00:00Z"}}}
+        return super().__call__(path, method, payload)
+
+fake = PushedAfterAPI("ddd444")
+state = {"seen": {}, "pending_merges": {}}
+with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", side_effect=fake.pages),
+      patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+      patch.object(cr, "load_state", return_value=state), patch.object(cr, "save_state"),
+      redirect_stdout(io.StringIO())):
+    cr.run()
+check("push after rocket never merges", cli.call_count, 0)
+check("push after rocket queues nothing", state["pending_merges"], {})
+check("push after rocket asks for a fresh decision", "React again" in fake.commented[0], True)
+
+# Old rocket with no permanent record: do nothing instead of guessing.
+class OldRocketAPI(FakeAPI):
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/issues/9/reactions"):
+            return [rxn(98, "rocket", "hgosalia", "2020-01-01T00:00:00Z")]
+        return super().__call__(path, method, payload)
+
+fake = OldRocketAPI("aaa111")
+state = {"seen": {}, "pending_merges": {}}
+with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", side_effect=fake.pages),
+      patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+      patch.object(cr, "load_state", return_value=state), patch.object(cr, "save_state"),
+      redirect_stdout(io.StringIO())):
+    cr.run()
+check("old rocket without record never merges", (cli.call_count, state["pending_merges"], fake.commented), (0, {}, []))
+
+# Cache loss: the permanent record restores the pending merge for the recorded head.
+class RecordedAPI(FakeAPI):
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/issues/9/comments?per_page=100"):
+            return [{"id": 5, "body": cr.rocket_marker(99, "aaa111", "recorded")}]
+        return super().__call__(path, method, payload)
+
+fake = RecordedAPI("aaa111")
+state = {"seen": {}, "pending_merges": {}}
+with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", side_effect=fake.pages),
+      patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+      patch.object(cr, "load_state", return_value=state), patch.object(cr, "save_state"),
+      redirect_stdout(io.StringIO())):
+    cr.run()
+check("record restores merge after cache loss", cli.call_args.args[0][-2:], ["--match-head-commit", "aaa111"])
 
 # Exercise actual pagination, then the ready handler, with a mocked transport.
 class PagedRead:
