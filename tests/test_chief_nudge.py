@@ -40,8 +40,9 @@ check("branch nudge text asks for status", "short status" in n.nudge_text("mindf
 check("reviewer nudge text asks for the review", "waiting on your review" in n.nudge_text("VetchTheSpy", 30, dcfg, False, reviewer=True), True)
 check("reviewer nudge action item is the review", "- [ ] Review the PR." in n.nudge_text("VetchTheSpy", 30, dcfg, False, reviewer=True), True)
 check("author nudge action item stays a status", "- [ ] Post a status update." in n.nudge_text("mindfazer", 30, dcfg, False), True)
-boss_item = {"body": "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"}
+boss_item = {"user": {"login": "mindfazer"}, "body": "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"}
 check("waiting on the Boss: not nudged", n.waiting_on_boss(boss_item, [{"body": "ok\n\nAction items\n"}]), True)
+check("outside None does not clear the Boss wait", n.waiting_on_boss(boss_item, [{"user": {"login": "outsider"}, "body": "## Action Items\nNone"}]), True)
 check("not waiting on the Boss", n.waiting_on_boss({"body": "x"}, []), False)
 check("branchless idle 25h, nudged 2h ago: cooldown", n.decide_nudge(nb, now, ago(25), ago(2), dcfg), None)
 check("branch idle 4h: still nudged at 3h threshold", n.decide_nudge(issue(["mindfazer"], True), now, ago(4), None, dcfg)[0], "mindfazer")

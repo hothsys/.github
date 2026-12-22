@@ -168,7 +168,9 @@ def waiting_on_boss(item, comments):
     )  # sibling in the chief package
     board = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(board)
-    return board.boss_has_action_item([item.get("body")] + [c.get("body") for c in comments])
+    entries = [((item.get("user") or {}).get("login"), item.get("body"))]
+    entries += [((c.get("user") or {}).get("login"), c.get("body")) for c in comments]
+    return board.boss_has_action_item(entries)
 
 
 def parse_ts(s):
