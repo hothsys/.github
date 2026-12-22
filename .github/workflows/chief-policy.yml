@@ -1,6 +1,7 @@
 name: admiral-worlock-policy
-# Legacy worker audit entry point. Keep mode=audit and its App token mapping
-# unchanged; PR policy evaluation uses the separate advisory workflow.
+# Dispatch-only entry point: nothing runs this on a schedule or on a PR.
+# Keep the mode input and its App token mapping unchanged; PR policy
+# evaluation uses the separate advisory workflow.
 on:
   workflow_dispatch:
     inputs:

@@ -142,9 +142,9 @@ def check_caller_present(repo, n, head):
     files = api(f"repos/{repo}/pulls/{n}/files?per_page=100", paginate=True) or []
     removed = any(f.get("filename") == caller and f.get("status") == "removed" for f in files)
     if removed:
-        return [f"{caller} is deleted; the required policy check must not be removed"]
+        return [f"{caller} is deleted; the policy caller must not be removed"]
     if repo == "hothsys/.github" and file_text(repo, caller, head) is None:
-        return [f"{caller} is missing; the required policy check must not be removed"]
+        return [f"{caller} is missing; the policy caller must not be removed"]
     return []
 
 

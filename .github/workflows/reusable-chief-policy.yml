@@ -1,11 +1,12 @@
 name: admiral-worlock-policy (reusable)
-# Enforces the knob rules in .github/chief-policy.json (#126). Each repo calls
-# this from a thin .github/workflows/chief-policy.yml caller on pull_request and
-# workflow_dispatch, and the repo's branch protection lists the "chief-policy"
-# check as required. The policy script runs from THIS repo at the commit the
-# caller pinned (v2 tag), so policy, code and workflow versions never drift.
-# MODE=audit (workflow_dispatch input on the caller) runs the daily App
-# permission audit instead of the PR checks; the Cloudflare worker dispatches it.
+# Checks the knob rules in .github/chief-policy.json (#126) and fails the job
+# when a rule is broken. A caller decides when this runs: in
+# hothsys/.github the caller is dispatch-only, and PR policy evaluation
+# there is the separate advisory workflow. Whether a "chief-policy"
+# result blocks a merge depends on each repo's own required-check
+# settings; this file does not make it required.
+# The policy script runs from THIS repo at the ref the caller pinned, so
+# policy, code and workflow versions move together for that caller.
 on:
   workflow_call:
     inputs:

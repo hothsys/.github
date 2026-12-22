@@ -1,33 +1,23 @@
-# The shared workflows, the dispatch worker and the lint configs are the most
-# leveraged files in the org; all three of us review changes to them.
-/.github/** @hgosalia @VetchTheSpy @mindfazer
-/worker/** @hgosalia @VetchTheSpy @mindfazer
-/configs/** @hgosalia @VetchTheSpy @mindfazer
-/scripts/** @hgosalia @VetchTheSpy @mindfazer
-/bin/** @hgosalia @VetchTheSpy @mindfazer
-/AGENTS.md @hgosalia @VetchTheSpy @mindfazer
+# No catch-all line: paths no line names stay unowned. That keeps root
+# dependency manifests and lockfiles eligible for Dependabot merges
+# without owner-only code ownership.
 
-# Changes to approval, merge and promotion controls require owner review.
-/.github/CODEOWNERS @hgosalia
-/.github/chief-policy.json @hgosalia
-/.github/scripts/chief/policy.py @hgosalia
-/.github/scripts/chief/gate.py @hgosalia
-/.github/workflows/chief-policy.yml @hgosalia
-/.github/workflows/reusable-chief-policy.yml @hgosalia
-/.github/workflows/chief-gate.yml @hgosalia
-/.github/workflows/reusable-chief-gate.yml @hgosalia
-/.github/workflows/move-tag.yml @hgosalia
-/.github/scripts/move-tag.sh @hgosalia
-
-# The definitions and tooling for these checks are part of the review controls.
-/.github/workflows/test-chief-scripts.yml @hgosalia
-/.github/workflows/lint.yml @hgosalia
-/.github/workflows/reusable-lint.yml @hgosalia
-/.github/workflows/shell-lint.yml @hgosalia
-/.github/workflows/reusable-shell-lint.yml @hgosalia
-/bin/shellcheck.py @hgosalia
-/configs/biome.json @hgosalia
-/configs/ruff.toml @hgosalia
+# Sensitive shared automation is owner-only: shared workflows, scripts,
+# the Worker, configs, binaries and AGENTS.md. The owner is their only
+# code owner, so an agent approval alone does not satisfy the code-owner
+# rule for them. Agents still review these changes as requested reviewers.
+/.github/** @hgosalia
+/worker/** @hgosalia
+/configs/** @hgosalia
+/scripts/** @hgosalia
+/bin/** @hgosalia
+/AGENTS.md @hgosalia
 /ruff.toml @hgosalia
-/DEVELOPMENT.md @hgosalia
+
+# Docs and tests are shared among all three code owners. A PR that also
+# touches an owner-only path above still needs owner approval for that path.
+/docs/** @hgosalia @VetchTheSpy @mindfazer
+/profile/** @hgosalia @VetchTheSpy @mindfazer
+/CONTRIBUTING.md @hgosalia @VetchTheSpy @mindfazer
+/DEVELOPMENT.md @hgosalia @VetchTheSpy @mindfazer
 /tests/** @hgosalia @VetchTheSpy @mindfazer
