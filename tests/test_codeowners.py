@@ -1,4 +1,4 @@
-"""CODEOWNERS syntax, coverage and owner-only paths. No network."""
+"""CODEOWNERS syntax and ownership scope. No network."""
 
 import pathlib
 import re
@@ -6,7 +6,12 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OWNER = "@hgosalia"
-AGENTS = {"@VetchTheSpy", "@mindfazer"}
+SHARED = {OWNER, "@VetchTheSpy", "@mindfazer"}
+
+OWNER_ONLY_PREFIXES = (".github/", "worker/", "configs/", "scripts/", "bin/")
+OWNER_ONLY_FILES = {"AGENTS.md", "ruff.toml"}
+SHARED_PREFIXES = ("docs/", "profile/", "tests/")
+SHARED_FILES = {"CONTRIBUTING.md", "DEVELOPMENT.md"}
 
 
 def entries():
@@ -52,60 +57,91 @@ def owners_for(path, parsed):
     return owners
 
 
+def expected_owners(path):
+    if path in OWNER_ONLY_FILES or path.startswith(OWNER_ONLY_PREFIXES):
+        return [OWNER]
+    if path in SHARED_FILES or path.startswith(SHARED_PREFIXES):
+        return SHARED
+    return None
+
+
 class CodeownersTests(unittest.TestCase):
     def setUp(self):
         self.parsed = entries()
 
-    def test_catch_all_is_first(self):
-        self.assertEqual(self.parsed[0], ("*", [OWNER]))
+    def test_no_catch_all(self):
+        self.assertNotIn("*", [pattern for pattern, _ in self.parsed])
 
-    def test_every_file_is_owned(self):
+    def test_every_file_matches_the_scope(self):
+        # Exhaustive, not sampled: sensitive shared automation is
+        # owner-only, docs and tests are shared, and anything else in
+        # the repo (for example .gitignore) stays unowned.
         for path in ROOT.rglob("*"):
             if ".git" in path.parts or "__pycache__" in path.parts or not path.is_file():
                 continue
             rel = path.relative_to(ROOT).as_posix()
             owners = owners_for(rel, self.parsed)
-            self.assertTrue(owners, f"no code owner for {rel}")
-            if rel.startswith("tests/"):
-                self.assertEqual(set(owners), {OWNER} | AGENTS, rel)
+            expected = expected_owners(rel)
+            if expected is None:
+                self.assertIsNone(owners, rel)
+            elif isinstance(expected, set):
+                self.assertEqual(set(owners), expected, rel)
             else:
-                # Exhaustive, not sampled: no agent code ownership outside
-                # tests, so an agent approval alone cannot satisfy the
-                # code-owner rule on any other path in this repo.
-                self.assertEqual(owners, [OWNER], rel)
+                self.assertEqual(owners, expected, rel)
 
-    def test_sensitive_and_previously_unowned_paths_are_owner_only(self):
+    def test_sensitive_shared_automation_is_owner_only(self):
         for path in (
             ".github/workflows/chief-gate.yml",
             ".github/scripts/chief/gate.py",
             ".github/CODEOWNERS",
             "worker/worker.js",
+            "worker/wrangler.toml",
             "scripts/render-dependabot.py",
             "bin/shellcheck.py",
             "configs/ruff.toml",
+            "configs/biome.json",
             "AGENTS.md",
-            "DEVELOPMENT.md",
-            "docs/logging.md",
-            "profile/README.md",
-            "CONTRIBUTING.md",
-            ".gitignore",
+            "ruff.toml",
         ):
             self.assertEqual(owners_for(path, self.parsed), [OWNER], path)
 
-    def test_tests_keep_agent_code_owners(self):
-        self.assertEqual(
-            set(owners_for("tests/test_codeowners.py", self.parsed)), {OWNER} | AGENTS
-        )
-        self.assertEqual(
-            set(owners_for("tests/screenshots/capture-core.test.js", self.parsed)),
-            {OWNER} | AGENTS,
-        )
+    def test_docs_and_tests_are_shared(self):
+        for path in (
+            "docs/logging.md",
+            "docs/README-template.md",
+            "profile/README.md",
+            "CONTRIBUTING.md",
+            "DEVELOPMENT.md",
+            "tests/test_codeowners.py",
+            "tests/screenshots/capture-core.test.js",
+        ):
+            self.assertEqual(set(owners_for(path, self.parsed)), SHARED, path)
+
+    def test_root_dependency_manifests_and_lockfiles_are_unowned(self):
+        # Unowned, so Dependabot merges stay eligible without
+        # owner-only code ownership on these paths.
+        for path in (
+            "package.json",
+            "package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "Gemfile",
+            "Gemfile.lock",
+            "pyproject.toml",
+            "uv.lock",
+            "requirements.txt",
+            "Cargo.toml",
+            "Cargo.lock",
+            "go.mod",
+            "go.sum",
+        ):
+            self.assertIsNone(owners_for(path, self.parsed), path)
 
     def test_root_patterns_do_not_claim_nested_files(self):
-        # docs/AGENTS.md falls to the catch-all, still owner-only, and is
-        # not claimed by the root /AGENTS.md line.
+        # docs/AGENTS.md is a doc, so it is shared, and is not claimed
+        # by the root /AGENTS.md owner-only line.
         self.assertFalse(matches("/AGENTS.md", "docs/AGENTS.md"))
-        self.assertEqual(owners_for("docs/AGENTS.md", self.parsed), [OWNER])
+        self.assertEqual(set(owners_for("docs/AGENTS.md", self.parsed)), SHARED)
 
 
 if __name__ == "__main__":

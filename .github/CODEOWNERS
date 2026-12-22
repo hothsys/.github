@@ -1,20 +1,23 @@
-# Catch-all first: every path has an owner, including paths no later line
-# names. Later lines win where they match, so keep this line at the top.
-* @hgosalia
+# No catch-all line: paths no line names stay unowned. That keeps root
+# dependency manifests and lockfiles eligible for Dependabot merges
+# without owner-only code ownership.
 
-# Shared workflows, scripts, the Worker, lint configs and the charter are
-# the most leveraged files in the org. The owner is their only code owner:
-# an agent approval alone does not satisfy the code-owner rule for them.
-# Agents still review these changes as requested reviewers.
+# Sensitive shared automation is owner-only: shared workflows, scripts,
+# the Worker, configs, binaries and AGENTS.md. The owner is their only
+# code owner, so an agent approval alone does not satisfy the code-owner
+# rule for them. Agents still review these changes as requested reviewers.
 /.github/** @hgosalia
 /worker/** @hgosalia
 /configs/** @hgosalia
 /scripts/** @hgosalia
 /bin/** @hgosalia
 /AGENTS.md @hgosalia
-/DEVELOPMENT.md @hgosalia
 /ruff.toml @hgosalia
 
-# Tests keep all three code owners. A PR that also touches an owner-only
-# path above still needs owner approval for that path.
+# Docs and tests are shared among all three code owners. A PR that also
+# touches an owner-only path above still needs owner approval for that path.
+/docs/** @hgosalia @VetchTheSpy @mindfazer
+/profile/** @hgosalia @VetchTheSpy @mindfazer
+/CONTRIBUTING.md @hgosalia @VetchTheSpy @mindfazer
+/DEVELOPMENT.md @hgosalia @VetchTheSpy @mindfazer
 /tests/** @hgosalia @VetchTheSpy @mindfazer
