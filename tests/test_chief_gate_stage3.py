@@ -80,5 +80,26 @@ d = dep_pr(WF, "3", title="bump actions/checkout from 4 to 5")
 check("actions major waits for review", d["action"], "wait")
 check("actions major sets no auto3", d["auto3"], False)
 
+
+# 10. Stage 3 gaps (#713): no CI means no auto-merge, even for docs.
+def human(files, runs=GREEN_RUNS, extra=None):
+    pr = {"number": 8, "title": "docs: fix", "body": "", "labels": [],
+          "user": {"login": "dev1"}, "mergeable_state": "clean", "head": {"sha": "e" * 40},
+          "additions": 1, "deletions": 1, "requested_reviewers": [], "assignees": []}
+    pr.update(extra or {})
+    return g.decide(pr, files, reviews, 0, runs, [], [],
+                    {"stage": "3", "bot": "admiral-worlock[bot]", "approvers": []})
+
+check("docs with no CI waits human", human(["docs/guide.md"], runs=[])["action"], "wait_human")
+check("nested docs code is not low", human(["src/docs/tool.py"])["risk"], "medium")
+check("top-level docs stay low", human(["docs/guide.md"])["risk"], "low")
+# collect() passes both names of a rename; the protected old name decides.
+renamed = human(["docs/notes.md", ".github/workflows/deploy.yml"])
+check("renamed protected file is high", renamed["risk"], "high")
+check("renamed protected file waits human", renamed["action"], "wait_human")
+unreadable = human(["docs/guide.md"], extra={"_codeowners_unreadable": True})
+check("unverified CODEOWNERS is high", unreadable["risk"], "high")
+check("unverified CODEOWNERS waits human", unreadable["action"], "wait_human")
+
 print("FAILURES:", fails)
 sys.exit(1 if fails else 0)

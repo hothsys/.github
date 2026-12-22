@@ -58,7 +58,6 @@ HIGH_GLOBS = [
 ]
 LOW_GLOBS = [
     "docs/**",
-    "**/docs/**",
     "**/*.md",
     "tests/**",
     "**/tests/**",
@@ -76,7 +75,6 @@ LOW_GLOBS = [
     "**/*.ico",
     "**/.gitignore",
 ]
-DOCS_GLOBS = ["docs/**", "**/docs/**", "**/*.md"]  # docs-only PRs may merge with no CI checks
 # Dependency manifests and lockfiles for the bot-low rule. A new
 # ecosystem needs adding here or its bumps never classify low.
 DEP_MANIFEST_GLOBS = [
@@ -398,6 +396,10 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             and sum(counts.values()) == lines
         ):
             size = sum(n for f, n in counts.items() if not matches(f, ["**/package-lock.json"]))
+    if pr.get("_codeowners_unreadable"):
+        # An owner file we could not verify is not an empty one: fail closed.
+        risk = "high"
+        risk_reasons.append("CODEOWNERS could not be verified")
     if (
         dep_bot
         and risk == "medium"
@@ -521,13 +523,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
             and (cfg["stage"] == "3" or uses_verified_gate_policy(cfg["stage"]))
         )
     elif state == "success":
-        docs_only = bool(files) and all(matches(f, DOCS_GLOBS) for f in files)
-        if (
-            cfg["stage"] in ("2", "3")
-            and risk == "low"
-            and (ci == "passing" or (ci == "none" and docs_only))
-            and not held
-        ) or (
+        if (cfg["stage"] in ("2", "3") and risk == "low" and ci == "passing" and not held) or (
             uses_verified_gate_policy(cfg["stage"])
             and risk in ("low", "medium")
             and ci == "passing"
@@ -1133,25 +1129,23 @@ def collect(repo, number, cfg):
             != {label["name"] for label in pr.get("labels", [])}
         ):
             return None, "dependency PR changed while checking; wait for a fresh run"
-    owners_txt = ""
-    r = subprocess.run(
-        [
-            "gh",
-            "api",
-            "repos/{}/contents/.github/CODEOWNERS?ref={}".format(repo, pr["base"]["sha"]),
-            "-H",
-            "Accept: application/vnd.github.raw",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if r.returncode == 0:
-        owners_txt = r.stdout
+    # A rename is judged by both names, at every stage: moving a protected
+    # file to a low-risk path does not make the change low risk.
+    files += [
+        f["previous_filename"]
+        for f in entries
+        if f.get("previous_filename") and f["previous_filename"] not in files
+    ]
+    owners_txt = read_base_codeowners(repo, pr["base"]["sha"])
+    if owners_txt is None:
+        owners_txt = ""
+        pr["_codeowners_unreadable"] = True
     if uses_verified_gate_policy(cfg["stage"]):
-        pr["_stage4_proven"], owners_txt = collect_verified_merge_evidence(
+        pr["_stage4_proven"], verified_owners = collect_verified_merge_evidence(
             repo, pr, entries, thread_page, check_runs, statuses
         )
-        files += [f["previous_filename"] for f in entries if f.get("previous_filename")]
+        if pr["_stage4_proven"]:
+            owners_txt = verified_owners
     return (
         pr,
         files,
@@ -1305,7 +1299,12 @@ def apply(repo, d, stage, dry, cfg):
     n, sha = d["number"], d["head"]
     comments = api(f"repos/{repo}/issues/{n:d}/comments?per_page=100", paginate=True) or []
     body = report_body(d, stage)
-    mine = [c for c in comments if (c.get("body") or "").startswith(MARK_REPORT)]
+    mine = [
+        c
+        for c in comments
+        if (c.get("user") or {}).get("login") == cfg["bot"]
+        and (c.get("body") or "").startswith(MARK_REPORT)
+    ]
     # Both workflow entry points share a repository lock; this read and POST
     # cannot overlap another gate's notification for the same head.
     red = red_notice(d, comments, cfg)
