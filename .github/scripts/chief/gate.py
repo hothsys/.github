@@ -45,6 +45,11 @@ HIGH_GLOBS = [
     ".github/**",
     # Instruction files steer the automation itself; they never take the low-risk path.
     "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/GEMINI.md",
+    "**/.github/muse-instructions.md",
+    "**/muse-instructions.md",
+    "**/.cursorrules",
     "**/auth/**",
     "**/migrations/**",
     "infra/**",
