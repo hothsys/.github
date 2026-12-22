@@ -58,17 +58,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check out the shared capture core
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: hothsys/.github
           ref: ${{ inputs.core-ref }}
           path: .capture-core
           sparse-checkout: .github/scripts/screenshots
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python-version }}
 
@@ -76,7 +76,7 @@ jobs:
         if: ${{ inputs.app-install-command != '' }}
         run: ${{ inputs.app-install-command }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: npm
@@ -102,7 +102,7 @@ jobs:
         env:
           HOTHSYS_CAPTURE_CORE: ${{ github.workspace }}/.capture-core/.github/scripts/screenshots/capture-core.js
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/screenshots

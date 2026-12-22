@@ -27,14 +27,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
           persist-credentials: false
       - id: chief
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -63,7 +63,7 @@ jobs:
       contents: read
     steps:
       - id: chief
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -101,7 +101,7 @@ jobs:
       contents: read
     steps:
       - id: chief
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -110,7 +110,7 @@ jobs:
           permission-pull-requests: read
       # Run the gate script from THIS repo at the commit the caller pinned (v2 tag),
       # scoped to this one PR, like reusable-chief-gate.yml does for all open PRs.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -180,7 +180,7 @@ jobs:
     steps:
       # The model job holds a read-only token. The job below posts.
       - id: chief
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -198,7 +198,7 @@ jobs:
           n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" | jq -s --arg since "$since" '[.[][] | select(.user.login == "admiral-worlock[bot]" and .created_at > $since)] | length')
           if [ "$n" -ge 8 ]; then echo "ok=false" >> "$GITHUB_OUTPUT"; else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: steps.guard.outputs.ok == 'true'
         with:
           token: ${{ steps.chief.outputs.token }}
@@ -207,7 +207,7 @@ jobs:
       # The scripts come from THIS repo at the commit the caller pinned, never from
       # the caller's working tree. This checkout must come after the root one, which
       # empties the workspace.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: steps.chief.outputs.token != ''
         with:
           repository: ${{ job.workflow_repository }}
@@ -218,7 +218,7 @@ jobs:
         run: echo '.chief-src/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
 
       # Only the archive is cached. Verify it on every run before extracting a fresh executable.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.guard.outputs.ok == 'true'
         id: opencode-archive
         with:
@@ -243,7 +243,7 @@ jobs:
           tar -xzf "$archive" -C "$bin_dir"
           test -x "$bin_dir/opencode"
           printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.guard.outputs.ok == 'true' && steps.opencode-archive.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
@@ -318,7 +318,7 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() && steps.guard.outputs.ok == 'true'
         with:
           name: chief-respond-reply
@@ -337,7 +337,7 @@ jobs:
       NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
     steps:
       - id: chief
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -354,12 +354,12 @@ jobs:
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'Pausing here after 8 replies in 2 hours.\n\n## Action Items\n- [ ] A human picks this up.')"
 
       # A fresh runner and a fresh checkout of the pinned scripts: nothing the model touched.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.respond.result == 'success' && needs.respond.outputs.guard_ok == 'true'
         with:
           name: chief-respond-reply

@@ -63,7 +63,7 @@ class TestSyncDependabotWorkflow(unittest.TestCase):
 
     def test_drift_check_uses_read_only_app_token_not_pat(self):
         self.assertNotIn("DEPENDABOT_SYNC_PAT", self.drift)
-        self.assertIn("actions/create-github-app-token@v3", self.drift)
+        self.assertIn("actions/create-github-app-token@", self.drift)
         self.assertIn("permission-contents: read", self.drift)
         self.assertNotIn("permission-contents: write", self.drift)
         self.assertIn("steps.app.outputs.token", self.drift)

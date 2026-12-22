@@ -600,7 +600,7 @@ jobs:
               sys.exit(0 if data['state'] == 'complete' else 1)
           PY
       - name: Upload the completed checkpoint
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: board-sweep-checkpoint-v1
           path: checkpoint.json

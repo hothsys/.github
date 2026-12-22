@@ -23,7 +23,7 @@ class OpencodeArchiveInstallTest(unittest.TestCase):
         marker = "      - name: Install opencode from the verified archive\n"
         restore = workflow.index("        id: opencode-archive\n")
         install = workflow.index(marker)
-        save = workflow.index("      - uses: actions/cache/save@v6\n", install)
+        save = workflow.index("      - uses: actions/cache/save@", install)
         run = workflow.index("      - name: Run opencode\n", save)
         self.assertLess(restore, install)
         self.assertLess(save, run)
