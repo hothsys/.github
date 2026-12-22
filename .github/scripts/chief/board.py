@@ -163,7 +163,8 @@ def lane_override(comments):
     for c in comments:
         login = (c.get("author") or {}).get("login") or ""
         body = c.get("body") or ""
-        if not login or login.endswith("[bot]") or NUDGE_MARK in body:
+        # Bot comments never direct. A marker quoted by a human is just text.
+        if not login or login.endswith("[bot]"):
             continue
         for m in LANE_OVERRIDE_RE.finditer(body):
             forced = LANE_BY_WORD.get(m.group(1).lower())
@@ -305,7 +306,7 @@ def has_spec_signal(issue):
         login = (author.get("login") or "").lower()
         kind = author.get("__typename")
         body = c.get("body") or ""
-        if not login or NUDGE_MARK in body:
+        if not login:
             continue
         # GraphQL normally returns the Bot login without the [bot] suffix.
         if login.removesuffix("[bot]") == "admiral-worlock":

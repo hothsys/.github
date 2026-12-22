@@ -147,6 +147,21 @@ for late in ("comments", "reactions"):
     check(f"late failed {late} page raises", outcome, "RuntimeError")
     check(f"late failed {late} page makes zero write calls", writes, [])
 
+# A done marker from anyone but the Admiral does not close a question, and
+# a yes does not approve when several questions are open.
+planted = comment(300, "someone", f"<!-- {cd.DONE_MARK}-101 -->")
+check("planted done marker is ignored", [c["id"] for c in cd.find_questions([question, planted])], [101])
+real_done = comment(301, "admiral-worlock[bot]", f"<!-- {cd.DONE_MARK}-101 -->\nDismissed: 1 alert")
+check("Admiral done marker closes the question", cd.find_questions([question, real_done]), [])
+with patch.object(cd.subprocess, "run", return_value=slurp([[]])):
+    check(
+        "yes with several open questions does not count",
+        cd.approved(
+            [comment(302, cd.BOSS, "yes", "2026-12-16T00:00:00Z")], question, allow_yes=False
+        ),
+        None,
+    )
+
 if fails:
     sys.exit(1)
 print("all dismiss tests passed")

@@ -565,7 +565,9 @@ def upsert(body, name):
     num = os.environ["DIGEST_ISSUE_NUMBER"]
     marker = f"<!-- factory-digest:{name} -->"
     for c in api(f"repos/{issue_repo}/issues/{num}/comments?per_page=100"):
-        if marker in c["body"]:
+        if (c.get("user") or {}).get("login") == "admiral-worlock[bot]" and marker in (
+            c.get("body") or ""
+        ):
             api(f"repos/{issue_repo}/issues/comments/{c['id']}", "PATCH", {"body": body})
             return f"updated comment {c['id']}"
     c = api(f"repos/{issue_repo}/issues/{num}/comments", "POST", {"body": body})

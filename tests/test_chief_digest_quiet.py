@@ -15,7 +15,7 @@ def fake_api(path, method="GET", body=None):
     if method == "GET":
         return posted
     if method == "POST":
-        posted.append({"id": 77, **body})
+        posted.append({"id": 77, "user": {"login": "admiral-worlock[bot]"}, **body})
         return posted[-1]
     assert method == "PATCH" and path.endswith("/comments/77")
     posted[0].update(body)
@@ -33,7 +33,13 @@ with (
         d.main()
         compute.assert_not_called()
         prose.assert_not_called()
-    assert posted == [{"id": 77, "body": "<!-- factory-digest:test -->\n**test**\n\nNo activity"}]
+    assert posted == [
+        {
+            "id": 77,
+            "user": {"login": "admiral-worlock[bot]"},
+            "body": "<!-- factory-digest:test -->\n**test**\n\nNo activity",
+        }
+    ]
     data = tuple([] for _ in range(11)) + (False,)
     with (
         patch.object(sys, "argv", ["digest"]),

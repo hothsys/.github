@@ -30,6 +30,7 @@ REPO = os.environ["REPO"]
 BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
 AGENTS = {"mindfazer", "VetchTheSpy", "admiral-worlock[bot]"}
 DONE_MARK = "admiral-worlock-dismissal-done"
+BOT = "admiral-worlock[bot]"
 QUESTION_RE = re.compile(r"dismiss", re.I)
 ALERT_RE = re.compile(r"codeql|code scanning|alert", re.I)
 YES_RE = re.compile(r"^\s*yes\b", re.I)
@@ -86,28 +87,36 @@ def find_questions(comments):
     """Dismissal questions from the agents, newest last, skipping answered ones.
     The DONE marker is scoped per question, so a second question on the same PR
     still gets its own round."""
+    # Only a done marker the Admiral itself posted closes a question.
     done_ids = {
         m.group(1)
         for c in comments
+        if (c.get("user") or {}).get("login") == BOT
         for m in [re.search(DONE_MARK + r"-(\d+)", c.get("body") or "")]
         if m
     }
     out = []
     for c in comments:
         body = c.get("body") or ""
-        if str(c["id"]) in done_ids or DONE_MARK in body:
+        if str(c["id"]) in done_ids or (
+            (c.get("user") or {}).get("login") == BOT and DONE_MARK in body
+        ):
             continue
         if c["user"]["login"] in AGENTS and QUESTION_RE.search(body) and ALERT_RE.search(body):
             out.append(c)
     return out
 
 
-def approved(pr_comments, question):
-    """The owner's thumbs-up on the question, or his 'yes' reply after it."""
+def approved(pr_comments, question, allow_yes=True):
+    """The owner's thumbs-up on the question, or, when it is the only open
+    question, his 'yes' reply after it. A yes cannot say which of several
+    questions it answers, so those wait for the thumbs-up."""
     reacts = api_list(f"repos/{REPO}/issues/comments/{question['id']}/reactions?per_page=100")
     for r in reacts:
         if r["user"]["login"] == BOSS and r["content"] == "+1":
             return "thumbs-up"
+    if not allow_yes:
+        return None
     for c in pr_comments:
         if (
             c["user"]["login"] == BOSS
@@ -187,8 +196,9 @@ def collect_plan():
     prs = api_list(f"repos/{REPO}/pulls?state=open&per_page=100")
     for pr in prs:
         comments = api_list(f"repos/{REPO}/issues/{pr['number']}/comments?per_page=100")
-        for q in find_questions(comments):
-            how = approved(comments, q)
+        questions = find_questions(comments)
+        for q in questions:
+            how = approved(comments, q, allow_yes=len(questions) == 1)
             if not how:
                 continue
             print(f"PR #{pr['number']}: dismissal question {q['id']} approved by {BOSS} ({how})")

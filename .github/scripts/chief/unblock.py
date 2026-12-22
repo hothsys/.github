@@ -13,6 +13,7 @@ which reads the last comment) moves the card out of Blocked.
 Environment: GH_TOKEN, REPO, optional BOT_LOGIN, MAX_NOTICES (5). Flag: --dry-run
 """
 
+import hashlib
 import json
 import os
 import re
@@ -54,10 +55,19 @@ def blocker_key(refs):
     return ",".join(sorted(set(refs)))
 
 
+def marker_for(key):
+    """The notice marker carries a hash of the blocker set, never the refs
+    themselves, so a blocker in another repo is not named here."""
+    return MARK % hashlib.sha256(key.encode()).hexdigest()
+
+
 def already_noticed(comments, key, bot):
-    needle = MARK % key
+    # The plain-ref marker is the pre-hash form; honoring our own old
+    # notices avoids a duplicate, and it names nothing new.
+    needles = (marker_for(key), MARK % key)
     return any(
-        (c.get("user") or {}).get("login") == bot and needle in (c.get("body") or "")
+        (c.get("user") or {}).get("login") == bot
+        and any(needle in (c.get("body") or "") for needle in needles)
         for c in comments
     )
 
@@ -72,14 +82,20 @@ def wants_notice(issue):
 
 
 def notice_text(repo, number, assignees, done):
-    """done: list of (ref, 'merged'|'closed')."""
+    """done: list of (ref, 'merged'|'closed'). Blockers in another repo are
+    never named and their status is never stated: that repo may be private,
+    and this comment may not be."""
     who = ", ".join("@" + a for a in assignees)
-    names = " and ".join(r for r, _ in done)
-    what = done[0][1] if len(done) == 1 else "are done"
+    if all(r.rsplit("#", 1)[0] == repo for r, _ in done):
+        names = " and ".join(r for r, _ in done)
+        what = done[0][1] if len(done) == 1 else "are done"
+        sentence = f"{names} {what}, {repo}#{number:d} is unblocked, {who}."
+    else:
+        sentence = f"All blockers are done, {repo}#{number:d} is unblocked, {who}."
     return "\n".join(
         [
-            MARK % blocker_key([r for r, _ in done]),
-            f"{names} {what}, {repo}#{number:d} is unblocked, {who}.",
+            marker_for(blocker_key([r for r, _ in done])),
+            sentence,
             "",
             "## Action Items",
             f"- [ ] {who}: continue {repo}#{number:d}.",

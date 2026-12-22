@@ -72,7 +72,7 @@ check("no blockers named: nothing", u.evaluate(R, issue("nothing here"), [], [],
 
 # once per blocker set
 key = "hothsys/docucloak#51"
-done_c = comment(BOT, u.MARK % key + "\nalready told")
+done_c = comment(BOT, u.marker_for(key) + "\nalready told")
 check("same set already noticed: skip", u.evaluate(R, issue(body), [done_c], [], api({"hothsys/docucloak#51": "merged"}), BOT), None)
 check("marker from another login is not ours", u.evaluate(R, issue(body), [comment("someone", u.MARK % key)], [], api({"hothsys/docucloak#51": "merged"}), BOT) is not None, True)
 check("a new blocker set notices again", u.evaluate(R, issue("Blocked by: #53"), [done_c], [], api({"hothsys/docucloak#53": "merged"}), BOT)[0], "hothsys/docucloak#53")
@@ -80,9 +80,13 @@ check("a new blocker set notices again", u.evaluate(R, issue("Blocked by: #53"),
 # text
 t = u.notice_text(R, 19, ["mindfazer"], [("hothsys/docucloak#51", "merged")])
 check("notice sentence", t.splitlines()[1], "hothsys/docucloak#51 merged, hothsys/docucloak#19 is unblocked, @mindfazer.")
-check("notice marker first", t.splitlines()[0], u.MARK % "hothsys/docucloak#51")
+check("notice marker is hashed", t.splitlines()[0], u.marker_for("hothsys/docucloak#51"))
+check("marker names no blocker", "docucloak#51" in t.splitlines()[0], False)
 check("action items name the assignee, not the Boss", "@mindfazer: continue hothsys/docucloak#19." in t and "Boss" not in t and "hgosalia" not in t, True)
 check("no em dash", "\u2014" in t, False)
 t2 = u.notice_text(R, 19, ["mindfazer", "VetchTheSpy"], [("a/b#1", "merged"), ("a/b#2", "closed")])
-check("two blockers, two assignees", t2.splitlines()[1], "a/b#1 and a/b#2 are done, hothsys/docucloak#19 is unblocked, @mindfazer, @VetchTheSpy.")
+check("cross-repo blockers are not named", t2.splitlines()[1], "All blockers are done, hothsys/docucloak#19 is unblocked, @mindfazer, @VetchTheSpy.")
+check("cross-repo status is not stated", "merged" in t2 or "a/b" in t2, False)
+t3 = u.notice_text(R, 19, ["mindfazer"], [("hothsys/docucloak#51", "merged"), ("hothsys/docucloak#52", "closed")])
+check("two same-repo blockers", t3.splitlines()[1], "hothsys/docucloak#51 and hothsys/docucloak#52 are done, hothsys/docucloak#19 is unblocked, @mindfazer.")
 sys.exit(1 if fails else 0)
