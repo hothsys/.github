@@ -184,7 +184,8 @@ class FakeAPI:
         if "/check-runs" in path:
             return {"check_runs": ok}
         if path.endswith("/pulls/9/reviews?per_page=100"):
-            return []
+            return [{"state": "APPROVED", "commit_id": self.pr_head,
+                     "submitted_at": "2020-01-01T00:00:00Z", "user": {"login": "mindfazer"}}]
         if path.endswith("/issues/9/comments?per_page=100"):
             return []
         if "/commits/" in path:
@@ -309,11 +310,13 @@ check("legacy pending says why", "predates head recording" in text, True)
 check("legacy pending asks for a fresh decision", "React again" in fake.commented[0], True)
 
 
-# Push after the rocket, before discovery: never binds the newer head.
+# Push after the rocket, before discovery: approval names the old head, so the
+# newer head has no trusted exact-head record and never binds.
 class PushedAfterAPI(FakeAPI):
     def __call__(self, path, method="GET", payload=None):
-        if "/commits/" in path:
-            return {"commit": {"committer": {"date": "2999-01-01T00:00:00Z"}}}
+        if path.endswith("/pulls/9/reviews?per_page=100"):
+            return [{"state": "APPROVED", "commit_id": "aaa111",
+                     "submitted_at": "2020-01-01T00:00:00Z", "user": {"login": "mindfazer"}}]
         return super().__call__(path, method, payload)
 
 fake = PushedAfterAPI("ddd444")
@@ -326,6 +329,7 @@ with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", s
 check("push after rocket never merges", cli.call_count, 0)
 check("push after rocket queues nothing", state["pending_merges"], {})
 check("push after rocket asks for a fresh decision", "React again" in fake.commented[0], True)
+check("unverified binding records the drop permanently", "state=dropped" in fake.commented[0], True)
 
 # Old rocket with no permanent record: do nothing instead of guessing.
 class OldRocketAPI(FakeAPI):
@@ -347,7 +351,8 @@ check("old rocket without record never merges", (cli.call_count, state["pending_
 class RecordedAPI(FakeAPI):
     def __call__(self, path, method="GET", payload=None):
         if path.endswith("/issues/9/comments?per_page=100"):
-            return [{"id": 5, "body": cr.rocket_marker(99, "aaa111", "recorded")}]
+            return [{"id": 5, "user": {"login": "admiral-worlock[bot]"},
+                         "body": cr.rocket_marker(99, "aaa111", "recorded")}]
         return super().__call__(path, method, payload)
 
 fake = RecordedAPI("aaa111")
@@ -358,6 +363,61 @@ with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", s
       redirect_stdout(io.StringIO())):
     cr.run()
 check("record restores merge after cache loss", cli.call_args.args[0][-2:], ["--match-head-commit", "aaa111"])
+
+# No approval on the exact head before the rocket: manual path, nothing binds.
+class NoApprovalAPI(FakeAPI):
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/pulls/9/reviews?per_page=100"):
+            return []
+        return super().__call__(path, method, payload)
+
+fake = NoApprovalAPI("aaa111")
+state = {"seen": {}, "pending_merges": {}}
+with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", side_effect=fake.pages),
+      patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+      patch.object(cr, "load_state", return_value=state), patch.object(cr, "save_state"),
+      redirect_stdout(io.StringIO())):
+    cr.run()
+check("unverified initial binding never merges", cli.call_count, 0)
+check("unverified initial binding queues nothing", state["pending_merges"], {})
+check("unverified initial binding stays manual", "stays manual" in fake.commented[0], True)
+
+# Approval submitted after the rocket does not retroactively bind it.
+check("approval after the rocket is not trusted",
+      cr.trusted_head_approval(
+          [{"state": "APPROVED", "commit_id": "aaa111", "submitted_at": "2999-01-01T00:00:00Z"}],
+          "aaa111", rxn(7, "rocket", "hgosalia")), False)
+check("approval on the exact head before the rocket is trusted",
+      cr.trusted_head_approval(
+          [{"state": "APPROVED", "commit_id": "aaa111", "submitted_at": "2020-01-01T00:00:00Z"}],
+          "aaa111", rxn(7, "rocket", "hgosalia")), True)
+
+# A permanent record written by anyone but the Admiral is ignored on recovery:
+# the fresh rocket binds only through the trusted approval, to the real head.
+check("recovery record from a non-Admiral author is ignored",
+      cr.rocket_record([{"user": {"login": "VetchTheSpy"},
+                         "body": cr.rocket_marker(99, "evil111", "recorded")}], 99), None)
+check("recovery record from the Admiral is trusted",
+      cr.rocket_record([{"user": {"login": "admiral-worlock[bot]"},
+                         "body": cr.rocket_marker(99, "aaa111", "recorded")}], 99),
+      {"sha": "aaa111", "state": "recorded"})
+
+class ForgedRecordAPI(FakeAPI):
+    def __call__(self, path, method="GET", payload=None):
+        if path.endswith("/issues/9/comments?per_page=100"):
+            return [{"id": 5, "user": {"login": "VetchTheSpy"},
+                     "body": cr.rocket_marker(99, "evil111", "recorded")}]
+        return super().__call__(path, method, payload)
+
+fake = ForgedRecordAPI("aaa111")
+state = {"seen": {}, "pending_merges": {}}
+with (patch.object(cr, "api", side_effect=fake), patch.object(cr, "api_pages", side_effect=fake.pages),
+      patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, stdout="{}")) as cli,
+      patch.object(cr, "load_state", return_value=state), patch.object(cr, "save_state"),
+      redirect_stdout(io.StringIO())):
+    cr.run()
+check("forged recovery record never merges its SHA",
+      cli.call_args.args[0][-2:], ["--match-head-commit", "aaa111"])
 
 # Exercise actual pagination, then the ready handler, with a mocked transport.
 class PagedRead:

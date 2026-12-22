@@ -151,6 +151,7 @@ ROCKET_MARK = re.compile(
     r"<!-- admiral-worlock-rocket reaction=(\d+) sha=([0-9a-f]+|none) state=(recorded|dropped) -->"
 )
 ROCKET_FRESH_SECONDS = 6 * 3600
+ADMIRAL = "admiral-worlock[bot]"
 
 
 def parse_ts(value):
@@ -167,6 +168,8 @@ def rocket_record(comments, reaction_id):
     PR comment, so losing the cache state file cannot make an old rocket count again."""
     found = None
     for c in comments:
+        if (c.get("user") or {}).get("login") != ADMIRAL:
+            continue  # a marker anyone else wrote proves nothing
         for m in ROCKET_MARK.finditer(c.get("body") or ""):
             if int(m.group(1)) == reaction_id:
                 found = {"sha": m.group(2), "state": m.group(3)}
@@ -177,15 +180,21 @@ def rocket_marker(reaction_id, sha, state):
     return f"<!-- admiral-worlock-rocket reaction={reaction_id} sha={sha} state={state} -->"
 
 
-def head_predates_rocket(pr, reaction):
-    """True only when the head commit is no newer than the rocket. A push after the
-    rocket, even before the next sweep sees it, needs a fresh decision."""
+def trusted_head_approval(reviews, sha, reaction):
+    """True only when an approval review names this exact head and was submitted no
+    later than the rocket. Commit timestamps are author-controlled and a reaction
+    alone does not say which head was on screen, so without that server-timestamped
+    exact-head record the merge stays on the manual path."""
     reacted = parse_ts(reaction.get("created_at"))
     if reacted is None:
         return False
-    commit = api(f"repos/{REPO}/commits/{pr['head']['sha']}")
-    committed = parse_ts(((commit.get("commit") or {}).get("committer") or {}).get("date"))
-    return committed is not None and committed <= reacted
+    return any(
+        r.get("state") == "APPROVED"
+        and r.get("commit_id") == sha
+        and (submitted := parse_ts(r.get("submitted_at"))) is not None
+        and submitted <= reacted
+        for r in reviews
+    )
 
 
 def comment(number, body):
@@ -258,13 +267,15 @@ def main():
                 # which commit this old rocket approved.
                 print(f"PR #{pr['number']}: rocket without a record; ignoring")
                 continue
-            if not head_predates_rocket(pr, r):
-                print(f"PR #{pr['number']}: head pushed after the rocket; needs a fresh rocket")
+            reviews = api(f"repos/{REPO}/pulls/{pr['number']}/reviews?per_page=100")
+            if not trusted_head_approval(reviews, pr["head"]["sha"], r):
+                print(f"PR #{pr['number']}: no trusted exact-head approval; manual path")
                 if not DRY:
                     comment(
                         pr["number"],
-                        "The head was pushed after the Boss's rocket reaction, so it was "
-                        "not merged. React again on the current head to approve it.\n\n"
+                        "No approval review on the current head predates the Boss's rocket "
+                        "reaction, so the rocket was not bound to a commit and the merge "
+                        "stays manual. React again once the current head is approved.\n\n"
                         + rocket_marker(r["id"], "none", "dropped")
                         + "\n\n## Action Items\nNone",
                     )
