@@ -158,6 +158,7 @@ def pr_view(number, sha, state="open", draft=False, mergeable_state="clean"):
         "draft": draft,
         "mergeable_state": mergeable_state,
         "head": {"sha": sha},
+        "user": {"login": "VetchTheSpy"},
     }
 
 
@@ -185,7 +186,8 @@ class FakeAPI:
             return {"check_runs": ok}
         if path.endswith("/pulls/9/reviews?per_page=100"):
             return [{"state": "APPROVED", "commit_id": self.pr_head,
-                     "submitted_at": "2020-01-01T00:00:00Z", "user": {"login": "mindfazer"}}]
+                     "submitted_at": "2020-01-01T00:00:00Z", "user": {"login": "mindfazer"},
+                     "author_association": "COLLABORATOR"}]
         if path.endswith("/issues/9/comments?per_page=100"):
             return []
         if "/commits/" in path:
@@ -316,7 +318,8 @@ class PushedAfterAPI(FakeAPI):
     def __call__(self, path, method="GET", payload=None):
         if path.endswith("/pulls/9/reviews?per_page=100"):
             return [{"state": "APPROVED", "commit_id": "aaa111",
-                     "submitted_at": "2020-01-01T00:00:00Z", "user": {"login": "mindfazer"}}]
+                     "submitted_at": "2020-01-01T00:00:00Z", "user": {"login": "mindfazer"},
+                     "author_association": "COLLABORATOR"}]
         return super().__call__(path, method, payload)
 
 fake = PushedAfterAPI("ddd444")
@@ -383,14 +386,27 @@ check("unverified initial binding queues nothing", state["pending_merges"], {})
 check("unverified initial binding stays manual", "stays manual" in fake.commented[0], True)
 
 # Approval submitted after the rocket does not retroactively bind it.
+def approval(login, assoc="COLLABORATOR", when="2020-01-01T00:00:00Z"):
+    return {"state": "APPROVED", "commit_id": "aaa111", "submitted_at": when,
+            "user": {"login": login}, "author_association": assoc}
+
+
 check("approval after the rocket is not trusted",
       cr.trusted_head_approval(
-          [{"state": "APPROVED", "commit_id": "aaa111", "submitted_at": "2999-01-01T00:00:00Z"}],
-          "aaa111", rxn(7, "rocket", "hgosalia")), False)
-check("approval on the exact head before the rocket is trusted",
+          [approval("mindfazer", when="2999-01-01T00:00:00Z")],
+          "aaa111", rxn(7, "rocket", "hgosalia"), "VetchTheSpy"), False)
+check("trusted non-author approval on the exact head is trusted",
       cr.trusted_head_approval(
-          [{"state": "APPROVED", "commit_id": "aaa111", "submitted_at": "2020-01-01T00:00:00Z"}],
-          "aaa111", rxn(7, "rocket", "hgosalia")), True)
+          [approval("mindfazer")],
+          "aaa111", rxn(7, "rocket", "hgosalia"), "VetchTheSpy"), True)
+check("ineligible reviewer approval is not trusted",
+      cr.trusted_head_approval(
+          [approval("drive-by", assoc="NONE")],
+          "aaa111", rxn(7, "rocket", "hgosalia"), "VetchTheSpy"), False)
+check("author approval is not trusted",
+      cr.trusted_head_approval(
+          [approval("VetchTheSpy")],
+          "aaa111", rxn(7, "rocket", "hgosalia"), "VetchTheSpy"), False)
 
 # A permanent record written by anyone but the Admiral is ignored on recovery:
 # the fresh rocket binds only through the trusted approval, to the real head.

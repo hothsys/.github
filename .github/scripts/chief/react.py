@@ -17,6 +17,7 @@ Boss's own account triggers anything; every other reaction is ignored. v1 scope
 is Boss-only; widening is a later, deliberate step.
 
 Environment: GH_TOKEN, REPO (owner/name), BOSS_LOGIN (hgosalia),
+APPROVERS (JSON list of trusted reviewer logins, as in the gate),
 optional CHIEF_REACT_STATE, MAX_ACTIONS (5). Flag: --dry-run
 """
 
@@ -33,6 +34,8 @@ BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
 DRY = "--dry-run" in sys.argv
 MAX_ACTIONS = int(os.environ.get("MAX_ACTIONS", "5"))
 STATE = os.environ.get("CHIEF_REACT_STATE", "/tmp/chief-react-state.json")
+APPROVERS = set(json.loads(os.environ.get("APPROVERS") or "[]"))
+TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 READY = "+1"  # thumbs-up on the latest issue comment = ready/proceed
 MERGE = "rocket"  # rocket on a PR body = merge when green
@@ -180,16 +183,26 @@ def rocket_marker(reaction_id, sha, state):
     return f"<!-- admiral-worlock-rocket reaction={reaction_id} sha={sha} state={state} -->"
 
 
-def trusted_head_approval(reviews, sha, reaction):
-    """True only when an approval review names this exact head and was submitted no
-    later than the rocket. Commit timestamps are author-controlled and a reaction
-    alone does not say which head was on screen, so without that server-timestamped
-    exact-head record the merge stays on the manual path."""
+def trusted_head_approval(reviews, sha, reaction, author):
+    """True only when a trusted reviewer approved this exact head no later than
+    the rocket. Trusted means the gate's rule: an APPROVERS login or an
+    OWNER, MEMBER, or COLLABORATOR association, never the PR author or the
+    Admiral. Commit timestamps are author-controlled and a reaction alone
+    does not say which head was on screen, so without that
+    server-timestamped exact-head record the merge stays manual."""
     reacted = parse_ts(reaction.get("created_at"))
     if reacted is None:
         return False
+
+    def trusted(r):
+        login = (r.get("user") or {}).get("login")
+        if not login or login in (author, ADMIRAL):
+            return False
+        return login in APPROVERS or r.get("author_association") in TRUSTED_ASSOC
+
     return any(
-        r.get("state") == "APPROVED"
+        trusted(r)
+        and r.get("state") == "APPROVED"
         and r.get("commit_id") == sha
         and (submitted := parse_ts(r.get("submitted_at"))) is not None
         and submitted <= reacted
@@ -268,7 +281,8 @@ def main():
                 print(f"PR #{pr['number']}: rocket without a record; ignoring")
                 continue
             reviews = api(f"repos/{REPO}/pulls/{pr['number']}/reviews?per_page=100")
-            if not trusted_head_approval(reviews, pr["head"]["sha"], r):
+            author = (pr.get("user") or {}).get("login")
+            if not trusted_head_approval(reviews, pr["head"]["sha"], r, author):
                 print(f"PR #{pr['number']}: no trusted exact-head approval; manual path")
                 if not DRY:
                     comment(
