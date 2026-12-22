@@ -386,13 +386,25 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     labels = [label["name"] for label in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
     risk, risk_reasons = risk_of(files, lines, labels, owner_globs)
+    size = lines
+    if lines > LOW_MAX_LINES and author == "dependabot[bot]" and bump in ("patch", "minor"):
+        rows = pr["_patches"]
+        counts = {f["filename"]: f.get("changes") for f in rows if f.get("status") == "modified"}
+        if (
+            "risk:medium" not in labels
+            and len(counts) == len(files) == len(rows)
+            and counts.keys() == set(files)
+            and all(type(n) is int and n >= 0 for n in counts.values())
+            and sum(counts.values()) == lines
+        ):
+            size = sum(n for f, n in counts.items() if not matches(f, ["**/package-lock.json"]))
     if (
         dep_bot
         and risk == "medium"
         and "labeled risk:medium" not in risk_reasons
         and files
         and len(files) <= LOW_MAX_FILES
-        and lines <= LOW_MAX_LINES
+        and size <= LOW_MAX_LINES
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
     ):
         risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
@@ -1077,7 +1089,7 @@ def collect(repo, number, cfg):
     entries = api(f"repos/{repo}/pulls/{number:d}/files?per_page=100", paginate=True)
     files = [f["filename"] for f in entries]
     if pr["user"]["login"] in DEPENDENCY_BOTS:
-        pr["_patches"] = [{"filename": f["filename"], "patch": f.get("patch")} for f in entries]
+        pr["_patches"] = entries
         commits = api(f"repos/{repo}/pulls/{number:d}/commits?per_page=100", paginate=True)
         pr["_verified_dependency_head"] = verified_dependency_head(pr, commits)
         if len(files) != pr.get("changed_files"):
