@@ -60,8 +60,8 @@ esac
             "sha": SHA,
         }
 
-    def lookup(self, payload, *, api_status=0, matches=True, run_status=0, event="push"):
-        runs = [{"databaseId": 123, "headSha": SHA, "event": event}] if matches else []
+    def lookup(self, payload, *, api_status=0, matches=True, run_status=0, event="push", head_branch="main"):
+        runs = [{"databaseId": 123, "headSha": SHA, "event": event, "headBranch": head_branch}] if matches else []
         _, script = step("Find the tested build and its live artifact")
         return self.run_shell(
             script,
@@ -139,7 +139,19 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"no successful build run for {SHA}", result.stdout)
         self.assertIn("--event push", WORKFLOW)
-        self.assertIn("--json databaseId,headSha,event", WORKFLOW)
+        self.assertIn("--branch main", WORKFLOW)
+        self.assertIn("--json databaseId,headSha,event,headBranch", WORKFLOW)
+
+    def test_tag_push_build_is_not_reused(self):
+        # A successful tag-push build for the same commit is a different
+        # source from the reviewed main build (#700); only a push to
+        # main supplies the published artifact.
+        result = self.fallback(
+            self.lookup("unused", head_branch="v1.2.3"),
+            'printf "fixture rebuild\\n"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"no successful build run for {SHA}", result.stdout)
 
     def test_release_gates_and_token_handling(self):
         # The tagged commit must be on main before anything is chosen or

@@ -2,10 +2,10 @@ name: Release app (reusable)
 # Shared release for the hothsys apps (#376). Thin callers carry the tag-push
 # trigger and pass their build artifact name and paths. The release stops
 # unless the tagged commit is part of main (#700), and this job reuses the
-# artifact from the tag commit's latest successful push build run, never a
-# pull request run, so what was tested is what ships. When no successful
-# push run or live artifact exists for the tag SHA, the caller's
-# build-command rebuilds as a fallback, and the release notes say so loudly.
+# artifact from the tag commit's latest successful push-to-main build run,
+# never a pull request, tag-push, or other branch run, so what was tested
+# is what ships. When no successful main push run or live artifact exists
+# for the tag SHA, the caller's build-command rebuilds as a fallback, and the release notes say so loudly.
 # Checkout does not persist credentials (#705), so a rebuild that installs
 # outside packages runs with no saved write token on disk; steps that call
 # the API pass the token explicitly. contents: write lives only here.
@@ -85,12 +85,13 @@ jobs:
           set -euo pipefail
           # sha is set via GITHUB_ENV in the previous step
           # shellcheck disable=SC2154
-          # Push builds only (#700): a pull request run for the same
-          # commit never supplies the published artifact. The helper
-          # checks the event again on the listing it reads.
+          # Main push builds only (#700): a pull request, tag-push, or
+          # other branch run for the same commit never supplies the
+          # published artifact. The helper checks the event and branch
+          # again on the listing it reads.
           run_id=$(gh run list --commit "$sha" --workflow build.yml --status success \
-            --event push --limit 20 \
-            --json databaseId,headSha,event \
+            --event push --branch main --limit 20 \
+            --json databaseId,headSha,event,headBranch \
             | bash .release-src/.github/scripts/chief-release-lookup.sh --pick-run "$sha")
           artifact_id=''
           reason=no-build

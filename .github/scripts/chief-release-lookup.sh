@@ -13,11 +13,13 @@
 #       malformed data, exits nonzero so the release stops.
 #
 #   chief-release-lookup.sh --pick-run SHA
-#       Read `gh run list --json databaseId,headSha,event` output on stdin and
-#       print the databaseId of the first push run whose headSha is exactly
-#       SHA (the list comes newest first). Pull request runs never count.
-#       Prints nothing when no push run matches: a tag can point at a commit
-#       whose only runs are older, failed, or from a pull request.
+#       Read `gh run list --json databaseId,headSha,event,headBranch` output
+#       on stdin and print the databaseId of the first push-to-main run
+#       whose headSha is exactly SHA (the list comes newest first). Pull
+#       request runs never count, and neither do tag pushes or other
+#       branch pushes for the same commit: only the reviewed main build
+#       supplies the published artifact. Prints nothing when no main push
+#       run matches.
 #
 #   chief-release-lookup.sh --pick-artifact NAME
 #       Read the successful run's artifact pages on stdin. Print the exact live
@@ -64,10 +66,11 @@ case "$mode" in
     jq -sr --arg sha "$sha" '
       if length != 1 or (.[0] | type != "array") then error("invalid build-run listing")
       elif any(.[0][]; type != "object" or (.headSha | type != "string")
-          or (.event | type != "string")) then
+          or (.event | type != "string")
+          or (.headBranch | type != "string")) then
         error("invalid build-run record")
       else
-        [.[0][] | select(.headSha == $sha and .event == "push")]
+        [.[0][] | select(.headSha == $sha and .event == "push" and .headBranch == "main")]
         | if length == 0 then empty
           elif (.[0].databaseId | type == "number" and . > 0 and floor == .) then
             .[0].databaseId
