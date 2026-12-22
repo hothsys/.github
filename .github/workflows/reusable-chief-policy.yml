@@ -1,9 +1,10 @@
 name: admiral-worlock-policy (reusable)
 # Checks the knob rules in .github/chief-policy.json (#126) and fails the job
-# when a rule is broken. A caller decides when this runs: in this repo the
-# caller is dispatch-only, and PR policy evaluation is the separate advisory
-# workflow. Whether a "chief-policy" result blocks a merge depends on each
-# repo's own required-check settings; this file does not make it required.
+# when a rule is broken. A caller decides when this runs: in
+# hothsys/.github the caller is dispatch-only, and PR policy evaluation
+# there is the separate advisory workflow. Whether a "chief-policy"
+# result blocks a merge depends on each repo's own required-check
+# settings; this file does not make it required.
 # The policy script runs from THIS repo at the ref the caller pinned, so
 # policy, code and workflow versions move together for that caller.
 on:

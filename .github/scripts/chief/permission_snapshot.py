@@ -106,9 +106,9 @@ def report(snapshot, expected):
         for name, want in expected.items()
     )
     if excess:
-        print(f"::warning::App permission audit: {len(excess)} grant(s) exceed policy")
+        print(f"::error::App permission audit: {len(excess)} grant(s) exceed policy")
     if low:
-        print(f"::warning::App permission audit: {low} grant(s) are below policy")
+        print(f"::error::App permission audit: {low} grant(s) are below policy")
     if not excess and not low:
         print("App permission audit: grants match policy")
         return 0

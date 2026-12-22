@@ -85,6 +85,8 @@ class ManualBaselineTests(unittest.TestCase):
                 1,
             )
         text = result.getvalue()
+        self.assertIn("::error::", text)
+        self.assertNotIn("::warning::", text)
         self.assertIn("2 grant(s) exceed policy", text)
         self.assertIn("1 grant(s) are below policy", text)
         for value in ("contents", "actions", "checks"):
