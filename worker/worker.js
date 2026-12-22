@@ -63,6 +63,7 @@ async function installationToken(env) {
 		await (
 			await gh(jwt, `/app/installations/${id}/access_tokens`, {
 				method: "POST",
+				body: JSON.stringify({ permissions: { actions: "write" } }),
 			})
 		).json()
 	).token;

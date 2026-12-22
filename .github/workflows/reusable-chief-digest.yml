@@ -25,6 +25,8 @@ jobs:
           client-id: "${{ vars.APP_CLIENT_ID }}"
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
           owner: hothsys
+          # This repo's section plus the shared digest issue in .github.
+          repositories: ${{ github.event.repository.name == '.github' && '.github' || format('{0},.github', github.event.repository.name) }}
           permission-contents: read
           permission-issues: write
           permission-pull-requests: read

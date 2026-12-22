@@ -38,7 +38,7 @@ cat > "$tmp/bin/opencode" <<'STUB'
 while [ "$1" != "-m" ]; do shift; done; m="$2"
 echo "$m" >> "$TRIED"
 jq -er --arg m "$m" --arg charter "$GITHUB_WORKSPACE/.chief-src/AGENTS.md" \
-  '.small_model == $m and .instructions == [$charter]' <<<"${OPENCODE_CONFIG_CONTENT:-}" > "$CONFIG_RESULT" || true
+  '.small_model == $m and .instructions == [$charter] and .permission["*"] == "deny" and .permission.bash["*"] == "deny" and (.permission.bash | length > 1)' <<<"${OPENCODE_CONFIG_CONTENT:-}" > "$CONFIG_RESULT" || true
 printf '%s\n' "${OPENCODE_DISABLE_PROJECT_CONFIG:-}" > "$CONFIG_DISABLE"
 b="$(grep "^$m=" "$BEHAVE" | cut -d= -f2)"
 case "$b" in

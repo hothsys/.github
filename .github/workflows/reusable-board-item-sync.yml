@@ -35,6 +35,7 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: hothsys
+          repositories: ${{ github.event.repository.name }}
           permission-organization-projects: write
           permission-issues: read
           permission-pull-requests: read
