@@ -16,25 +16,52 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions:
-      actions: read # Read only the last successful checkpoint from this workflow.
+    permissions: {}
+    env:
+      # Keep this in sync with the explicit discovery token repository subset.
+      SWEEP_PUBLIC_REPOSITORIES: .github,cinefetch,delta,docucloak,fotonervic,frayme,matrix,starter-template,sweepr
     steps:
+      - name: Create the read-only discovery token
+        id: discovery
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          repositories: ${{ env.SWEEP_PUBLIC_REPOSITORIES }}
+          permission-issues: read
+          permission-pull-requests: read
+          permission-organization-projects: read
+      - name: Create the read-only workflow token
+        id: checkpoint
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          repositories: .github
+          permission-contents: read
+          permission-actions: read
+      - name: Read the helper files at the workflow commit
+        uses: actions/checkout@v6
+        with:
+          repository: hothsys/.github
+          ref: ${{ github.sha }}
+          token: ${{ steps.checkpoint.outputs.token }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Board activity sweep
         shell: bash
         env:
-          SWEEP_TOKEN: ${{ github.token }}
+          SWEEP_DISCOVERY_TOKEN: ${{ steps.discovery.outputs.token }}
+          SWEEP_CHECKPOINT_TOKEN: ${{ steps.checkpoint.outputs.token }}
           SWEEP_SLOT: ${{ inputs.slot }}
         run: |
           set -eu
           test "${GITHUB_REPOSITORY}" = hothsys/.github
           [[ "${GITHUB_SHA}" =~ ^[0-9a-f]{40}$ ]]
-          mkdir -p sweep-lib
-          for name in board_sweep_state.py board_sweep_checkpoint.py; do
-            curl --fail --silent --show-error --max-time 8 --max-filesize 65536 \
-              "https://raw.githubusercontent.com/hothsys/.github/${GITHUB_SHA}/.github/scripts/${name}" \
-              --output "sweep-lib/${name}"
-          done
-          export PYTHONPATH="$PWD/sweep-lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export PYTHONPATH="$PWD/.github/scripts"
           python3 - <<'PY'
           import datetime as dt
           import hashlib
@@ -223,7 +250,7 @@ jobs:
           COMMENT_LIMIT = 40
           REVIEW_LIMIT = 40
           PR_LIMIT = 5
-          PUBLIC_CORE_LIMIT = 50
+          MAX_DETAIL_READS = THREAD_LIMIT + 2 * PR_LIMIT
           DONE_PATH = '/orgs/hothsys/projectsV2/2/items'
 
           class CommentCountChanged(ValueError):
@@ -374,12 +401,12 @@ jobs:
                       remaining = read('/rate_limit', {})['resources']['core']['remaining']
                       if type(remaining) is not int or remaining < 0:
                           raise ValueError('Invalid remaining public API allowance')
-                      budget = min(remaining, PUBLIC_CORE_LIMIT - 2)
+                      budget = min(remaining, MAX_DETAIL_READS)
                       review_reads = 0
                       def bounded_read(path, params):
                           nonlocal budget
                           if budget <= 0 or time.monotonic() >= deadline:
-                              raise RuntimeError('Public API allowance exhausted')
+                              raise RuntimeError('GitHub API request budget exhausted')
                           budget -= 1
                           return read(path, params)
 
@@ -423,7 +450,7 @@ jobs:
                               result['warnings'].append('One or more input threads exceed the comment history budget')
                               continue
                           if 'input' in signals and item['comments'] and (budget < 1 or time.monotonic() >= deadline):
-                              result['warnings'].append('Public API allowance exhausted; partial scan')
+                              result['warnings'].append('GitHub API request budget exhausted; partial scan')
                               continue
                           try:
                               thread = discussion(bounded_read, item, repo, signals)
@@ -457,7 +484,7 @@ jobs:
                   except urllib.error.HTTPError as exc:
                       result['warnings'].append(f'Input thread lookup: HTTP {exc.code}; no retry')
                   except RuntimeError:
-                      result['warnings'].append('Public API allowance exhausted; partial scan')
+                      result['warnings'].append('GitHub API request budget exhausted; partial scan')
                   except (OSError, ValueError, KeyError, TypeError, AttributeError):
                       result['warnings'].append('Input thread lookup incomplete; no retry')
               result['items'] = [row for _, row in sorted(seen.items())]
@@ -507,11 +534,14 @@ jobs:
               return state
 
           def main():
-              token = os.environ.pop('SWEEP_TOKEN', '')
-              # Treat the credential as opaque; require only a safe, nonempty header value.
-              if not token or not token.isascii() or not token.isprintable() or any(c.isspace() for c in token):
+              discovery = os.environ.pop('SWEEP_DISCOVERY_TOKEN', '')
+              checkpoint = os.environ.pop('SWEEP_CHECKPOINT_TOKEN', '')
+              def valid_credential(token):
+                  return bool(token and token.isascii() and token.isprintable()
+                              and not any(c.isspace() for c in token))
+              if not valid_credential(discovery) or not valid_credential(checkpoint) or discovery == checkpoint:
                   return {'state': 'failed', 'attempts': 0, 'items': [],
-                          'warnings': ['Workflow authentication token is missing or unsafe for HTTP.']}
+                          'warnings': ['Both separate sweep credentials are required; no GitHub reads attempted.']}
               slot = os.environ.get('SWEEP_SLOT', '')
               now = dt.datetime.now(dt.timezone.utc)
               if slot != now.strftime('%Y-%m-%dT%H'):
@@ -522,9 +552,8 @@ jobs:
                   headers = {'Accept': 'application/vnd.github+json',
                              'User-Agent': 'hothsys-board-activity-sweep',
                              'X-GitHub-Api-Version': '2022-11-28'}
-                  # Public discovery never sends the workflow token to other repositories.
-                  if path.startswith(CHECKPOINT_PREFIX + '/'):
-                      headers['Authorization'] = f'Bearer {token}'
+                  token = checkpoint if path.startswith(CHECKPOINT_PREFIX + '/') else discovery
+                  headers['Authorization'] = f'Bearer {token}'
                   req = urllib.request.Request('https://api.github.com' + path + '?'
                                                + urllib.parse.urlencode(params), headers=headers)
                   with client.open(req, timeout=8) as res:
@@ -554,7 +583,7 @@ jobs:
                   previous = None
                   if artifact is not None:
                       artifact_id, digest = artifact
-                      previous = decode_checkpoint(download_checkpoint(client, token, artifact_id), digest)
+                      previous = decode_checkpoint(download_checkpoint(client, checkpoint, artifact_id), digest)
                   state = build_digest(result, previous, result['now'], allow_bootstrap=artifact is None)
                   Path('checkpoint.json').write_text(json.dumps(state, separators=(',', ':')), encoding='utf-8')
               except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, RuntimeError, zipfile.BadZipFile):
