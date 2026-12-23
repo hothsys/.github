@@ -167,8 +167,16 @@ check("unassigned text asks both agents who can take it",
       all(x in n.lane_nudge_text("ready-unassigned", ["mindfazer", "VetchTheSpy"], 4) for x in ("@mindfazer", "@VetchTheSpy", "who can take it")), True)
 check("blocked text tags the owner for input or action",
       "@hgosalia" in n.lane_nudge_text("blocked-needs-human", ["hgosalia"], 7), True)
-check("branchless Ready text keeps the stable wake prefix",
-      n.lane_nudge_text("ready-assigned", ["mindfazer"], 2, True).splitlines()[1].startswith("No branch or PR yet after about 2 hours. @mindfazer, start"), True)
+ready_body = n.lane_nudge_text("ready-assigned", ["mindfazer"], 2, True)
+check("branchless Ready text keeps the complete stable prefix",
+      ready_body.startswith(n.MARK + "\nNo branch or PR yet after about 2 hours. @mindfazer, start"), True)
+for kind, logins in (("ready-assigned", ["mindfazer"]),
+                     ("ready-unassigned", ["mindfazer", "VetchTheSpy"]),
+                     ("blocked-needs-human", ["hgosalia"])):
+    body = n.lane_nudge_text(kind, logins, 6)
+    bot = "admiral-worlock[bot]"
+    receipt = dict(user={"login": bot}, created_at="2026-12-06T10:30:00Z", body=body)
+    check(f"{kind} receipt is visible to repeat cooldown", n.last_nudge([receipt], bot), ago(1.5))
 
 # Exercise the whole nudge run with inert offline fixtures before any posting.
 from unittest.mock import patch
