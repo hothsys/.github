@@ -358,7 +358,8 @@ def decide_lane_reminder(
 
 
 def lane_nudge_text(kind, logins, idle, branchless=False):
-    marker = f"<!-- admiral-worlock-nudge lane={kind} -->"
+    # Cooldown and branchless follow-through share this exact marker.
+    marker = MARK
     if kind == "ready-assigned" and branchless:
         # Preserve the stable wake prefix recognized by the board-activity report.
         line = f"No branch or PR yet after about {int(idle):d} hours. @{logins[0]}, start the work on this Ready issue with a branch and a PR linked using Closes, or state what blocks you."
