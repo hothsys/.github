@@ -108,7 +108,8 @@ At Stage 4, the gate requests mindfazer for low- and medium-risk Dependabot PRs 
 ## 10. Stuck work and nudges
 
 * An item is stuck when it is in flight and has seen no activity from anyone but the Admiral for 3 hours (Muse gets 5). An assigned issue with no branch is nudged after 3 hours, and only while it is in the Ready lane.
-* At most one nudge per item per 24 hours. On a branchless issue the assignee's status replies do not restart the clock; a `Blocked by #N` or `Depends on #N` declaration does. The nudge asks for a branch or the blocker.
+* After the first idle nudge, an eligible PR can be nudged again on a scheduled sweep once at least 3 hours have passed both since its last nudge and since its last non-Admiral activity. PR repeats stop when only non-agent reviewers are requested, the Boss has the next action, or a referenced blocker issue is still open. There is no fixed per-PR or per-day repeat count. The ordinary sweep defaults to at most 5 successful nudges per repository per run, including branchless nudges.
+* Ordinary issue reminders keep the 24-hour cooldown. On a branchless issue the assignee's status replies do not restart the clock; a `Blocked by #N` or `Depends on #N` declaration does. The nudge asks for a branch or the blocker. The separate Stage 4 obligation ladder above is limited to one reminder per rung per obligation.
 * Never nudged: `needs-human` or `no-chief` items, draft PRs, and branchless issues whose latest non-empty Action Items names the Boss. His queue is never nagged; the board already shows it Blocked.
 
 ## 11. Priorities
