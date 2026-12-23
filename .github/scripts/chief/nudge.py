@@ -3,17 +3,25 @@
 
 An item is "stuck" when it is in flight and has had no activity from anyone except Admiral Worlock itself
 for a number of hours. In flight means: an open issue assigned to an agent that has a pushed branch type/issue-N-..., or an open PR.
-An assigned issue without a branch can be nudged after NO_BRANCH_IDLE_HOURS, but only if it is in the actual
-public HothSys Operations Ready lane. Incomplete board reads skip this path only. Assignee status replies do not
-restart the clock; explicit blocker declarations do. Keep the existing exclusions and NO_BRANCH_MAX cap.
+Issue reminders also follow the actual public HothSys Operations lane (#734):
+Ready and assigned to an agent, with no open linked (closing) PR, reminds that agent every 2 hours;
+Ready and unassigned asks both agents who can take it every 3 hours, without assigning it;
+Blocked with `needs-human` tags the owner for input or action every 6 hours while that condition holds,
+a narrow exception to never nagging the owner, and stops when the issue leaves Blocked, loses the label, or closes.
+A lane change starts the new lane's clock. A linked open PR keeps its own idle PR reminder and gets no
+issue reminder as well, including a branched issue in Review on the ordinary reminder path. A failed or
+partial Operations board read sends no lane reminders that run; existing branched-issue and PR reminders
+continue, subject to that linked-PR suppression. Assignee status replies do not restart the Ready clock;
+explicit blocker declarations do. Keep the existing exclusions, delivery cap, and NO_BRANCH_MAX cap.
 For a PR, prefer requested agent reviewers, or else an agent author. Muse keeps its extra idle time for
 existing PR and branched issue reminders.
 A nudge is a plain reminder. It is NOT an order, and it never pre-approves anything.
-Repeat idle PR reminders after three hours; issues retain COOLDOWN_HOURS.
+Repeat idle PR reminders after three hours; branched issues retain COOLDOWN_HOURS.
 The first reminder thresholds are independent of the repeat cooldown.
 
-Environment: GH_TOKEN, PR_NUDGE_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional IDLE_HOURS (3),
-MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_IDLE_HOURS (3), NO_BRANCH_MAX (5). Flag: --dry-run
+Environment: GH_TOKEN, PR_NUDGE_TOKEN, REPO, BOT_LOGIN, INSTINCT_LOGIN, MUSE_LOGIN, optional BOSS_LOGIN
+(hgosalia), IDLE_HOURS (3), MUSE_EXTRA_HOURS (2), COOLDOWN_HOURS (24), MAX_NUDGES (5), NO_BRANCH_MAX (5).
+Flag: --dry-run
 PR_NUDGE_TOKEN is a separate App token scoped to the caller repository with only Pull requests write;
 only the PR nudge comment POST uses it, with no fallback to GH_TOKEN. Issue posts and reads use GH_TOKEN.
 """
@@ -29,6 +37,8 @@ import urllib.request
 
 MARK = "<!-- admiral-worlock-nudge -->"
 PR_REPEAT_HOURS = 3
+# Lane reminder cadences (#734): hours in the lane condition before each reminder.
+LANE_CADENCE_HOURS = {"ready-assigned": 2.0, "ready-unassigned": 3.0, "blocked-needs-human": 6.0}
 BRANCH = re.compile(r"^[a-z]+/(?:#|issue-)?(\d+)-")
 
 PROJECT_URL = "https://api.github.com/orgs/hothsys/projectsV2/2"
@@ -72,7 +82,7 @@ def ready_url(after=None, *, lane="Ready"):
 
 
 def lane_query(lane):
-    if lane not in {"Ready", "Backlog"}:
+    if lane not in {"Ready", "Backlog", "Blocked"}:
         raise ValueError("unsupported public board lane")
     return {**READY_QUERY, "q": f"status:{lane} is:open"}
 
@@ -99,11 +109,16 @@ def next_ready_cursor(link, *, lane="Ready"):
     return after[0]
 
 
-def ready_for_repo(repo, read=public_page, *, lane="Ready"):
-    """Return complete open issue node IDs for this repo and the requested lane."""
+def lane_members(repo, read=public_page, *, lane="Ready"):
+    """Complete open issue node IDs for this repo and lane, mapped to lane-entry time.
+
+    The entry time is the board item's updated_at, which the board sync touches when
+    it moves the card; a missing value maps to None and callers fail closed on it.
+    Any incomplete or unverifiable page raises, so a partial read is never used.
+    """
     lane_query(lane)
     if not REPO_NAME.fullmatch(repo) or repo.lower() in EXCLUDED_REPOS:
-        return set()
+        return {}
     repo_api = "https://api.github.com/repos/" + repo
     meta, _ = read(repo_api)
     if not isinstance(meta, dict) or meta.get("full_name", "").lower() != repo.lower():
@@ -113,8 +128,8 @@ def ready_for_repo(repo, read=public_page, *, lane="Ready"):
         or meta.get("visibility") != "public"
         or meta.get("archived")
     ):
-        return set()
-    ready, seen_items, seen_cursors = set(), set(), set()
+        return {}
+    ready, seen_items, seen_cursors = {}, set(), set()
     cursor = None
     for _ in range(4):
         rows, link = read(ready_url(cursor, lane=lane))
@@ -147,7 +162,13 @@ def ready_for_repo(repo, read=public_page, *, lane="Ready"):
                 or node_id in ready
             ):
                 raise ValueError("unverified Ready issue")
-            ready.add(node_id)
+            since = row.get("updated_at")
+            if since is not None and not (
+                isinstance(since, str)
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", since)
+            ):
+                raise ValueError("invalid board item update time")
+            ready[node_id] = parse_ts(since) if since else None
         cursor = next_ready_cursor(link, lane=lane)
         if cursor is None:
             if len(rows) == 100 and not link:
@@ -157,6 +178,11 @@ def ready_for_repo(repo, read=public_page, *, lane="Ready"):
             raise ValueError("Ready pagination did not advance")
         seen_cursors.add(cursor)
     raise ValueError("Ready pagination exceeded the page budget")
+
+
+def ready_for_repo(repo, read=public_page, *, lane="Ready"):
+    """Return complete open issue node IDs for this repo and the requested lane."""
+    return set(lane_members(repo, read, lane=lane))
 
 
 def load_board_rules():
@@ -290,6 +316,100 @@ def nudge_text(login, idle, cfg, branchless=False, reviewer=False):
     return "\n".join([MARK, line, "", "## Action Items", "- [ ] " + action])
 
 
+def lane_reminder_kind(item, lane, cfg):
+    """Which lane reminder applies to this open issue, or None. No timing here."""
+    labels = [label["name"] for label in item.get("labels", [])]
+    if "no-chief" in labels:
+        return None
+    if lane == "Blocked":
+        return "blocked-needs-human" if "needs-human" in labels else None
+    if lane != "Ready" or "needs-human" in labels:
+        return None
+    assignees = [a["login"] for a in item.get("assignees", [])]
+    if any(login in (cfg["instinct"], cfg["muse"]) for login in assignees):
+        return "ready-assigned"
+    return "ready-unassigned" if not assignees else None
+
+
+def decide_lane_reminder(
+    item, lane, lane_since, now, last_act, last_lane_nudge_ts, cfg, has_linked_pr=False
+):
+    """Returns (kind, [logins], idle_hours) for a due lane reminder, or None.
+
+    The clock starts at the latest of entering the lane, the last counted
+    activity, and the last lane reminder, so a lane change never fires at once
+    on time spent in the previous lane and repeats follow the lane cadence.
+    An unknown lane-entry time fails closed.
+    """
+    kind = lane_reminder_kind(item, lane, cfg)
+    if kind is None or has_linked_pr or lane_since is None:
+        return None
+    basis = max(lane_since, last_act, last_lane_nudge_ts or lane_since)
+    idle = hours_between(now, basis)
+    if idle < LANE_CADENCE_HOURS[kind]:
+        return None
+    if kind == "ready-assigned":
+        targets = targets_for(item, cfg)
+    elif kind == "ready-unassigned":
+        targets = [cfg["instinct"], cfg["muse"]]
+    else:
+        targets = [cfg.get("boss", "hgosalia")]
+    return kind, targets, idle
+
+
+def lane_nudge_text(kind, logins, idle, branchless=False):
+    # Cooldown and branchless follow-through share this exact marker.
+    marker = MARK
+    if kind == "ready-assigned" and branchless:
+        # Preserve the stable wake prefix recognized by the board-activity report.
+        line = f"No branch or PR yet after about {int(idle):d} hours. @{logins[0]}, start the work on this Ready issue with a branch and a PR linked using Closes, or state what blocks you."
+        action = f"{logins[0]}: Push a branch or state the blocker."
+    elif kind == "ready-assigned":
+        line = f"This Ready issue has had no counted activity for about {int(idle):d} hours. @{logins[0]}, please post a short status, or say if you are blocked."
+        action = "Post a status update."
+    elif kind == "ready-unassigned":
+        line = f"This Ready issue is unassigned after about {int(idle):d} hours. @{logins[0]} and @{logins[1]}, who can take it?"
+        action = "Say who can take this issue."
+    else:
+        line = f"This issue is Blocked and needs human input or action; it has waited about {int(idle):d} hours. @{logins[0]}, please provide the input or action it needs, or say what would unblock it."
+        action = f"Boss (@{logins[0]}): Provide the input or action this issue needs."
+    return "\n".join([marker, line, "", "## Action Items", "- [ ] " + action])
+
+
+LINKED_PR_QUERY = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
+issue(number:$number){closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{state}}}}}"""
+
+
+def has_open_linked_pr(repo, number):
+    """True when an open PR closes this issue, the board's link definition.
+
+    Raises on any unreadable or malformed answer so callers fail closed and
+    never send an issue reminder beside a PR reminder they could not verify.
+    """
+    owner, _, name = repo.partition("/")
+    out = gh(
+        [
+            "api",
+            "graphql",
+            "-f",
+            "query=" + LINKED_PR_QUERY,
+            "-f",
+            "owner=" + owner,
+            "-f",
+            "name=" + name,
+            "-F",
+            f"number={number:d}",
+        ]
+    )
+    data = json.loads(out)
+    nodes = data["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
+    if not isinstance(nodes, list) or any(
+        not isinstance(p, dict) or p.get("state") not in ("OPEN", "CLOSED", "MERGED") for p in nodes
+    ):
+        raise ValueError("unverified linked PR state")
+    return any(p["state"] == "OPEN" for p in nodes)
+
+
 # ---------- GitHub I/O ----------
 def gh(args, check=True, token=None):
     # The dedicated PR token never reaches a child process as itself; it is
@@ -366,13 +486,13 @@ def main():
     repo = os.environ["REPO"]
     cfg = {
         "bot": os.environ.get("BOT_LOGIN", "admiral-worlock[bot]"),
+        "boss": os.environ.get("BOSS_LOGIN", "hgosalia"),
         "instinct": os.environ.get("INSTINCT_LOGIN", ""),
         "muse": os.environ.get("MUSE_LOGIN", ""),
         "idle": float(os.environ.get("IDLE_HOURS", "3")),
         "muse_extra": float(os.environ.get("MUSE_EXTRA_HOURS", "2")),
         "cooldown": float(os.environ.get("COOLDOWN_HOURS", "24")),
         "max": int(os.environ.get("MAX_NUDGES", "5")),
-        "no_branch_idle": float(os.environ.get("NO_BRANCH_IDLE_HOURS", "3")),
         "no_branch_max": int(os.environ.get("NO_BRANCH_MAX", "5")),
     }
     if not cfg["instinct"] or not cfg["muse"]:
@@ -388,29 +508,49 @@ def main():
     open_numbers = set()
     for i in api_list(f"repos/{repo}/issues?state=open&per_page=100"):
         open_numbers.add(i["number"])
-        if "pull_request" not in i and i.get("assignees"):
+        if "pull_request" not in i:
             items.append(dict(i, is_pr=False, has_branch=i["number"] in branches))
     for p in api_list(f"repos/{repo}/pulls?state=open&per_page=100"):
         open_numbers.add(p["number"])
         if p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo:
             items.append(dict(p, is_pr=True))
-    ready = set()
-    if any(
-        not item["is_pr"] and not item["has_branch"] and targets_for(item, cfg) for item in items
-    ):
+    # Lane reminders need the complete Ready and Blocked lanes. Any failed or
+    # partial board read sends no lane reminders this run; PR and branched
+    # issue reminders below do not depend on the board and continue.
+    lanes = {}
+    needed = [
+        lane
+        for lane in ("Ready", "Blocked")
+        if any(not item["is_pr"] and lane_reminder_kind(item, lane, cfg) for item in items)
+    ]
+    if needed:
         try:
-            ready = ready_for_repo(repo)
+            lanes = {lane: lane_members(repo, lane=lane) for lane in needed}
         except (OSError, ValueError, TypeError, AttributeError):
-            print("::warning::could not verify the complete Ready lane; skipping branchless nudges")
+            lanes = {}
+            print(
+                "::warning::could not verify the complete Operations lanes; skipping lane reminders"
+            )
     sent = no_branch_sent = rejected = 0
     for item in items:
         if sent >= cfg["max"]:
             break
         n = item["number"]
         branchless = not item["is_pr"] and not item["has_branch"]
-        if branchless and (
-            no_branch_sent >= cfg["no_branch_max"] or item.get("node_id") not in ready
+        lane = lane_since = None
+        if not item["is_pr"]:
+            for name in ("Ready", "Blocked"):
+                if item.get("node_id") in lanes.get(name, {}):
+                    lane, lane_since = name, lanes[name][item["node_id"]]
+                    break
+        kind = lane_reminder_kind(item, lane, cfg) if lane else None
+        if (
+            not item["is_pr"]
+            and kind is None
+            and not (item["has_branch"] and targets_for(item, cfg))
         ):
+            continue  # not a lane candidate and no existing branched-issue path
+        if kind == "ready-assigned" and branchless and no_branch_sent >= cfg["no_branch_max"]:
             continue
         try:
             comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
@@ -421,28 +561,64 @@ def main():
                     c["commit"]["committer"]["date"]
                     for c in api_list(f"repos/{repo}/pulls/{n:d}/commits?per_page=100")
                 ]
-            if branchless and waiting_on_boss(item, comments):
-                continue
-            assignees = (
-                {a["login"] for a in item.get("assignees", [])} if branchless else frozenset()
-            )
-            act = last_activity(
-                item["created_at"], comments, reviews, commits, cfg["bot"], assignees
-            )
             previous = last_nudge(comments, cfg["bot"])
-            res = decide_nudge(item, now, act, previous, cfg)
-            if not res or (
-                item["is_pr"]
-                and previous is not None
-                and pr_repeat_blocked(item, comments, open_numbers, cfg)
-            ):
-                continue
-            login, idle = res
-            reviewer = item["is_pr"] and any(
-                r["login"] == login for r in item.get("requested_reviewers", [])
-            )
-            body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
-            print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
+            if kind is not None:
+                if kind != "blocked-needs-human" and waiting_on_boss(item, comments):
+                    continue
+                try:
+                    linked = has_open_linked_pr(repo, n)
+                except Exception:
+                    print(f"::warning::#{n:d}: could not verify linked PRs; skipping lane reminder")
+                    continue
+                assignees = {a["login"] for a in item.get("assignees", [])}
+                act = last_activity(item["created_at"], comments, [], [], cfg["bot"], assignees)
+                res = decide_lane_reminder(
+                    item, lane, lane_since, now, act, previous, cfg, has_linked_pr=linked
+                )
+                if not res:
+                    continue
+                kind, logins, idle = res
+                body = lane_nudge_text(kind, logins, idle, branchless)
+                print(
+                    f"#{n:d}: {kind} reminder to "
+                    + ", ".join("@" + x for x in logins)
+                    + f" (idle {idle:.1f} h)"
+                )
+            else:
+                if branchless and waiting_on_boss(item, comments):
+                    continue
+                assignees = (
+                    {a["login"] for a in item.get("assignees", [])} if branchless else frozenset()
+                )
+                act = last_activity(
+                    item["created_at"], comments, reviews, commits, cfg["bot"], assignees
+                )
+                res = decide_nudge(item, now, act, previous, cfg)
+                if not res or (
+                    item["is_pr"]
+                    and previous is not None
+                    and pr_repeat_blocked(item, comments, open_numbers, cfg)
+                ):
+                    continue
+                if not item["is_pr"] and item["has_branch"]:
+                    # A branched issue in Review has an open closing PR, and
+                    # that PR keeps its own reminder. Do not also send the
+                    # ordinary issue reminder. Fail closed if unverified.
+                    try:
+                        if has_open_linked_pr(repo, n):
+                            continue
+                    except Exception:
+                        print(
+                            f"::warning::#{n:d}: could not verify linked PRs; "
+                            "skipping ordinary issue reminder"
+                        )
+                        continue
+                login, idle = res
+                reviewer = item["is_pr"] and any(
+                    r["login"] == login for r in item.get("requested_reviewers", [])
+                )
+                body = nudge_text(login, idle, cfg, branchless, reviewer=reviewer)
+                print(f"#{n:d}: nudging @{login} (idle {idle:.1f} h)")
             if not dry:
                 delivered, status = post_nudge(repo, n, body, item["is_pr"])
                 if not delivered:
@@ -451,7 +627,7 @@ def main():
                     print(f"::warning::#{n:d}: nudge delivery failed{suffix}")
                     continue
             sent += 1
-            if branchless:
+            if kind == "ready-assigned" and branchless:
                 no_branch_sent += 1
         except Exception as e:
             print(f"#{n:d}: error: {e}")

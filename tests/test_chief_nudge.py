@@ -56,6 +56,7 @@ def box(repo, number, node, state="open", kind="Issue"):
         "project_url": n.PROJECT_URL,
         "archived_at": None,
         "content_type": kind,
+        "updated_at": "2026-12-01T12:00:00Z",
         "content": {
             "repository_url": "https://api.github.com/repos/" + repo,
             "url": f"https://api.github.com/repos/{repo}/issues/{number}",
@@ -87,6 +88,10 @@ b = box("hothsys/delta", 11, "I_11")
 c = box(repo, 12, "I_12")
 load, calls = pages({meta: public, start: ([a, b], link), next_page: ([c], "")})
 check("collect complete Ready membership in this repo", n.ready_for_repo(repo, load), {"I_10", "I_12"})
+load, _ = pages({meta: public, start: ([a, c], "")})
+check("lane members carry the lane-entry time", n.lane_members(repo, load),
+      {"I_10": n.parse_ts("2026-12-01T12:00:00Z"), "I_12": n.parse_ts("2026-12-01T12:00:00Z")})
+check("Blocked is a readable lane", "status%3ABlocked" in n.ready_url(lane="Blocked"), True)
 check("pagination advances once", calls, [meta, start, next_page])
 load, calls = pages({meta: ({"full_name": repo, "visibility": "private", "private": True}, "")})
 check("private repository has no Ready notices", n.ready_for_repo(repo, load), set())
@@ -129,18 +134,71 @@ check("PR repeat skips a verified open blocker", n.pr_repeat_blocked(pr30, [bloc
 check("closed blocker does not prevent a PR repeat", n.pr_repeat_blocked(pr30, [block], {30}, dcfg), False)
 check("outside comment cannot block repeat reminders", n.pr_repeat_blocked(pr30, [dict(block, user={"login": "outsider"})], {30, 31}, dcfg), False)
 
+# Lane reminder cadences (#734): exact boundaries, selection, and stop conditions.
+lcfg = dict(cfg, boss="hgosalia")
+def lane(item, lane_name, since_h, act_h=None, prev_h=None, linked=False):
+    return n.decide_lane_reminder(item, lane_name, ago(since_h) if since_h is not None else None,
+                                  now, ago(since_h if act_h is None else act_h),
+                                  ago(prev_h) if prev_h is not None else None, lcfg,
+                                  has_linked_pr=linked)
+ra, ru = issue(["mindfazer"], False), issue([], False)
+bh = issue(["mindfazer"], False, ["needs-human"])
+check("Ready assigned just before 2h: no reminder", lane(ra, "Ready", 1.99), None)
+check("Ready assigned at exactly 2h: remind the agent", lane(ra, "Ready", 2.0), ("ready-assigned", ["mindfazer"], 2.0))
+check("Ready assigned repeat just before 2h after last reminder", lane(ra, "Ready", 50, prev_h=1.99), None)
+check("Ready assigned repeat at exactly 2h after last reminder", lane(ra, "Ready", 50, prev_h=2.0)[0], "ready-assigned")
+check("Ready unassigned just before 3h: no reminder", lane(ru, "Ready", 2.99), None)
+check("Ready unassigned at exactly 3h: ask both agents", lane(ru, "Ready", 3.0), ("ready-unassigned", ["mindfazer", "VetchTheSpy"], 3.0))
+check("Blocked needs-human just before 6h: no reminder", lane(bh, "Blocked", 5.99), None)
+check("Blocked needs-human at exactly 6h: tag the owner", lane(bh, "Blocked", 6.0), ("blocked-needs-human", ["hgosalia"], 6.0))
+check("Blocked needs-human repeat at exactly 6h", lane(bh, "Blocked", 50, prev_h=6.0)[0], "blocked-needs-human")
+check("lane change starts the new clock: old activity, new lane", lane(ra, "Ready", 0.5, act_h=100), None)
+check("new lane clock reaches its own boundary", lane(ra, "Ready", 2.0, act_h=100)[0], "ready-assigned")
+check("unknown lane-entry time fails closed", lane(ra, "Ready", None, act_h=100), None)
+check("linked open PR: no issue reminder", lane(ra, "Ready", 10, linked=True), None)
+check("linked open PR: no Blocked reminder either", lane(bh, "Blocked", 10, linked=True), None)
+check("leaving Blocked stops needs-human reminder", lane(bh, "Ready", 10), None)
+check("losing needs-human stops Blocked reminder", lane(issue(["mindfazer"], False), "Blocked", 10), None)
+check("closed or other lane: no reminder", lane(ra, "Backlog", 10), None)
+check("Ready assigned only to the owner: nobody", lane(issue(["hgosalia"], False), "Ready", 10), None)
+check("no-chief Ready: no reminder", lane(issue(["mindfazer"], False, ["no-chief"]), "Ready", 10), None)
+check("no-chief Blocked needs-human: no reminder", lane(issue([], False, ["needs-human", "no-chief"]), "Blocked", 10), None)
+check("unassigned text asks both agents who can take it",
+      all(x in n.lane_nudge_text("ready-unassigned", ["mindfazer", "VetchTheSpy"], 4) for x in ("@mindfazer", "@VetchTheSpy", "who can take it")), True)
+check("blocked text tags the owner for input or action",
+      "@hgosalia" in n.lane_nudge_text("blocked-needs-human", ["hgosalia"], 7), True)
+ready_body = n.lane_nudge_text("ready-assigned", ["mindfazer"], 2, True)
+check("branchless Ready text keeps the complete stable prefix",
+      ready_body.startswith(n.MARK + "\nNo branch or PR yet after about 2 hours. @mindfazer, start"), True)
+for kind, logins in (("ready-assigned", ["mindfazer"]),
+                     ("ready-unassigned", ["mindfazer", "VetchTheSpy"]),
+                     ("blocked-needs-human", ["hgosalia"])):
+    body = n.lane_nudge_text(kind, logins, 6)
+    bot = "admiral-worlock[bot]"
+    receipt = dict(user={"login": bot}, created_at="2026-12-06T10:30:00Z", body=body)
+    check(f"{kind} receipt is visible to repeat cooldown", n.last_nudge([receipt], bot), ago(1.5))
+
 # Exercise the whole nudge run with inert offline fixtures before any posting.
 from unittest.mock import patch
 import subprocess
 
 
-def run_nudges(ready_result, pr_token="pr-fixture-token"):
+def run_nudges(ready_result, pr_token="pr-fixture-token", blocked_result=None, linked=(), extra_issues=()):
+    old = n.parse_ts("2020-01-01T12:00:00Z")
+    def members(_repo, lane="Ready"):
+        result = ready_result if lane == "Ready" else (blocked_result or {})
+        if isinstance(result, Exception):
+            raise result
+        if callable(result):
+            result = result(_repo)
+        return {node: old for node in result} if isinstance(result, (set, list)) else result
     posts = []
     def items(path):
         if "/branches?" in path:
             return [{"name": "fix/issue-20-fixture"}]
         if "/issues?" in path:
-            return [dict(issue(["mindfazer"], False), number=num, node_id=f"I_{num}", created_at="2020-01-01T12:00:00Z") for num in (10, 11, 20)]
+            base = [dict(issue(["mindfazer"], False), number=num, node_id=f"I_{num}", created_at="2020-01-01T12:00:00Z") for num in (10, 11, 20)]
+            return base + [dict(it, created_at="2020-01-01T12:00:00Z") for it in extra_issues]
         if "/pulls?" in path:
             return [dict(pr, number=30, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z")]
         return []
@@ -151,7 +209,7 @@ def run_nudges(ready_result, pr_token="pr-fixture-token"):
     env = {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy", "GH_TOKEN": "shared-fixture-token"}
     if pr_token is not None:
         env["PR_NUDGE_TOKEN"] = pr_token
-    with patch.dict(n.os.environ, env, clear=True), patch.object(n, "api_list", items), patch.object(n.subprocess, "run", writes), patch.object(n, "ready_for_repo", side_effect=ready_result), patch.object(n.sys, "argv", ["test"]):
+    with patch.dict(n.os.environ, env, clear=True), patch.object(n, "api_list", items), patch.object(n.subprocess, "run", writes), patch.object(n, "lane_members", members), patch.object(n, "has_open_linked_pr", lambda _r, num: num in linked), patch.object(n.sys, "argv", ["test"]):
         n.main()
     return posts
 
@@ -159,7 +217,27 @@ posts = run_nudges(lambda _: {"I_10"})
 check("only actual Ready branchless items post", [p for p, _, _ in posts], [f"repos/{repo}/issues/{i}/comments" for i in (10,20,30)])
 check("issue posts keep the shared token, only the PR post uses the dedicated token", [t for _, t, _ in posts], ["shared-fixture-token", "shared-fixture-token", "pr-fixture-token"])
 check("dedicated token name reaches no child environment", [flag for _, _, flag in posts], [False, False, False])
-check("unverified board makes zero branchless posts, keeps normal nudges", [p for p, _, _ in run_nudges(ValueError("incomplete"))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+check("unverified board makes zero lane posts, keeps PR and branched nudges", [p for p, _, _ in run_nudges(ValueError("incomplete"))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+check("partial board read (Blocked fails) also sends no lane posts", [p for p, _, _ in run_nudges({"I_10"}, blocked_result=ValueError("partial"), extra_issues=(dict(issue(["mindfazer"], False, ["needs-human"]), number=41, node_id="I_41"),))], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+check("linked open PR: no issue lane post, PR reminder unchanged", [p for p, _, _ in run_nudges({"I_10"}, linked={10})], [f"repos/{repo}/issues/{i}/comments" for i in (20,30)])
+# Issue 20 has a branch and is in neither Ready nor Blocked; with PR 30 as
+# its open linked (closing) PR it is the branched issue in Review case. It
+# stays quiet on the ordinary path while PR 30 keeps its normal reminder.
+check("branched issue in Review with linked PR: issue quiet, PR reminder unchanged", [p for p, _, _ in run_nudges({"I_10"}, linked={20})], [f"repos/{repo}/issues/{i}/comments" for i in (10,30)])
+unassigned = dict(issue([], False), number=40, node_id="I_40")
+blocked_human = dict(issue(["mindfazer"], False, ["needs-human"]), number=41, node_id="I_41")
+check("Ready unassigned and Blocked needs-human lane posts go out",
+      [p for p, _, _ in run_nudges({"I_10", "I_40"}, blocked_result={"I_41"}, extra_issues=(unassigned, blocked_human))],
+      [f"repos/{repo}/issues/{i}/comments" for i in (10, 20, 40, 41, 30)])
+check("leaving Blocked stops the needs-human reminder",
+      [p for p, _, _ in run_nudges({"I_10"}, blocked_result=set(), extra_issues=(blocked_human,))],
+      [f"repos/{repo}/issues/{i}/comments" for i in (10, 20, 30)])
+check("losing needs-human in Blocked stops the reminder",
+      [p for p, _, _ in run_nudges({"I_10"}, blocked_result={"I_41"}, extra_issues=(dict(blocked_human, labels=[]),))],
+      [f"repos/{repo}/issues/{i}/comments" for i in (10, 20, 30)])
+check("no-chief stops every lane reminder",
+      [p for p, _, _ in run_nudges({"I_40"}, blocked_result={"I_41"}, extra_issues=(dict(unassigned, labels=[{"name": "no-chief"}]), dict(blocked_human, labels=[{"name": "needs-human"}, {"name": "no-chief"}])))],
+      [f"repos/{repo}/issues/{i}/comments" for i in (20, 30)])
 check("missing dedicated token: PR post fails closed, issue posts still go out on the shared token", [(p, t) for p, t, _ in run_nudges(lambda _: {"I_10"}, pr_token=None)], [(f"repos/{repo}/issues/{i}/comments", "shared-fixture-token") for i in (10,20)])
 check("empty dedicated token: no fallback to the shared token", [p for p, _, _ in run_nudges(lambda _: {"I_10"}, pr_token="")], [f"repos/{repo}/issues/{i}/comments" for i in (10,20)])
 # Actual child environments: the dedicated token is stripped from every
