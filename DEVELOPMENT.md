@@ -107,9 +107,9 @@ At Stage 4, the gate requests mindfazer for low- and medium-risk Dependabot PRs 
 
 ## 10. Stuck work and nudges
 
-* An item is stuck when it is in flight and has seen no activity from anyone but the Admiral for 3 hours (Muse gets 5). An assigned issue with no branch is nudged after 3 hours, and only while it is in the Ready lane.
-* At most one nudge per item per 24 hours. On a branchless issue the assignee's status replies do not restart the clock; a `Blocked by #N` or `Depends on #N` declaration does. The nudge asks for a branch or the blocker.
-* Never nudged: `needs-human` or `no-chief` items, draft PRs, and branchless issues whose latest non-empty Action Items names the Boss. His queue is never nagged; the board already shows it Blocked.
+* An item is stuck when it is in flight and has seen no activity from anyone but the Admiral for 3 hours (Muse gets 5). Issue reminders follow the actual Operations lane: Ready and assigned to an agent, with no open linked (closing) PR, reminds that agent every 2 hours; Ready and unassigned asks both agents who can take it every 3 hours, without assigning it; Blocked with `needs-human` tags the Boss for input or action every 6 hours while that condition holds, and stops when the issue leaves Blocked, loses the label, or closes. A lane change starts the new lane's clock, and a failed or partial board read sends no lane reminders that run.
+* A linked open PR keeps its own idle PR reminder (first at 3 hours, Muse 5; repeats every 3 hours) and gets no issue reminder as well. Branched issues outside the lane rules keep at most one nudge per 24 hours. On a Ready issue the assignee's status replies do not restart the clock; a `Blocked by #N` or `Depends on #N` declaration does. The per-run delivery cap still applies.
+* Never nudged: `no-chief` items, draft PRs, and Ready issues whose latest non-empty Action Items names the Boss. The Blocked `needs-human` reminder is the one narrow exception to never nagging the Boss; his queue is otherwise never nagged.
 
 ## 11. Priorities
 

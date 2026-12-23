@@ -95,8 +95,11 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   `Blocked by: owner/repo#N` or `blocked by #N` (or GitHub's blocked-by relation). When all are closed or merged,
   the Admiral posts one comment to the assignee, and the next board run moves the card out of Blocked.
 - Nudge: an assigned issue with a branch, or an open PR, with no activity for 3 hours gets one reminder to the
-  assignee per 24 hours. An assigned issue with no branch is nudged after 3 hours, only while it is in the Ready lane; the assignee's
-  status replies do not restart the clock, but a blocker declaration does. Never while the issue is waiting on the owner.
+  assignee per 24 hours. Lane reminders follow the Operations board: Ready and assigned with no open linked PR
+  reminds the agent every 2 hours, Ready and unassigned asks both agents every 3 hours, and Blocked with
+  `needs-human` tags the owner every 6 hours while that condition holds (the one exception to never nagging him).
+  A lane change starts the new lane's clock; a failed or partial board read sends no lane reminders that run.
+  The assignee's status replies do not restart the Ready clock, but a blocker declaration does.
 - Conflict notice: one comment to the PR author per head commit when the PR has merge conflicts.
 - Stage 4 CI retries: one automatic capacity retry per commit counts as the first retry; it can cover multiple verified no-runner jobs when every unsuccessful job qualifies. Mindfazer or Vetch may request `@admiral-worlock rerun` for eligible failed CI on the current commit, with run and job IDs when ambiguous. Admiral runs up to two further attempts per commit on the same selected job. Stop on success; if both Admiral tries fail, mark `needs-human`, ask the owner, and keep it in the Digest.
 - Stage 4 follow-through: for verified red CI, unanswered Action Items, or repeated idle nudges with no branch, remind the assigned agent at 2 working hours, ask the other agent to help at 6, and mark `needs-human` with an owner Action Item at 24. Working hours are 7 AM to 9 PM Eastern. Do not nudge held or already-blocked work.
