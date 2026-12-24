@@ -257,13 +257,55 @@ class BoardSweepSummary(unittest.TestCase):
                 self.assertNotIn("Fixture", self.render(out))
 
     def test_partial_does_not_publish_items(self):
-        for item in (candidate(1, ASK, 41), candidate(1, ASK, 1)):
+        for item in (candidate(1, ASK, -1), candidate(1, ASK, 1)):
             out, _ = self.run_sweep(inputs=[item])
             self.assertEqual(out["state"], "partial")
             self.assertIn("No report or checkpoint was published", self.render(out))
             self.assertIn("No requests were verified in this partial scan", self.render(out))
             self.assertNotIn("Activity sweep complete", self.render(out))
             self.assertNotIn("Fixture", self.render(out))
+
+    def test_long_discussion_is_linked_and_checkpoint_advances(self):
+        long = candidate(1, ASK, comments=41, pr=True)
+        ordinary = candidate(2, ASK, comments=40)
+        rows = [comment(2, n, "VetchTheSpy", "Context") for n in range(1, 41)]
+        out, calls = self.run_sweep(
+            inputs=[long, ordinary], reviews=[long], responses={
+                "/repos/hothsys/example/issues/2/comments": rows,
+                "/repos/hothsys/example/pulls/1": pull(1),
+                "/repos/hothsys/example/pulls/1/reviews": [],
+            },
+        )
+        self.assertEqual(out["state"], "complete")
+        self.assertEqual(out["warnings"], [])
+        self.assertNotIn("/repos/hothsys/example/issues/1/comments", calls)
+        self.assertEqual(calls["/repos/hothsys/example/issues/2/comments"], 1)
+        self.assertEqual([(row["number"], row["signals"]) for row in out["items"]],
+                         [(1, ["review"]), (2, ["input"])])
+        prefix = functions["item_prefix"](long["node_id"])
+        old_input, old_review = prefix + "input/99", prefix + "review/old"
+        state = {"since": 100, "deferred": False, "new_at": 110, "reminded_at": None}
+        previous = {"version": 1, "complete_at": 150, "items": {old_input: state, old_review: state}}
+        now = 1800000000
+        out["now"] = now
+        checkpoint = functions["build_digest"](out, previous, now)
+        self.assertEqual(checkpoint["complete_at"], now)
+        self.assertEqual(checkpoint["items"][old_input], state)
+        self.assertNotIn(old_review, checkpoint["items"])
+        summary = self.render(out)
+        self.assertIn("[example #1](https://github.com/hothsys/example/pull/1) | Too long, check directly", summary)
+        self.assertIn("Activity sweep complete", summary)
+        self.assertNotIn("checkpoint not advanced", summary)
+
+    def test_long_thread_does_not_clear_independent_partial_state(self):
+        long = candidate(1, comments=41)
+        malformed = candidate(2, comments=True)
+        out, calls = self.run_sweep(inputs=[long, malformed])
+        self.assertEqual(out["state"], "partial")
+        self.assertNotIn("/repos/hothsys/example/issues/1/comments", calls)
+        self.assertIsNone(functions["build_digest"](out, None, 100, allow_bootstrap=True))
+        self.assertIn("Too long, check directly", self.render(out))
+        self.assertIn("No report or checkpoint was published", self.render(out))
 
     def test_comment_inventory_change_defers_only_that_thread(self):
         import sys
