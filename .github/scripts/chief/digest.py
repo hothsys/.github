@@ -13,7 +13,7 @@ The section posts without it when every model fails or any open PR is held or un
 The section carries <!-- factory-digest:REPO --> and is upserted in place on the digest issue.
 
 Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO (default hothsys/.github),
-BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated), CHIEF_OPENROUTER_BASE (OpenRouter API base). Flags: --dry-run (print, do not post), --data-only (write the
+BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), CHIEF_OPENROUTER_KEY and PROSE_MODELS (comma separated), CHIEF_OPENROUTER_BASE (OpenRouter API base). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
 
@@ -552,7 +552,7 @@ def request_prose(key, raw, model, ask, deadline):
 
 def prose(text, blocked, linked, retry=None):
     """One ordered, time-bounded pass; returns the first accepted prose and its served model ID."""
-    key = os.environ.get("OPENROUTER_API_KEY")
+    key = os.environ.get("CHIEF_OPENROUTER_KEY")
     if not key:
         return "", None
     deadline = time.monotonic() + PROSE_PASS_SECONDS
@@ -653,7 +653,7 @@ def main():
             if written:
                 body = section(repo, data, written, boss, model)
             else:
-                second_pass = bool(os.environ.get("OPENROUTER_API_KEY") and free_models())
+                second_pass = bool(os.environ.get("CHIEF_OPENROUTER_KEY") and free_models())
     if "--data-only" in sys.argv:
         with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
             fh.write(body + "\n")
