@@ -87,7 +87,9 @@ export async function installationToken(env, request = gh, jwt = null) {
 			undefined,
 			request,
 		);
-		if (!Array.isArray(installations) || installations.length === 0) break;
+		if (!Array.isArray(installations))
+			throw new Error("GitHub installations response is not a list");
+		if (installations.length === 0) break;
 		installation = installations.find((i) => i.account?.login === "hothsys");
 		if (installations.length < 100) break;
 	}
@@ -324,9 +326,10 @@ export default {
 					if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
 				}
 			})().catch((error) => {
-				// One clear error line per failed wake-up, instead of an
-				// unhandled rejection with no repo or call context.
+				// One clear error line per failed wake-up, then rethrow so
+				// Cloudflare records the Cron event as failed, not successful.
 				console.error(`scheduled run failed: ${error.message}`);
+				throw error;
 			}),
 		);
 	},

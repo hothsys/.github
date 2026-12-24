@@ -12,7 +12,7 @@ if not node:
 
 harness = """
 import assert from "node:assert";
-import {
+import worker, {
 	dispatchOutcome,
 	findInstallation,
 	installationToken,
@@ -64,6 +64,29 @@ await assert.rejects(
 	),
 	/no token/,
 );
+// A non-array 2xx installations response is invalid, not end of pagination,
+// on the first page and after a valid full page alike.
+await assert.rejects(
+	installationToken({}, async () => reply(200, { message: "nope" }), "jwt"),
+	/installations response is not a list/,
+);
+await assert.rejects(
+	installationToken(
+		{},
+		async (_t, path) =>
+			path.endsWith("page=1")
+				? reply(
+						200,
+						Array.from({ length: 100 }, (_, i) => ({
+							id: i,
+							account: { login: `other-${i}` },
+						})),
+					)
+				: reply(200, { message: "nope" }),
+		"jwt",
+	),
+	/installations response is not a list/,
+);
 // Happy path, with the installation on the second page.
 const many = Array.from({ length: 100 }, (_, i) => ({
 	id: i,
@@ -111,6 +134,25 @@ assert.equal(dispatchOutcome(204), "accepted");
 assert.equal(dispatchOutcome(404), "skipped");
 assert.equal(dispatchOutcome(403), "error");
 assert.equal(dispatchOutcome(500), "error");
+
+// A scheduled run that fails before dispatch logs once and rejects the
+// waitUntil promise, so the Cron event is recorded as failed.
+let captured;
+const logged = [];
+const realError = console.error;
+console.error = (...args) => logged.push(args.join(" "));
+try {
+	await worker.scheduled(
+		{ cron: "0 12 * * *", scheduledTime: Date.now() },
+		{},
+		{ waitUntil: (p) => (captured = p) },
+	);
+	await assert.rejects(captured);
+} finally {
+	console.error = realError;
+}
+assert.equal(logged.length, 1);
+assert.match(logged[0], /^scheduled run failed: /);
 
 console.log("worker hardening harness: all checks passed");
 """
