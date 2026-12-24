@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -456,30 +457,96 @@ def section(repo, data, prose, boss, prose_model=None):
     return "\n".join(lines)
 
 
-def model_cooldown(cmd, model):
+PROSE_PASS_SECONDS = 90
+PROSE_RETRY_DELAY_SECONDS = 120
+
+
+def model_cooldown(cmd, model, timeout):
     """Record a cool/bench for a model via the sibling chief-models.py; never fatal."""
+    if timeout <= 0:
+        return
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chief-models.py")
     try:
-        subprocess.run([sys.executable, script, cmd, model], timeout=30, check=False)
+        subprocess.run([sys.executable, script, cmd, model], timeout=min(30, timeout), check=False)
     except Exception as e:
         print(f"prose: could not record {cmd} for {model}: {e}", file=sys.stderr)
 
 
-def prose(text, blocked, linked):
-    """One or two sentences about the section, with the served model ID, from the first accepted response."""
-    key = os.environ.get("OPENROUTER_API_KEY")
-    models = [
-        (m.strip(), m.strip().removeprefix("openrouter/"))
-        for m in os.environ.get("PROSE_MODELS", "").split(",")
-        if m.strip()
+def free_models():
+    return [
+        (raw, raw.removeprefix("openrouter/"))
+        for item in os.environ.get("PROSE_MODELS", "").split(",")
+        if (raw := item.strip()).endswith(":free")
     ]
+
+
+def compact_section(text):
+    """Remove markup and keep whole lines within half the original section size."""
+    remaining = min(2400, len(text) // 2)
+    lines = []
+    for line in text.splitlines():
+        line = html.unescape(re.sub(r"<[^>]+>", "", line)).strip()
+        if line and len(line) + 1 <= remaining:
+            lines.append(line)
+            remaining -= len(line) + 1
+    return "\n".join(lines) or "(section omitted; use the graph only)"
+
+
+class ProseRetry:
+    """One smaller-input retry shared by the two passes for this section."""
+
+    def __init__(self):
+        self.smaller_used = False
+
+
+def request_prose(key, raw, model, ask, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions",
+        data=json.dumps(
+            {"model": model, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}
+        ).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=min(25, remaining)) as r:
+            response = json.load(r)
+            choice = response["choices"][0]
+            content = choice["message"].get("content")
+            out = " ".join(content.split()) if isinstance(content, str) else ""
+            return out, choice.get("finish_reason"), response.get("model")
+    except urllib.error.HTTPError as e:
+        print(f"prose: {model} HTTP {e.code}; trying the next model", file=sys.stderr)
+        if e.code == 404:
+            model_cooldown("bench", raw, deadline - time.monotonic())
+        elif e.code == 429 or 500 <= e.code < 600:
+            model_cooldown("cool", raw, deadline - time.monotonic())
+    except TimeoutError:
+        print(f"prose: {model} timed out; cooling it and trying the next model", file=sys.stderr)
+        model_cooldown("cool", raw, deadline - time.monotonic())
+    except Exception as e:
+        print(
+            f"prose: {model} failed ({type(e).__name__}: {e}); trying the next model",
+            file=sys.stderr,
+        )
+    return None
+
+
+def prose(text, blocked, linked, retry=None):
+    """One ordered, time-bounded pass; returns the first accepted prose and its served model ID."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        return "", None
+    deadline = time.monotonic() + PROSE_PASS_SECONDS
     graph = []
     for b in blocked:
         who = f" (assignee {b['blocker_assignees'][0]})" if b["blocker_assignees"] else ""
         graph.append(f"#{b['issue']} is blocked by {b['blocker']} [{b['kind']}]" + who)
     for n, target in linked:
         graph.append(f"#{n} links to #{target} (no blocking claim)")
-    ask = (
+    prefix = (
         "Summarize this repository digest section for the Boss in one or two plain sentences. "
         "Use only facts in it. Rank the blockers below and name the single unblocking action, "
         "with its issue or PR number and the assignee who can do it, so the nudge goes only to "
@@ -487,76 +554,53 @@ def prose(text, blocked, linked):
         "Blocking graph (script-computed, use only these links):\n"
         + ("\n".join(graph) if graph else "no explicit blockers linked")
         + "\n\n"
-        + text
     )
-    # The model may only name issue or PR numbers the script computed; any
-    # other number means it invented a link, so the answer is dropped.
-    allowed = set(re.findall(r"#(\d+)", ask))
-    for raw, m in models:
-        if not key or not m.endswith(":free"):
-            continue
-        req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/chat/completions",
-            data=json.dumps(
-                {"model": m, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}
-            ).encode(),
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=25) as r:
-                response = json.load(r)
-                choice = response["choices"][0]
-                finish = choice.get("finish_reason")
-                content = choice["message"].get("content")
-                out = " ".join(content.split()) if isinstance(content, str) else ""
-        except urllib.error.HTTPError as e:
-            print(
-                f"prose: {m} HTTP {e.code}: {e.read()[:160]!r}; trying the next model",
-                file=sys.stderr,
+    for raw, model in free_models():
+        if time.monotonic() >= deadline:
+            print("prose: pass time budget exhausted", file=sys.stderr)
+            break
+        ask = prefix + text
+        while True:
+            answer = request_prose(key, raw, model, ask, deadline)
+            if answer is None:
+                break
+            out, finish, served = answer
+            bad_shape = bool(out) and (
+                len(out) > 400
+                or len(re.split(r"(?<=[.!?])\s+", out)) > 2
+                or out.endswith(("...", "…"))
+                or not re.search(r"[.!?][\"')\]]*$", out)
             )
-            if e.code == 404:
-                model_cooldown("bench", raw)
-            elif e.code == 429 or 500 <= e.code < 600:
-                model_cooldown("cool", raw)
-            continue
-        except TimeoutError:
-            print(f"prose: {m} timed out; cooling it and trying the next model", file=sys.stderr)
-            model_cooldown("cool", raw)
-            continue
-        except Exception as e:
-            print(
-                f"prose: {m} failed ({type(e).__name__}: {e}); trying the next model",
-                file=sys.stderr,
-            )
-            continue
-        if not out:
-            print(
-                f"prose: {m} returned no text (reasoning used the token budget?); trying the next model",
-                file=sys.stderr,
-            )
-            continue
-        if finish != "stop":
-            print(f"prose: {m} did not finish normally; trying the next model", file=sys.stderr)
-            continue
-        if (
-            len(out) > 400
-            or len(re.split(r"(?<=[.!?])\s+", out)) > 2
-            or out.endswith(("...", "…"))
-            or not re.search(r"[.!?][\"')\]]*$", out)
-        ):
-            print(
-                f"prose: {m} returned incomplete or oversized text; trying the next model",
-                file=sys.stderr,
-            )
-            continue
-        named = set(re.findall(r"#(\d+)", out))
-        if not named <= allowed:
-            print(
-                f"prose: {m} answer dropped (names an issue or PR number outside the script-computed graph): {out[:200]!r}",
-                file=sys.stderr,
-            )
-            continue
-        return out, response.get("model")
+            incomplete = finish == "length" or (bool(out) and finish is None)
+            if incomplete or (finish == "stop" and bad_shape):
+                compact = compact_section(text)
+                if retry is not None and not retry.smaller_used and len(compact) < len(text):
+                    retry.smaller_used = True
+                    ask = prefix + compact
+                    print(
+                        f"prose: {model} returned incomplete or oversized text; retrying once with less input",
+                        file=sys.stderr,
+                    )
+                    continue
+                print(
+                    f"prose: {model} returned incomplete or oversized text; trying the next model",
+                    file=sys.stderr,
+                )
+                break
+            if finish != "stop" or not out:
+                print(
+                    f"prose: {model} returned no complete text; trying the next model",
+                    file=sys.stderr,
+                )
+                break
+            # Apply the same fact check to each answer, using the facts included in its own prompt.
+            if not set(re.findall(r"#(\d+)", out)) <= set(re.findall(r"#(\d+)", ask)):
+                print(
+                    f"prose: {model} answer dropped (names an issue or PR number outside the prompt)",
+                    file=sys.stderr,
+                )
+                break
+            return out, served
     return "", None
 
 
@@ -569,15 +613,17 @@ def upsert(body, name):
             c.get("body") or ""
         ):
             api(f"repos/{issue_repo}/issues/comments/{c['id']}", "PATCH", {"body": body})
-            return f"updated comment {c['id']}"
+            return c["id"], "updated"
     c = api(f"repos/{issue_repo}/issues/{num}/comments", "POST", {"body": body})
-    return f"created comment {c['id']}"
+    return c["id"], "created"
 
 
 def main():
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
+    name = repo.split("/")[-1]
+    retry = ProseRetry()
+    second_pass = False
     if "--quiet" in sys.argv:
-        name = repo.split("/")[-1]
         body = f"<!-- factory-digest:{name} -->\n**{name}**\n\nNo activity"
     else:
         idle_h = float(os.environ.get("IDLE_HOURS", "24"))
@@ -587,9 +633,11 @@ def main():
         # A PR visible anywhere in the section can be recommended by the model.
         # Keep the computed section and skip prose rather than trust a wording filter.
         if not data[-1]:
-            written, model = prose(body, blocked, linked)
+            written, model = prose(body, blocked, linked, retry)
             if written:
                 body = section(repo, data, written, boss, model)
+            else:
+                second_pass = bool(os.environ.get("OPENROUTER_API_KEY") and free_models())
     if "--data-only" in sys.argv:
         with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
             fh.write(body + "\n")
@@ -597,7 +645,29 @@ def main():
     if "--dry-run" in sys.argv:
         print(body)
         return
-    print(upsert(body, repo.split("/")[-1]))
+    comment_id, action = upsert(body, name)
+    print(f"{action} comment {comment_id}", flush=True)
+    if not second_pass:
+        return
+
+    # The structured section is already visible even if the provider stays down.
+    # Never create another comment from this pass, or overwrite a changed section.
+    time.sleep(PROSE_RETRY_DELAY_SECONDS)
+    issue_repo = os.environ.get("DIGEST_ISSUE_REPO", "hothsys/.github")
+    path = f"repos/{issue_repo}/issues/comments/{comment_id}"
+    written, model = prose(body, blocked, linked, retry)
+    if not written:
+        return
+    current = api(path, paginate=False)
+    if (
+        len(current) != 1
+        or current[0].get("body") != body
+        or (current[0].get("user") or {}).get("login") != "admiral-worlock[bot]"
+    ):
+        print(f"prose: comment {comment_id} changed; skipping the retry update", file=sys.stderr)
+        return
+    api(path, "PATCH", {"body": section(repo, data, written, boss, model)})
+    print(f"updated comment {comment_id} with recovered prose")
 
 
 def run():
