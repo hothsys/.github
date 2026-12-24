@@ -303,7 +303,8 @@ jobs:
           def report(read, slot, pace):
               deadline = time.monotonic() + 120
               result = {'slot': slot, 'state': 'complete',
-                        'attempts': 0, 'items': [], 'warnings': [], 'search_counts': {}, 'unclear': [], 'uncertain': set()}
+                        'attempts': 0, 'items': [], 'warnings': [], 'search_counts': {},
+                        'unclear': [], 'uncertain': set(), 'long_threads': {}}
               selectors = 'org:hothsys is:public'
               allowed_urls = set()
               pending = []
@@ -444,20 +445,26 @@ jobs:
                           result['warnings'].append('Search candidates exceed the thread budget; partial scan')
                       review_queue = []
                       for entry in entries[:THREAD_LIMIT]:
-                          _, ((repo, _), item, resource, url, signals) = entry
-                          if 'input' in signals and (type(item.get('comments')) is not int or
-                                                    not 0 <= item['comments'] <= COMMENT_LIMIT):
-                              result['warnings'].append('One or more input threads exceed the comment history budget')
+                          node_id, ((repo, n), item, resource, url, signals) = entry
+                          count = item.get('comments')
+                          if 'input' in signals and (type(count) is not int or count < 0):
+                              result['warnings'].append('Input thread has an invalid comment count; partial scan')
                               continue
-                          if 'input' in signals and item['comments'] and (budget < 1 or time.monotonic() >= deadline):
+                          discussion_signals = signals
+                          if 'input' in signals and count > COMMENT_LIMIT:
+                              # Don't infer whether old requests are answered. Preserve prior
+                              # input state and still verify any independent formal review.
+                              result['long_threads'][item_prefix(node_id)] = (repo, n, url)
+                              discussion_signals = signals - {'input'}
+                          if 'input' in discussion_signals and count and (budget < 1 or time.monotonic() >= deadline):
                               result['warnings'].append('GitHub API request budget exhausted; partial scan')
                               continue
                           try:
-                              thread = discussion(bounded_read, item, repo, signals)
+                              thread = discussion(bounded_read, item, repo, discussion_signals)
                           except CommentCountChanged:
                               result['warnings'].append('Input comment count differed from search; thread deferred')
                               continue
-                          status, detail = outstanding(thread, url) if 'input' in signals else ('none', None)
+                          status, detail = outstanding(thread, url) if 'input' in discussion_signals else ('none', None)
                           latest = latest_request([thread] + thread['comments']['nodes'])
                           review_input = (resource == 'pull' and status in ('outstanding', 'unclear')
                                           and latest is not None and is_review_ask(latest[2]))
@@ -523,8 +530,11 @@ jobs:
                       key = row['key_prefix'] + signal + '/' + suffix
                       stamp = row['comment_time'] or row['time'] if signal == 'input' else None
                       entries[key] = (Ask(key, when(stamp), row['blocking']), row, signal)
-              uncertain = [key for key in (previous or {}).get('items', {})
-                           if key.split('/')[0] + '/' in data.get('uncertain', set()) and key not in entries]
+              unclear_prefixes = data.get('uncertain', set())
+              deferred_inputs = {prefix + 'input/' for prefix in data.get('long_threads', {})}
+              uncertain = [key for key in (previous or {}).get('items', {}) if key not in entries and (
+                  key.split('/')[0] + '/' in unclear_prefixes or
+                  key.rsplit('/', 1)[0] + '/' in deferred_inputs)]
               new, overdue, state = plan(previous, [value[0] for value in entries.values()], uncertain,
                                          complete=data['state'] == 'complete', now=now,
                                          allow_bootstrap=allow_bootstrap)
@@ -621,6 +631,13 @@ jobs:
               return ''.join(f'&#{ord(ch)};' if ch in string.punctuation else ch
                              for ch in ' '.join(clean.split()))
 
+          def write_long_threads(data, f):
+              if data.get('long_threads'):
+                  f.write('\n#### Long discussion threads\n\n')
+                  for repo, number, url in sorted(data['long_threads'].values()):
+                      f.write(f'- [{title_text(repo)} #{number}]({url}) | Too long, check directly\n')
+                  f.write('\n')
+
           def write_summary(data, f):
               f.write('### Board activity sweep\n\n')
               if 'new_rows' in data and data['state'] == 'complete':
@@ -651,6 +668,7 @@ jobs:
                       f.write('No new action is assigned by these flags. They are not counted as waiting requests.\n\n')
                       for repo, number, url, reason in sorted(data['unclear']):
                           f.write(f'- [{title_text(repo)} #{number}]({url}) | {reason}\n')
+                  write_long_threads(data, f)
                   f.write('\nActivity sweep complete\n')
                   return
               if data['state'] == 'partial':
@@ -668,6 +686,7 @@ jobs:
                               'No requests were verified in this partial scan; other requests may be missing.\n\n')
               elif data['state'] == 'failed':
                   f.write('Sweep failed. No results verified.\n\n')
+              write_long_threads(data, f)
               f.write('Sweep diagnostic:\n\n')
               for warning in dict.fromkeys(data['warnings']):
                   f.write(f'{warning}\n\n')
