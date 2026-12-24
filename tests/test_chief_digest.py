@@ -129,14 +129,14 @@ def response(text, model=None, reason="stop"):
 
 model_env = {"OPENROUTER_API_KEY": "test-only", "PROSE_MODELS": "a/primary:free,a/fallback:free"}
 with patch.dict(os.environ, model_env, clear=True):
-    with patch.object(d.urllib.request, "urlopen", side_effect=[
+    with patch.object(d.prose_opener, "open", side_effect=[
         response("Invented reference #999.", "a/primary:free"),
         response("Nothing needs attention.", "a/served-fallback:free"),
     ]) as mocked:
         written, model = d.prose("No open items.", [], [])
         check("credit: rejected prose advances to a fallback", mocked.call_count, 2)
         check("credit: OpenRouter's served ID wins", model, "a/served-fallback:free")
-    with patch.object(d.urllib.request, "urlopen", side_effect=[response(""), response("")]):
+    with patch.object(d.prose_opener, "open", side_effect=[response(""), response("")]):
         check("credit: no usable response has no model", d.prose("No open items.", [], []), ("", None))
 
 with patch.dict(os.environ, model_env, clear=True):
@@ -149,9 +149,9 @@ with patch.dict(os.environ, model_env, clear=True):
         ("over display cap", cap, "stop"),
         ("over sentence limit", "First sentence. Second sentence. Third sentence.", "stop"),
     ):
-        with patch.object(d.urllib.request, "urlopen", side_effect=[response(bad, "a/primary:free", reason), response("")]):
+        with patch.object(d.prose_opener, "open", side_effect=[response(bad, "a/primary:free", reason), response("")]):
             check(f"prose: omit {label} without credit", d.prose("No open items.", [], []), ("", None))
-    with patch.object(d.urllib.request, "urlopen", side_effect=[
+    with patch.object(d.prose_opener, "open", side_effect=[
         response("The sweepr digest", "a/primary:free"),
         response("No work is waiting. All checks passed.", "a/served-fallback:free"),
     ]):
@@ -208,7 +208,7 @@ with patch.dict(os.environ, {**model_env, "CHIEF_STAGE": "3", "REPO": repo}, cle
                           f"repos/{repo}/actions/runs": [{"workflow_runs": []}],
                           f"repos/{repo}/actions/workflows": [{"workflow_runs": []}],
                           f"repos/{repo}": [{"default_branch": "main"}]})
-        with patch.object(d.urllib.request, "urlopen", return_value=response("Finishing PR #145 is the next step.", "a/primary:free")) as mocked:
+        with patch.object(d.prose_opener, "open", return_value=response("Finishing PR #145 is the next step.", "a/primary:free")) as mocked:
             with patch.object(sys, "argv", ["chief.py", "--dry-run"]), patch.object(sys, "stdout", io.StringIO()) as output:
                 d.main()
             text = output.getvalue()
