@@ -55,18 +55,89 @@ async function gh(token, path, init) {
 	});
 }
 
-async function installationToken(env) {
-	const jwt = await appJwt(env);
-	const inst = await (await gh(jwt, "/app/installations")).json();
-	const id = inst.find((i) => i.account.login === "hothsys").id;
-	return (
-		await (
-			await gh(jwt, `/app/installations/${id}/access_tokens`, {
-				method: "POST",
-				body: JSON.stringify({ permissions: { actions: "write" } }),
-			})
-		).json()
-	).token;
+// Every GitHub call result is checked before its body is trusted: a failed
+// call throws with its status instead of surfacing later as an undefined
+// token, a missing list, or a TypeError far from the cause.
+async function ghJson(token, path, init, request = gh) {
+	const response = await request(token, path, init);
+	if (!response.ok)
+		throw new Error(
+			`GitHub ${init?.method ?? "GET"} ${path}: ${response.status}`,
+		);
+	return response.json();
+}
+
+export function findInstallation(installations, login = "hothsys") {
+	if (!Array.isArray(installations))
+		throw new Error("GitHub installations response is not a list");
+	const found = installations.find((i) => i.account?.login === login);
+	if (!found) throw new Error(`no GitHub App installation for ${login}`);
+	return found;
+}
+
+export async function installationToken(env, request = gh, jwt = null) {
+	jwt ??= await appJwt(env);
+	// Read past the first page so the installation is found however many
+	// accounts have the App installed.
+	let installation = null;
+	for (let page = 1; !installation; page++) {
+		const installations = await ghJson(
+			jwt,
+			`/app/installations?per_page=100&page=${page}`,
+			undefined,
+			request,
+		);
+		if (!Array.isArray(installations) || installations.length === 0) break;
+		installation = installations.find((i) => i.account?.login === "hothsys");
+		if (installations.length < 100) break;
+	}
+	const { id } = findInstallation(installation ? [installation] : []);
+	const { token } = await ghJson(
+		jwt,
+		`/app/installations/${id}/access_tokens`,
+		{
+			method: "POST",
+			body: JSON.stringify({ permissions: { actions: "write" } }),
+		},
+		request,
+	);
+	if (!token) throw new Error("GitHub access token response has no token");
+	return token;
+}
+
+// All repos the installation can see, past the first 100.
+export async function listInstallationRepos(token, request = gh) {
+	const repos = [];
+	for (let page = 1; ; page++) {
+		const body = await ghJson(
+			token,
+			`/installation/repositories?per_page=100&page=${page}`,
+			undefined,
+			request,
+		);
+		if (!Array.isArray(body?.repositories))
+			throw new Error("GitHub repositories response has no list");
+		repos.push(...body.repositories);
+		if (body.repositories.length < 100) return repos;
+		if (Number.isFinite(body.total_count) && repos.length >= body.total_count)
+			return repos;
+	}
+}
+
+// 204 accepted, 404 workflow not adopted in that repo, anything else is an
+// error worth surfacing at error level, not a routine log line.
+export function dispatchOutcome(status) {
+	if (status === 204) return "accepted";
+	if (status === 404) return "skipped";
+	return "error";
+}
+
+function logDispatch(repo, file, status) {
+	const outcome = dispatchOutcome(status);
+	if (outcome === "skipped") console.log(`${repo}: skipped, no ${file}`);
+	else if (outcome === "error")
+		console.error(`${repo}: ${file} dispatch failed: ${status}`);
+	else console.log(`${repo}: ${file} ${status}`);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -180,11 +251,7 @@ export default {
 				const digest = event.cron === "0 12 * * *";
 				const token = await installationToken(env);
 				ctx.waitUntil(dispatchBoardSweep(event, env, token));
-				const all = (
-					await (
-						await gh(token, "/installation/repositories?per_page=100")
-					).json()
-				).repositories;
+				const all = await listInstallationRepos(token);
 				const skipped = all.filter(
 					(r) => r.private !== false || r.archived,
 				).length;
@@ -213,11 +280,7 @@ export default {
 						"/repos/hothsys/.github/actions/workflows/chief-board.yml/dispatches",
 						{ method: "POST", body: JSON.stringify({ ref: "main" }) },
 					);
-					console.log(
-						rb.status === 404
-							? ".github: skipped, no chief-board.yml"
-							: `.github: chief-board.yml ${rb.status}`,
-					);
+					logDispatch(".github", "chief-board.yml", rb.status);
 				}
 				if (!digest && GATE_MINUTES.has(minute)) {
 					// Every repo with a chief-gate.yml caller gets its 15-minute pass.
@@ -227,11 +290,7 @@ export default {
 							`/repos/hothsys/${repo}/actions/workflows/chief-gate.yml/dispatches`,
 							{ method: "POST", body: JSON.stringify({ ref: "main" }) },
 						);
-						console.log(
-							rg.status === 404
-								? `${repo}: skipped, no chief-gate.yml`
-								: `${repo}: chief-gate.yml ${rg.status}`,
-						);
+						logDispatch(repo, "chief-gate.yml", rg.status);
 					}
 				}
 				const targets = digest
@@ -261,14 +320,14 @@ export default {
 							},
 						);
 					}
-					console.log(
-						r.status === 404
-							? `${repo}: skipped, no ${file}`
-							: `${repo}: ${file} ${r.status}`,
-					);
+					logDispatch(repo, file, r.status);
 					if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
 				}
-			})(),
+			})().catch((error) => {
+				// One clear error line per failed wake-up, instead of an
+				// unhandled rejection with no repo or call context.
+				console.error(`scheduled run failed: ${error.message}`);
+			}),
 		);
 	},
 };

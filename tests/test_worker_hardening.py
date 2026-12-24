@@ -1,0 +1,130 @@
+"""Worker hardening tests (#713): checked GitHub call results, a missing
+installation, reading past the first 100 repos, and dispatch outcomes.
+Runs the real worker/worker.js exports under node with a fake GitHub
+request function; no network."""
+import pathlib, shutil, subprocess, sys, tempfile
+
+root = pathlib.Path(__file__).resolve().parent.parent
+node = shutil.which("node")
+if not node:
+    print("FAIL node not found; worker tests need node")
+    sys.exit(1)
+
+harness = """
+import assert from "node:assert";
+import {
+	dispatchOutcome,
+	findInstallation,
+	installationToken,
+	listInstallationRepos,
+} from "./worker.js";
+
+const reply = (status, body) => ({
+	ok: status >= 200 && status < 300,
+	status,
+	json: async () => body,
+});
+const repos = (n, start = 0) =>
+	Array.from({ length: n }, (_, i) => ({ name: `repo-${start + i}` }));
+
+// Missing installation is a clear error, not a TypeError on undefined.
+assert.throws(() => findInstallation([]), /no GitHub App installation for hothsys/);
+assert.throws(() => findInstallation({ message: "Bad credentials" }), /not a list/);
+assert.equal(
+	findInstallation([{ id: 7, account: { login: "hothsys" } }]).id,
+	7,
+);
+
+// A failed installations call throws with its status.
+await assert.rejects(
+	installationToken({}, async () => reply(401, { message: "Bad credentials" }), "jwt"),
+	/GitHub GET \\/app\\/installations\\?per_page=100&page=1: 401/,
+);
+// Installation present but token call fails: status surfaces, no undefined token.
+await assert.rejects(
+	installationToken(
+		{},
+		async (_t, path) =>
+			path.startsWith("/app/installations?")
+				? reply(200, [{ id: 7, account: { login: "hothsys" } }])
+				: reply(403, { message: "Forbidden" }),
+		"jwt",
+	),
+	/access_tokens: 403/,
+);
+// Token response without a token is an error, not a silent undefined.
+await assert.rejects(
+	installationToken(
+		{},
+		async (_t, path) =>
+			path.startsWith("/app/installations?")
+				? reply(200, [{ id: 7, account: { login: "hothsys" } }])
+				: reply(201, {}),
+		"jwt",
+	),
+	/no token/,
+);
+// Happy path, with the installation on the second page.
+const many = Array.from({ length: 100 }, (_, i) => ({
+	id: i,
+	account: { login: `other-${i}` },
+}));
+assert.equal(
+	await installationToken(
+		{},
+		async (_t, path) => {
+			if (path.endsWith("page=1")) return reply(200, many);
+			if (path.endsWith("page=2"))
+				return reply(200, [{ id: 7, account: { login: "hothsys" } }]);
+			assert.match(path, /\\/app\\/installations\\/7\\/access_tokens/);
+			return reply(201, { token: "tok" });
+		},
+		"jwt",
+	),
+	"tok",
+);
+
+// Repos read past the first 100.
+const pages = {
+	1: { total_count: 205, repositories: repos(100) },
+	2: { total_count: 205, repositories: repos(100, 100) },
+	3: { total_count: 205, repositories: repos(5, 200) },
+};
+const all = await listInstallationRepos("tok", async (_t, path) =>
+	reply(200, pages[path.split("&page=")[1]]),
+);
+assert.equal(all.length, 205);
+assert.equal(all[204].name, "repo-204");
+
+// A failed or malformed repositories call throws instead of crashing later.
+await assert.rejects(
+	listInstallationRepos("tok", async () => reply(500, {})),
+	/repositories\\?per_page=100&page=1: 500/,
+);
+await assert.rejects(
+	listInstallationRepos("tok", async () => reply(200, { message: "nope" })),
+	/no list/,
+);
+
+// Dispatch outcomes: accepted, not adopted, and everything else is an error.
+assert.equal(dispatchOutcome(204), "accepted");
+assert.equal(dispatchOutcome(404), "skipped");
+assert.equal(dispatchOutcome(403), "error");
+assert.equal(dispatchOutcome(500), "error");
+
+console.log("worker hardening harness: all checks passed");
+"""
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = pathlib.Path(tmp)
+    (work / "worker.js").write_text((root / "worker/worker.js").read_text())
+    (work / "harness.mjs").write_text(harness)
+    result = subprocess.run(
+        [node, "harness.mjs"], cwd=work, capture_output=True, text=True
+    )
+print(result.stdout, end="")
+if result.returncode != 0:
+    print(result.stderr, file=sys.stderr)
+    print("FAIL worker hardening harness")
+    sys.exit(1)
+print("ok   worker hardening")
