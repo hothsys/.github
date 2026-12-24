@@ -77,7 +77,7 @@ def run_retry_case(replies, *, held=False, quiet=False, concurrent=False):
         patch.object(sys, "argv", ["digest", "--quiet"] if quiet else ["digest"]),
         patch.object(d, "api", side_effect=github),
         patch.object(d, "compute", return_value=(*empty[:-1], held)) as computed,
-        patch.object(d.urllib.request, "urlopen", side_effect=provider),
+        patch.object(d.prose_opener, "open", side_effect=provider),
         patch.object(d, "model_cooldown"),
         patch.object(time, "sleep", side_effect=delay) as sleep,
     ):
@@ -144,4 +144,40 @@ check(
     "retry: first-pass success does not wait or edit the comment",
     (len(calls), len(changes), waits, "a/first:free" in changes[0][1]),
     (1, 1, 0, True),
+)
+
+
+# Configuration cannot redirect the credential or digest away from this API.
+for configured in (None, "", "https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/"):
+    env = {} if configured is None else {"CHIEF_OPENROUTER_BASE": configured}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch.object(d.prose_opener, "open", return_value=response("Run checks.")) as opened,
+    ):
+        d.request_prose("test-only", "mock", "mock:free", "digest", time.monotonic() + 3)
+        req = opened.call_args.args[0]
+        assert req.full_url == "https://openrouter.ai/api/v1/chat/completions"
+        assert req.get_header("Authorization") == "Bearer test-only"
+
+for configured in (
+    "http://openrouter.ai/api/v1",
+    "https://other.invalid/api/v1",
+    "https://openrouter.ai/other",
+):
+    with (
+        patch.dict(os.environ, {"CHIEF_OPENROUTER_BASE": configured}, clear=True),
+        patch.object(d.urllib.request, "Request") as request,
+        patch.object(d.prose_opener, "open") as opened,
+    ):
+        assert (
+            d.request_prose("test-only", "mock", "mock:free", "digest", time.monotonic() + 3)
+            is None
+        )
+        request.assert_not_called()
+        opened.assert_not_called()
+
+check(
+    "credentialed prose requests do not follow redirects",
+    d.NoProseRedirect().redirect_request(None, None, 302, "Found", {}, "https://other.invalid"),
+    None,
 )
