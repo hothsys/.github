@@ -127,7 +127,7 @@ def response(text, model=None, reason="stop"):
         choice["finish_reason"] = reason
     return io.StringIO(json.dumps({"model": model, "choices": [choice]}))
 
-model_env = {"OPENROUTER_API_KEY": "test-only", "PROSE_MODELS": "a/primary:free,a/fallback:free"}
+model_env = {"CHIEF_OPENROUTER_KEY": "test-only", "PROSE_MODELS": "a/primary:free,a/fallback:free"}
 with patch.dict(os.environ, model_env, clear=True):
     with patch.object(d.prose_opener, "open", side_effect=[
         response("Invented reference #999.", "a/primary:free"),
