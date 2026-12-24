@@ -13,7 +13,7 @@ The section posts without it when every model fails or any open PR is held or un
 The section carries <!-- factory-digest:REPO --> and is upserted in place on the digest issue.
 
 Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO (default hothsys/.github),
-BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated). Flags: --dry-run (print, do not post), --data-only (write the
+BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), OPENROUTER_API_KEY and PROSE_MODELS (comma separated), CHIEF_OPENROUTER_BASE (OpenRouter API base). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
 
@@ -499,19 +499,35 @@ class ProseRetry:
         self.smaller_used = False
 
 
+OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+
+
+class NoProseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Do not forward the Authorization header or the digest to a redirect.
+        return None
+
+
+prose_opener = urllib.request.build_opener(NoProseRedirect())
+
+
 def request_prose(key, raw, model, ask, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None
+    base = (os.environ.get("CHIEF_OPENROUTER_BASE", "").strip() or OPENROUTER_BASE).rstrip("/")
+    if base != OPENROUTER_BASE:
+        print("prose: CHIEF_OPENROUTER_BASE is not the OpenRouter HTTPS API base", file=sys.stderr)
+        return None
     req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
+        base + "/chat/completions",
         data=json.dumps(
             {"model": model, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}
         ).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=min(25, remaining)) as r:
+        with prose_opener.open(req, timeout=min(25, remaining)) as r:
             response = json.load(r)
             choice = response["choices"][0]
             content = choice["message"].get("content")
