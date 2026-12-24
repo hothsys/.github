@@ -133,6 +133,32 @@ class GitHub:
             gh(f"{self.root}/issues/{number}/comments", "-X", "POST", "-f", f"body={body}")
         )
 
+    def reserve(self, number, body):
+        with at_stage("evidence"):
+            self.require_public()
+        target = f"{self.root}/issues/{number}/comments"
+        try:
+            response = subprocess.run(
+                ["gh", "api", "--include", target, "-X", "POST", "-f", f"body={body}"],
+                capture_output=True,
+                text=True,
+                timeout=25,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise RetryResponseUnclear from None
+        status = re.match(r"HTTP/\S+ (\d{3})\b", response.stdout)
+        if status and status[1] in {"400", "401", "403", "404", "410", "422"}:
+            raise RetryProblem("reservation", "write-refused")
+        if response.returncode or not status or status[1] != "201":
+            raise RetryResponseUnclear
+        _, sep, payload = response.stdout.partition("\n\n")
+        if not sep:
+            raise RetryResponseUnclear
+        try:
+            return json.loads(payload)
+        except (TypeError, ValueError):
+            raise RetryResponseUnclear from None
+
     def edit(self, ident, body):
         self.require_public()
         return json.loads(
@@ -594,6 +620,58 @@ def matching_new_attempt(api, pr, run, jobs, reserved, marker):
     )
 
 
+def valid_reservation(api, number, item, marker):
+    if not isinstance(item, dict) or not isinstance(item.get("user"), dict):
+        return False
+    return (
+        numeric(item.get("id"))
+        and item["user"].get("login") == BOT
+        and numeric(item["user"].get("id"))
+        and item.get("issue_url") == f"https://api.github.com/{api.root}/issues/{number}"
+        and isinstance(item.get("created_at"), str)
+        and item.get("body") == marker
+    )
+
+
+def reservation_readback(api, number, run, marker):
+    """Classify an unclear write without moving the retry forward."""
+    try:
+        when = run["updated_at"]
+        original_time = timestamp(when)
+        current = api.get(f"actions/runs/{run['id']}")
+        if not isinstance(current, dict) or any(
+            current.get(k) != run.get(k)
+            for k in (
+                "id",
+                "workflow_id",
+                "path",
+                "head_sha",
+                "head_branch",
+                "event",
+                "repository",
+                "head_repository",
+                "run_attempt",
+                "status",
+                "conclusion",
+                "triggering_actor",
+                "updated_at",
+            )
+        ):
+            return "original-attempt-unverified"
+        rows = api.get(f"issues/{number}/comments?per_page=100&since={quote(when, safe='')}")
+        if not isinstance(rows, list) or len(rows) >= 100:
+            return "record-unverified"
+        matches = [
+            row
+            for row in rows
+            if valid_reservation(api, number, row, marker)
+            and timestamp(row["created_at"]) >= original_time
+        ]
+        return "record-found-no-retry" if len(matches) == 1 else "record-unverified"
+    except EXPECTED_ERRORS:
+        return "record-unverified"
+
+
 def perform(api, pr, run, jobs, slot, dry):
     number = pr["number"]
     if dry:
@@ -634,15 +712,15 @@ def perform(api, pr, run, jobs, slot, dry):
             api.hold(number)
         return "exhausted: owner notified and PR held"
     marker = receipt(api, run, jobs, slot, "reserved", "Checking one CI retry")
-    with at_stage("reservation"):
-        reserved = api.comment(number, marker)
-        if (
-            not isinstance(reserved, dict)
-            or not numeric(reserved.get("id"))
-            or (reserved.get("user") or {}).get("login") != BOT
-            or reserved.get("body") != marker
-        ):
-            raise RetryProblem("reservation")
+    try:
+        reserved = api.reserve(number, marker)
+    except RetryProblem:
+        raise
+    except EXPECTED_ERRORS:
+        reserved = None
+    if not valid_reservation(api, number, reserved, marker):
+        outcome = reservation_readback(api, number, run, marker)
+        raise RetryProblem("reservation", outcome)
     # Reserve before calling GitHub. An ambiguous reply is never retried blind.
     # Recheck the current SHA and attempt again after that network write.
     last_pr, last_run = api.get(f"pulls/{number}"), api.get(f"actions/runs/{run['id']}")

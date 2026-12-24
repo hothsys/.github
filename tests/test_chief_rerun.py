@@ -53,6 +53,8 @@ class Fake:
         if path == f'actions/runs/{RUN}':return deepcopy(self.run)
         if path == f'pulls/{NUM}':return deepcopy(self.pr)
         if path == f'issues/{NUM}':return {**deepcopy(self.pr),'pull_request':{'url':'x'}}
+        if path.startswith(f'issues/{NUM}/comments?per_page=100&since='):
+            return deepcopy(self.comments)
         if path == f'issues/comments/{100}':
             return deepcopy(self.comments[0])
         if path == f'actions/runs/{RUN}/attempts/{self.run["run_attempt"]}/jobs?per_page=100':
@@ -86,6 +88,9 @@ class Fake:
         self.comments.append(rec)
         if self.race:self.pr['head']['sha']=BASE
         return deepcopy(rec)
+
+    def reserve(self,number,body):
+        return self.comment(number,body)
 
     def edit(self,ident,body):
         record = next(x for x in self.comments if x['id']==ident)
@@ -335,11 +340,13 @@ class Retry(unittest.TestCase):
                 self.assertEqual(f.calls,[JOB])
 
     def test_reservation_confirmation_and_discovery_diagnostics_never_echo_errors(self):
-        for method, stage in (('comment','reservation'), ('edit','confirmation')):
+        for method, stage, outcome in (
+            ('comment', 'reservation', 'record-unverified'), ('edit', 'confirmation', 'unresolved'),
+        ):
             with self.subTest(stage=stage):
                 f = Fake(capacity=True)
                 with patch.object(f,method,side_effect=RuntimeError('unexpected external details')):
-                    with self.assertRaisesRegex(r.RetryProblem,f'stage={stage} result=unresolved') as hit:
+                    with self.assertRaisesRegex(r.RetryProblem,f'stage={stage} result={outcome}') as hit:
                         r.handle(f,f.event(),'completed')
                 self.assertNotIn('external details',str(hit.exception))
                 self.assertEqual(f.calls,[JOB] if stage == 'confirmation' else [])
@@ -347,6 +354,69 @@ class Retry(unittest.TestCase):
         with patch.object(r,'execute',side_effect=r.RetryProblem('discovery')), redirect_stdout(stream):
             self.assertEqual(r.main(),1)
         self.assertIn('stage=discovery result=unresolved',stream.getvalue())
+
+    def test_reservation_post_classifies_http_without_echoing_response(self):
+        api = r.GitHub(REPO)
+        with patch.object(api, 'require_public'), patch.object(r.subprocess, 'run') as post:
+            for status, errno, body, error in (
+                (403, 1, 'provider details', 'stage=reservation result=write-refused'),
+                (503, 1, 'provider details', None),
+                (201, 0, 'not JSON', None),
+            ):
+                with self.subTest(status=status):
+                    post.return_value = r.subprocess.CompletedProcess(
+                        [], errno, f'HTTP/2 {status}\nContent-Type: application/json\n\n{body}',
+                    )
+                    if error:
+                        with self.assertRaisesRegex(r.RetryProblem, error) as caught:
+                            api.reserve(NUM, 'marker')
+                        self.assertNotIn('provider details', str(caught.exception))
+                    else:
+                        with self.assertRaises(r.RetryResponseUnclear):
+                            api.reserve(NUM, 'marker')
+            post.return_value = r.subprocess.CompletedProcess([], 0, 'HTTP/2 201\n\n{"id": 100}')
+            self.assertEqual(api.reserve(NUM, 'marker'), {'id': 100})
+
+    def test_reservation_refusal_is_distinct_from_unclear_record(self):
+        f = Fake(capacity=True)
+        with patch.object(f, 'reserve', side_effect=r.RetryProblem('reservation', 'write-refused')) as reserve, \
+             patch.object(f, 'get', wraps=f.get) as reads:
+            with self.assertRaisesRegex(r.RetryProblem, 'stage=reservation result=write-refused'):
+                r.handle(f, f.event(), 'completed')
+            reserve.assert_called_once()
+            self.assertFalse(any('/comments?' in call.args[0] for call in reads.call_args_list))
+        self.assertFalse(f.calls or f.comments)
+
+    def test_unclear_reservation_reads_once_without_more_writes(self):
+        for variant, outcome in (
+            ('found', 'record-found-no-retry'), ('absent', 'record-unverified'),
+            ('wrong-issue', 'record-unverified'), ('page-limit', 'record-unverified'),
+            ('changed-attempt', 'original-attempt-unverified'),
+        ):
+            with self.subTest(variant=variant):
+                f = Fake(capacity=True)
+
+                def reserve(number, marker):
+                    if variant != 'absent':
+                        f.comment(number, marker)
+                    if variant == 'wrong-issue':
+                        f.comments[0]['issue_url'] += '0'
+                    if variant == 'page-limit':
+                        f.comments *= 100
+                    if variant == 'changed-attempt':
+                        f.complete(2)
+                    return {'body': 'unverified response format'}
+
+                with patch.object(f, 'reserve', side_effect=reserve) as write, \
+                     patch.object(f, 'get', wraps=f.get) as reads, \
+                     patch.object(f, 'edit', wraps=f.edit) as edit:
+                    with self.assertRaisesRegex(r.RetryProblem, f'stage=reservation result={outcome}'):
+                        r.handle(f, f.event(), 'completed')
+                    write.assert_called_once()
+                    edit.assert_not_called()
+                    lookup = [call for call in reads.call_args_list if '/comments?' in call.args[0]]
+                    self.assertEqual(len(lookup), 0 if variant == 'changed-attempt' else 1)
+                self.assertFalse(f.calls)
 
     def test_configured_aliases_replace_fixed_usernames(self):
         with patch.dict(r.os.environ, {'INSTINCT_LOGIN':' ReviewBot  ', 'MUSE_LOGIN':' NewPeer '}, clear=True):
