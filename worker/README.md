@@ -8,7 +8,7 @@ A Cloudflare Worker that runs the chief sweep on a real clock. GitHub's `schedul
 - On the :02/:17/:32/:47 wake-ups it also dispatches `chief-board.yml` on this repo, so the Operations board syncs every 15 minutes. GitHub's `schedule:` on that workflow stays as a fallback.
 - On the :07/:22/:37/:52 wake-ups it dispatches each repo's `chief-gate.yml`, the gate's 15-minute pass. The callers carry no `schedule:` trigger; this worker is the only timer (hothsys/.github#369).
 - At 12:00 UTC (`0 12 * * *`) it dispatches each repo's `chief-digest.yml`, 30 seconds apart. A repo without it falls back to `chief-sweep.yml` with `mode: digest`.
-- Repos come from the Admiral Worlock App installation (public, not archived), sorted, one slot each. A new repo needs no code change if the App is installed on All repositories. Twelve slots fit; the worker logs a warning beyond that.
+- Repos come from the Admiral Worlock App installation (public, not archived), read across every page, sorted, one slot each. A new repo needs no code change if the App is installed on All repositories. Twelve slots fit; the worker logs a warning beyond that.
 - A repo without the workflow it needs returns 404 and is logged as skipped.
 - A 204 means GitHub accepted the dispatch, not that the run passed. The worker does not poll run status.
 
@@ -35,15 +35,16 @@ The App needs Actions: Read and write on the hothsys installation. Permission se
 
 ## Deploy
 
+Deploys run from CI, not a local clone: a push to `main` that touches `worker/` fires the deploy workflow, which waits for green checks on the merge commit and for approval in the protected `cloudflare` environment before deploying. A manual dispatch from the Actions tab is the explicit go and skips the green-check wait. Secrets are still set by hand once:
+
 ```
 cd worker
 npm i -g wrangler && wrangler login
 wrangler secret put APP_CLIENT_ID
 wrangler secret put APP_PRIVATE_KEY
-wrangler deploy
 wrangler tail
 ```
-`wrangler tail` shows one log line per dispatch (`repo: 204`) at the next boundary.
+`wrangler tail` shows one log line per dispatch (`repo: 204`) at the next boundary. A dispatch GitHub rejects for any reason other than a missing workflow (404) logs at error level, and a failed wake-up logs one `scheduled run failed:` line with the call and status that failed.
 
 ## Fallback
 
