@@ -607,7 +607,10 @@ def status_text(d):
 
 def next_step_text(d, stage):
     if uses_verified_gate_policy(stage) and d["action"] == "merge":
-        return "Eligible for a fresh merge check. No automatic merge is confirmed yet."
+        return (
+            "Automatic Stage 4 merge pending: the Admiral merges this once a fresh check passes, "
+            "which can be within minutes. Add the `hold` label to stop it."
+        )
     if d.get("merge_refused"):
         return (
             "Ready for a human to press Merge. The automatic merge was refused: "

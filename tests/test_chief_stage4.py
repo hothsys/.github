@@ -131,7 +131,10 @@ class Stage4Gate(unittest.TestCase):
             posts = [c.kwargs['fields']['body'] for c in api.call_args_list
                      if c.kwargs.get('method') == 'POST' and 'body' in c.kwargs.get('fields', {})]
             self.assertEqual(len(posts), 1)
-            self.assertIn('No automatic merge is confirmed yet.', posts[0])
+            self.assertIn('Automatic Stage 4 merge pending', posts[0])
+            self.assertIn('once a fresh check passes', posts[0])
+            self.assertIn('`hold` label', posts[0])
+            self.assertNotIn('press Merge', posts[0])
             self.assertNotIn('will merge', posts[0])
             self.assertFalse(any(c.kwargs.get('method') == 'PUT' for c in api.call_args_list))
 
