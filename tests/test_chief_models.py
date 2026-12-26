@@ -30,30 +30,6 @@ def fake_urlopen(payload):
     return resp
 
 
-class Keys(unittest.TestCase):
-    def test_safe(self):
-        self.assertEqual(cm.safe("google/gemma-4-31b-it:free"), "google-gemma-4-31b-it-free")
-
-    def test_bucket_keys(self):
-        now = 1000 * cm.COOL_SECONDS + 5
-        self.assertEqual(cm.cool_key("m", now), "chief-cool-1000-m")
-        day = 100 * cm.BENCH_SECONDS + 5
-        self.assertEqual(cm.bench_key("m", day), "chief-bench-100-m")
-
-    def test_parse_cooled(self):
-        now = 1000 * cm.COOL_SECONDS + 5
-        keys = [
-            "chief-cool-1000-hot",   # recorded this bucket: cooled
-            "chief-cool-999-warm",   # previous bucket, expired at the boundary
-            "chief-cool-998-cold",   # expired
-            "chief-bench-11-today",  # 12 * 86400 > now
-            "chief-bench-0-old",     # expired
-            "unrelated-key",
-        ]
-        # warm expired at the bucket boundary, per the agreed bucket semantics.
-        self.assertEqual(cm.parse_cooled(keys, now), {"hot", "today"})
-
-
 class Listing(unittest.TestCase):
     def test_fetch_free_models_filters(self):
         with mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(MODELS_PAYLOAD)):
@@ -89,41 +65,52 @@ class Listing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}),              mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(payload)):
             self.assertEqual(cm.remaining_free_requests(), 50)
 
-    def test_list_cache_keys_paginates(self):
-        pages = [
-            {"actions_caches": [{"key": f"k{i}"} for i in range(100)]},
-            {"actions_caches": [{"key": "k100"}]},
-        ]
-        calls = []
-
-        def fake_run(cmd, capture_output, text, check):
-            calls.append(cmd)
-            r = mock.Mock()
-            r.stdout = json.dumps(pages[len(calls) - 1])
-            return r
-
-        with mock.patch.object(cm.subprocess, "run", side_effect=fake_run):
-            keys = cm.list_cache_keys("o/r")
-        self.assertEqual(len(keys), 101)
-        self.assertEqual(len(calls), 2)
-        self.assertIn("page=2", calls[1][2])
-
-    def test_list_cache_keys_tolerates_api_failure(self):
-        def boom(cmd, capture_output, text, check):
-            raise cm.subprocess.CalledProcessError(1, cmd)
-
-        with mock.patch.object(cm.subprocess, "run", side_effect=boom):
-            self.assertEqual(cm.list_cache_keys("o/r"), [])
-
-    def test_cool_strips_openrouter_prefix(self):
-        saved = []
-        with mock.patch.object(cm, "save_cache", side_effect=lambda k: saved.append(k) or True),              mock.patch.object(cm.sys, "argv", ["chief-models.py", "cool", "openrouter/a/alpha:free"]):
+    def test_notes_results_to_a_file_and_publishes_them(self):
+        fd, path = tempfile.mkstemp()
+        os.close(fd)
+        with mock.patch.dict(os.environ, {"CHIEF_MODEL_RESULTS": path}):
+            for argv in (["cool", "openrouter/a/alpha:free"], ["ok", "b/bravo:free"]):
+                with mock.patch.object(cm.sys, "argv", ["chief-models.py", *argv]):
+                    self.assertEqual(cm.main(), 0)
+        with mock.patch.object(cm.model_health, "report", return_value=True) as report, \
+             mock.patch.object(cm.sys, "argv", ["chief-models.py", "publish", path]):
             self.assertEqual(cm.main(), 0)
-        self.assertEqual(saved, [cm.cool_key("a/alpha:free", cm.time.time())])
+        os.unlink(path)
+        report.assert_called_once_with(
+            [{"model": "a/alpha:free", "ok": False}, {"model": "b/bravo:free", "ok": True}]
+        )
+
+
+class Memory(unittest.TestCase):
+    def test_two_failures_skip_and_success_clears(self):
+        mh = cm.model_health
+        fail = mh.result("openrouter/a/x:free", False)
+        good = mh.result("a/x:free", True)
+        self.assertEqual(mh.skipped({}, [fail]), set())
+        self.assertEqual(mh.skipped({"a/x:free": 1}, [fail]), {"a/x:free"})
+        self.assertEqual(mh.skipped({"a/x:free": 5}, [good]), set())
+        self.assertEqual(mh.skipped({"a/x:free": 5}, [good, fail]), set())
+
+    def test_no_key_means_no_network(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(cm.model_health.opener, "open") as opened:
+            self.assertEqual(cm.model_health.read(), (None, {}))
+            self.assertFalse(cm.model_health.report([{"model": "a/x:free", "ok": True}]))
+        opened.assert_not_called()
+
+    def test_unreachable_memory_is_not_an_error(self):
+        with mock.patch.dict(os.environ, {"CHIEF_STATE_KEY": "k"}), \
+             mock.patch.object(cm.model_health.opener, "open", side_effect=OSError("down")):
+            self.assertEqual(cm.model_health.read(), (None, {}))
+
+    def test_bad_reply_fields_are_dropped(self):
+        reply = {"models": ["a/x:free", "paid/model", 3], "failures": {"a/x:free": 2, "bad": 9}}
+        with mock.patch.object(cm.model_health, "call", return_value=reply):
+            self.assertEqual(cm.model_health.read(), (["a/x:free"], {"a/x:free": 2}))
 
 
 class ListCommand(unittest.TestCase):
-    def run_list(self, cache_keys, env_extra=None):
+    def run_list(self, failures, env_extra=None, saved=None):
         env = {
             "GITHUB_REPOSITORY": "o/r",
             "CHIEF_MODEL_PREFERRED": "a/alpha:free",
@@ -133,7 +120,7 @@ class ListCommand(unittest.TestCase):
         env["GITHUB_OUTPUT"] = tmp.name
         with mock.patch.dict(os.environ, env, clear=False), \
              mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(MODELS_PAYLOAD)), \
-             mock.patch.object(cm, "list_cache_keys", return_value=cache_keys), \
+             mock.patch.object(cm.model_health, "read", return_value=(saved, failures)), \
              mock.patch.object(cm, "remaining_free_requests", return_value=None):
             rc = cm.main.__wrapped__() if hasattr(cm.main, "__wrapped__") else None
             with mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
@@ -144,16 +131,22 @@ class ListCommand(unittest.TestCase):
         os.unlink(tmp.name)
         return rc, out
 
-    def test_list_orders_and_skips_cooled(self):
-        bucket = int(cm.time.time() // cm.COOL_SECONDS)
-        keys = [f"chief-cool-{bucket}-b-bravo-free"]
-        rc, out = self.run_list(keys)
+    def test_list_orders_and_skips_failing(self):
+        rc, out = self.run_list({"b/bravo:free": 2, "c/charlie:free": 1})
         self.assertEqual(rc, 0)
         self.assertIn("models=openrouter/a/alpha:free,openrouter/c/charlie:free", out)
 
+    def test_list_reuses_the_saved_list(self):
+        rc, out = self.run_list({}, saved=["z/zulu:free", "a/alpha:free"])
+        self.assertIn("models=openrouter/a/alpha:free,openrouter/z/zulu:free", out)
+
+    def test_list_keeps_everything_when_all_are_failing(self):
+        rc, out = self.run_list({"z/zulu:free": 2}, saved=["z/zulu:free"])
+        self.assertIn("models=openrouter/z/zulu:free", out)
+
     def test_list_preferred_accepts_prefixed_form(self):
         with mock.patch.dict(os.environ, {"CHIEF_MODEL_PREFERRED": "openrouter/a/alpha:free"}):
-            rc, out = self.run_list([])
+            rc, out = self.run_list({})
         self.assertEqual(rc, 0)
         self.assertIn("models=openrouter/a/alpha:free,openrouter/b/bravo:free,openrouter/c/charlie:free", out)
 
@@ -167,7 +160,7 @@ class ListCommand(unittest.TestCase):
         env["GITHUB_OUTPUT"] = path
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(cm.urllib.request, "urlopen", side_effect=OSError("down")), \
-             mock.patch.object(cm, "list_cache_keys", return_value=[]), \
+             mock.patch.object(cm.model_health, "read", return_value=(None, {})), \
              mock.patch.object(cm, "remaining_free_requests", return_value=None), \
              mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
             rc = cm.main()
@@ -183,7 +176,7 @@ class ListCommand(unittest.TestCase):
         env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_OUTPUT": path}
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(cm.urllib.request, "urlopen", side_effect=OSError("down")), \
-             mock.patch.object(cm, "list_cache_keys", return_value=[]), \
+             mock.patch.object(cm.model_health, "read", return_value=(None, {})), \
              mock.patch.object(cm, "remaining_free_requests", return_value=None), \
              mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
             rc = cm.main()
@@ -206,7 +199,7 @@ class ListCommand(unittest.TestCase):
         env["GITHUB_OUTPUT"] = path
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(cm.urllib.request, "urlopen", return_value=fake_urlopen(MODELS_PAYLOAD)), \
-             mock.patch.object(cm, "list_cache_keys", return_value=[]), \
+             mock.patch.object(cm.model_health, "read", return_value=(None, {})), \
              mock.patch.object(cm, "remaining_free_requests", return_value=None), \
              mock.patch.object(cm.sys, "argv", ["chief-models.py", "list"]):
             rc = cm.main()

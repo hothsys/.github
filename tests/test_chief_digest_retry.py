@@ -93,7 +93,7 @@ def run_retry_case(
         patch.object(d, "api", side_effect=github),
         patch.object(d, "compute", return_value=(*empty[:-1], held)) as computed,
         patch.object(d.prose_opener, "open", side_effect=provider),
-        patch.object(d, "model_cooldown"),
+        patch.object(d, "RUN_RESULTS", []),
         patch.object(time, "sleep", side_effect=delay) as sleep,
     ):
         d.main()
@@ -133,7 +133,7 @@ calls, changes, waits, _ = run_retry_case(
 check(
     "retry: same model gets one shorter prompt and succeeds without a second pass",
     ([m for m, _ in calls], len(calls[1][1]) < len(calls[0][1]), waits, len(changes)),
-    (["a/primary:free", "a/primary:free"], True, 0, 1),
+    (["a/primary:free", "a/primary:free"], True, 0, 2),  # posted, then summary added
 )
 calls, changes, waits, _ = run_retry_case(
     [response("Still incomplete", reason="length") for _ in range(5)]
@@ -156,9 +156,9 @@ for quiet, held in ((True, False), (False, True)):
     )
 calls, changes, waits, _ = run_retry_case([response("Run the checks.", "a/first:free")])
 check(
-    "retry: first-pass success does not wait or edit the comment",
-    (len(calls), len(changes), waits, "a/first:free" in changes[0][1]),
-    (1, 1, 0, True),
+    "retry: first-pass success adds the summary to the posted section without waiting",
+    (len(calls), [m for m, _ in changes], waits, "a/first:free" in changes[-1][1]),
+    (1, ["POST", "PATCH"], 0, True),
 )
 
 

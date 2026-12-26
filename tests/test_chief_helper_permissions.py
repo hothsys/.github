@@ -72,7 +72,15 @@ check(
     "owner: hothsys\n          repositories: ${{ github.event.repository.name }}" in sweep,
 )
 digest = read(".github/workflows/reusable-chief-digest.yml")
-check("digest token names caller plus .github", "format('{0},.github'" in digest)
+# #771: one digest job reads every repo, so its reading token cannot write and
+# its writing token reaches only .github.
+reader, writer = digest.split("- id: writer")
+reader = reader.split("- id: chief")[1]
+check("digest reading token cannot write", ": write" not in reader)
+check(
+    "digest writing token names .github only",
+    "repositories: .github\n          permission-issues: write\n" in writer,
+)
 board_item = read(".github/workflows/reusable-board-item-sync.yml")
 check(
     "board item token is limited to the caller repo",

@@ -28,6 +28,10 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from chief import model_health
+
 NOW = dt.datetime.now(dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
 
@@ -41,12 +45,16 @@ def api(path, method="GET", body=None, paginate=True):
         if method == "GET"
         else ["gh", "api", "-X", method, path, "--input", "-"]
     )
+    # The one digest job reads every repo with a read-only token and writes
+    # with a second token that only reaches the digest repo.
+    write = os.environ.get("DIGEST_WRITE_TOKEN") if method != "GET" else None
     out = subprocess.run(
         cmd,
         input=json.dumps(body) if body is not None else None,
         capture_output=True,
         text=True,
         check=True,
+        env=dict(os.environ, GH_TOKEN=write) if write else None,
     ).stdout
     if method != "GET":
         return json.loads(out) if out.strip() else None
@@ -461,15 +469,13 @@ PROSE_PASS_SECONDS = 90
 PROSE_RETRY_DELAY_SECONDS = 120
 
 
-def model_cooldown(cmd, model, timeout):
-    """Record a cool/bench for a model via the sibling chief-models.py; never fatal."""
-    if timeout <= 0:
-        return
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chief-models.py")
-    try:
-        subprocess.run([sys.executable, script, cmd, model], timeout=min(30, timeout), check=False)
-    except Exception as e:
-        print(f"prose: could not record {cmd} for {model}: {e}", file=sys.stderr)
+# Failures the shared memory already knew, then what this run has seen.
+KNOWN_FAILURES = {}
+RUN_RESULTS = []
+
+
+def record(raw, ok):
+    RUN_RESULTS.append(model_health.result(raw, ok))
 
 
 def free_models():
@@ -536,20 +542,18 @@ def request_prose(key, raw, model, ask, deadline, retry=None):
             return out, choice.get("finish_reason"), response.get("model")
     except urllib.error.HTTPError as e:
         print(f"prose: {model} HTTP {e.code}; trying the next model", file=sys.stderr)
-        if e.code == 404:
-            if retry is not None:
-                retry.unavailable.add(model)
-            model_cooldown("bench", raw, deadline - time.monotonic())
-        elif e.code == 429 or 500 <= e.code < 600:
-            model_cooldown("cool", raw, deadline - time.monotonic())
+        if e.code == 404 and retry is not None:
+            retry.unavailable.add(model)
+        record(raw, False)
     except TimeoutError:
         print(f"prose: {model} timed out; cooling it and trying the next model", file=sys.stderr)
-        model_cooldown("cool", raw, deadline - time.monotonic())
+        record(raw, False)
     except Exception as e:
         print(
             f"prose: {model} failed ({type(e).__name__}: {e}); trying the next model",
             file=sys.stderr,
         )
+        record(raw, False)
     return None
 
 
@@ -578,7 +582,10 @@ def prose(text, blocked, linked, retry=None, first=None):
         + ("\n".join(graph) if graph else "no explicit blockers linked")
         + "\n\n"
     )
-    for raw, model in sorted(free_models(), key=lambda m: m[1] != first):
+    models = free_models()
+    bad = model_health.skipped(KNOWN_FAILURES, RUN_RESULTS)
+    models = [m for m in models if m[1] not in bad] or models
+    for raw, model in sorted(models, key=lambda m: m[1] != first):
         if retry is not None and model in retry.unavailable:
             continue
         if time.monotonic() >= deadline:
@@ -611,12 +618,14 @@ def prose(text, blocked, linked, retry=None, first=None):
                     f"prose: {model} returned incomplete or oversized text; trying the next model",
                     file=sys.stderr,
                 )
+                record(raw, False)
                 break
             if finish != "stop" or not out:
                 print(
                     f"prose: {model} returned no complete text; trying the next model",
                     file=sys.stderr,
                 )
+                record(raw, False)
                 break
             # Apply the same fact check to each answer, using the facts included in its own prompt.
             if not set(re.findall(r"#(\d+)", out)) <= set(re.findall(r"#(\d+)", ask)):
@@ -625,6 +634,7 @@ def prose(text, blocked, linked, retry=None, first=None):
                     file=sys.stderr,
                 )
                 break
+            record(raw, True)
             return out, served
     return "", None
 
@@ -673,57 +683,97 @@ def upsert(body, name):
     return c["id"], "created"
 
 
-def main():
-    repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
+def post_section(repo, boss, quiet=False):
+    """Post one repo's section, then add its summary if a model gives one.
+
+    Returns None when nothing is left to do, or the state retry_summary needs.
+    """
     name = repo.split("/")[-1]
-    retry = ProseRetry()
-    second_pass = False
-    if "--quiet" in sys.argv:
-        body = f"<!-- factory-digest:{name} -->\n**{name}**\n\nNo activity"
-    else:
-        idle_h = float(os.environ.get("IDLE_HOURS", "24"))
-        data = compute(repo, boss, idle_h)
-        blocked, linked = data[6], data[7]
-        body = section(repo, data, "", boss)
-        # A PR visible anywhere in the section can be recommended by the model.
-        # Keep the computed section and skip prose rather than trust a wording filter.
-        if not data[-1]:
-            written, model = prose(body, blocked, linked, retry)
-            if written:
-                body = section(repo, data, written, boss, model)
-            else:
-                second_pass = bool(os.environ.get("CHIEF_OPENROUTER_KEY") and free_models())
-    if "--data-only" in sys.argv:
+    if quiet:
+        upsert_and_report(f"<!-- factory-digest:{name} -->\n**{name}**\n\nNo activity")
+        return None
+    data = compute(repo, boss, float(os.environ.get("IDLE_HOURS", "24")))
+    body = section(repo, data, "", boss)
+    comment_id = upsert_and_report(body)[0] if not dry_run() else None
+    if dry_run() == "--data-only":
         with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
             fh.write(body + "\n")
-        return
-    if "--dry-run" in sys.argv:
+        return None
+    # A PR visible anywhere in the section can be recommended by the model.
+    # Keep the computed section and skip prose rather than trust a wording filter.
+    if data[-1]:
+        if dry_run():
+            print(body)
+        return None
+    retry = ProseRetry()
+    written, model = prose(body, data[6], data[7], retry)
+    if dry_run():
+        print(section(repo, data, written, boss, model))
+        return None
+    if written:
+        replace_section(comment_id, body, section(repo, data, written, boss, model))
+        return None
+    if not (os.environ.get("CHIEF_OPENROUTER_KEY") and free_models()):
+        return None
+    return {
+        "repo": repo,
+        "boss": boss,
+        "data": data,
+        "body": body,
+        "id": comment_id,
+        "retry": retry,
+    }
+
+
+def dry_run():
+    return next((f for f in ("--data-only", "--dry-run") if f in sys.argv), "")
+
+
+def upsert_and_report(body):
+    if dry_run():
         print(body)
-        return
+        return None, "printed"
+    name = body.split("factory-digest:", 1)[1].split(" -->", 1)[0]
     comment_id, action = upsert(body, name)
     print(f"{action} comment {comment_id}", flush=True)
-    if not second_pass:
-        return
+    return comment_id, action
 
-    # The structured section is already visible even if the provider stays down.
-    # Never create another comment from this pass, or overwrite a changed section.
-    time.sleep(PROSE_RETRY_DELAY_SECONDS)
+
+def replace_section(comment_id, old, new):
+    """Edit our own comment, only if nobody changed it since we wrote it."""
     issue_repo = os.environ.get("DIGEST_ISSUE_REPO", "hothsys/.github")
     path = f"repos/{issue_repo}/issues/comments/{comment_id}"
-    first = proven_model(comment_id, retry.unavailable)
-    written, model = prose(body, blocked, linked, retry, first)
-    if not written:
-        return
     current = api(path, paginate=False)
     if (
         len(current) != 1
-        or current[0].get("body") != body
+        or current[0].get("body") != old
         or (current[0].get("user") or {}).get("login") != "admiral-worlock[bot]"
     ):
-        print(f"prose: comment {comment_id} changed; skipping the retry update", file=sys.stderr)
+        print(f"prose: comment {comment_id} changed; skipping the summary update", file=sys.stderr)
+        return False
+    api(path, "PATCH", {"body": new})
+    return True
+
+
+def retry_summary(pending):
+    """Second and last try for a section that has no summary yet."""
+    retry = pending["retry"]
+    first = proven_model(pending["id"], retry.unavailable)
+    data, repo, boss = pending["data"], pending["repo"], pending["boss"]
+    written, model = prose(pending["body"], data[6], data[7], retry, first)
+    if not written:
         return
-    api(path, "PATCH", {"body": section(repo, data, written, boss, model)})
-    print(f"updated comment {comment_id} with recovered prose")
+    new = section(repo, data, written, boss, model)
+    if replace_section(pending["id"], pending["body"], new):
+        print(f"updated comment {pending['id']} with recovered prose")
+
+
+def main():
+    repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
+    pending = post_section(repo, boss, "--quiet" in sys.argv)
+    if pending:
+        time.sleep(PROSE_RETRY_DELAY_SECONDS)
+        retry_summary(pending)
 
 
 def run():

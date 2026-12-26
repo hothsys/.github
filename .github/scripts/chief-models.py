@@ -1,31 +1,33 @@
 #!/usr/bin/env python3
-"""Build the live OpenRouter model list for chief runs, with shared cooldowns.
+"""Build the live OpenRouter model list for chief runs, with a shared health record.
 
 Usage:
-  chief-models.py list                  write models=<csv> (openrouter/<id> form) to $GITHUB_OUTPUT
-  chief-models.py cool MODEL [MODEL...] bench models for 15 minutes
-  chief-models.py bench MODEL [MODEL...] bench models for 24 hours
+  chief-models.py list [--all] [--refresh]  write models=<csv> (openrouter/<id> form) to $GITHUB_OUTPUT
+  chief-models.py ok MODEL [MODEL...]   note that a model worked
+  chief-models.py cool MODEL [MODEL...] note that a model failed (rate limit, 5xx, timeout)
+  chief-models.py bench MODEL [MODEL...] note that a model failed (404, no endpoint)
+  chief-models.py publish FILE          send the noted results to the shared memory
 
 list: GET $CHIEF_OPENROUTER_BASE/models (default openrouter.ai/api/v1; no key
 needed), keep :free models whose supported_parameters include tools, order CHIEF_MODEL_PREFERRED first (env,
-csv) then by context length, and drop models on cooldown. Cooldown state lives
-in the repo's Actions cache as key names: chief-cool-<bucket>-<model> for a
-15-minute bench after a 429/5xx/timeout, chief-bench-<day>-<model> for 24
-hours after a 404 or "no endpoint". A repeat save of the same key fails
-harmlessly. When the account's remaining free daily requests (GET
+csv) then by context length, and leave out models the shared memory says are
+failing (--all keeps them). The free list is saved there and reused for 24
+hours; --refresh fetches it again. When that would leave nothing, keep them all.
+ok, cool and bench only append to CHIEF_MODEL_RESULTS, a local file: the jobs
+that run an agent hold a read-only token, and a later job publishes the file
+(see chief/model_health.py, CHIEF_STATE_KEY). When the account's remaining free daily requests (GET
 $CHIEF_OPENROUTER_BASE/key, OPENROUTER_API_KEY) is zero, the list is empty and the run skips.
 """
 
 import json
 import os
-import re
-import subprocess
 import sys
-import time
 import urllib.request
 
-COOL_SECONDS = 900
-BENCH_SECONDS = 86400
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from chief import model_health
+
 # Overridable for a mock or proxy; the public API is the default.
 OPENROUTER_BASE = os.environ.get("CHIEF_OPENROUTER_BASE", "https://openrouter.ai/api/v1")
 
@@ -43,61 +45,6 @@ def static_models():
     raw = os.environ.get("CHIEF_MODEL_STATIC", "")
     models = [m.strip().removeprefix("openrouter/") for m in raw.split(",") if m.strip()]
     return models or list(STATIC_DEFAULT)
-
-
-def safe(model):
-    return re.sub(r"[^A-Za-z0-9_.-]", "-", model)
-
-
-def cool_key(model, now):
-    return f"chief-cool-{int(now // COOL_SECONDS)}-{safe(model)}"
-
-
-def bench_key(model, now):
-    return f"chief-bench-{int(now // BENCH_SECONDS)}-{safe(model)}"
-
-
-def parse_cooled(keys, now):
-    """Model names still inside their cooldown or bench window."""
-    cooled = set()
-    for key in keys:
-        m = re.match(r"chief-cool-(\d+)-(.+)$", key)
-        if m and (int(m.group(1)) + 1) * COOL_SECONDS > now:
-            cooled.add(m.group(2))
-            continue
-        m = re.match(r"chief-bench-(\d+)-(.+)$", key)
-        if m and (int(m.group(1)) + 1) * BENCH_SECONDS > now:
-            cooled.add(m.group(2))
-    return cooled
-
-
-def list_cache_keys(repo):
-    """Every chief cooldown/bench key in the repo cache, paginated.
-
-    The job token can lack actions:read (caller permissions win over the
-    reusable's); then the listing 403s and the run goes on with no cooldown
-    state instead of failing.
-    """
-    keys, page = [], 1
-    while True:
-        try:
-            out = subprocess.run(
-                ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
-        except subprocess.CalledProcessError:
-            print(
-                "::warning::could not list the Actions cache (token lacks actions:read?); cooldowns not consulted"
-            )
-            return keys
-        payload = json.loads(out)
-        rows = payload.get("actions_caches", [])
-        keys.extend(r["key"] for r in rows)
-        if len(rows) < 100:
-            return keys
-        page += 1
 
 
 def fetch_free_models():
@@ -162,75 +109,53 @@ def remaining_free_requests():
     return max(0, limit - usage)
 
 
-def save_cache(key):
-    """Write a one-byte cache entry under key; a duplicate key fails harmless."""
-    cache_url = os.environ.get("ACTIONS_CACHE_URL")
-    token = os.environ.get("ACTIONS_RUNTIME_TOKEN")
-    if not cache_url or not token:
-        print(f"::warning::no cache service in this environment; cooldown for {key} not recorded")
-        return False
-    import hashlib
+def results_file():
+    return os.environ.get("CHIEF_MODEL_RESULTS") or os.path.join(
+        os.environ.get("RUNNER_TEMP", "/tmp"), "chief-model-results.jsonl"
+    )
 
-    version = hashlib.sha256((key + "chief-models-v1").encode()).hexdigest()
-    auth = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+def note(models, ok):
+    os.makedirs(os.path.dirname(results_file()) or ".", exist_ok=True)
+    with open(results_file(), "a") as f:
+        for model in models:
+            f.write(json.dumps(model_health.result(model, ok)) + "\n")
+
+
+def read_results(path):
+    rows = []
     try:
-        req = urllib.request.Request(
-            cache_url + "_apis/artifactcache/caches",
-            data=json.dumps({"key": key, "version": version}).encode(),
-            headers=auth,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as r:
-            cache_id = json.load(r)["cacheId"]
-        body = b"\n"
-        req = urllib.request.Request(
-            cache_url + f"_apis/artifactcache/caches/{cache_id}",
-            data=body,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/octet-stream",
-                "Content-Range": f"bytes 0-{len(body) - 1}/*",
-            },
-            method="PATCH",
-        )
-        urllib.request.urlopen(req, timeout=30).read()
-        req = urllib.request.Request(
-            cache_url + f"_apis/artifactcache/caches/{cache_id}",
-            data=json.dumps({"size": len(body)}).encode(),
-            headers=auth,
-            method="POST",
-        )
-        urllib.request.urlopen(req, timeout=30).read()
-        return True
-    except urllib.error.HTTPError as e:
-        # 409/400 on a duplicate key is the expected harmless repeat save.
-        if e.code in (400, 409):
-            return True
-        print(f"::warning::cache save for {key} failed: HTTP {e.code}")
-        return False
-    except Exception as e:
-        print(f"::warning::cache save for {key} failed: {e}")
-        return False
+        with open(path) as f:
+            for line in f:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return rows
 
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    now = time.time()
-    if cmd in ("cool", "bench"):
-        models = sys.argv[2:]
-        if not models:
-            print(f"usage: chief-models.py {cmd} MODEL [MODEL...]")
+    if cmd in ("ok", "cool", "bench", "publish"):
+        args = sys.argv[2:]
+        if not args:
+            print(
+                f"usage: chief-models.py {cmd} {'FILE' if cmd == 'publish' else 'MODEL [MODEL...]'}"
+            )
             return 2
-        keyfn = cool_key if cmd == "cool" else bench_key
-        for model in models:
-            model = model.removeprefix("openrouter/")
-            save_cache(keyfn(model, now))
-            print(f"{cmd}: {model}")
+        if cmd == "publish":
+            saved = model_health.report(read_results(args[0]))
+            print("model results saved" if saved else "model results: nothing saved")
+            return 0
+        note(args, cmd == "ok")
+        for model in args:
+            print(f"{cmd}: {model.removeprefix('openrouter/')}")
         return 0
     if cmd != "list":
         print(__doc__)
         return 2
-    repo = os.environ.get("GITHUB_REPOSITORY")
     remaining = remaining_free_requests()
     if remaining == 0:
         print("No free OpenRouter requests left today; skipping the model run.")
@@ -238,7 +163,6 @@ def main():
         return 0
     if remaining is not None:
         print(f"Free requests remaining today: {remaining}")
-    cooled = parse_cooled(list_cache_keys(repo), now) if repo else set()
     # CHIEF_MODEL_PREFERRED wins; unset, today's static list is the preference,
     # so the proven models lead until someone pins a list.
     preferred = [
@@ -248,25 +172,35 @@ def main():
     ]
     if not preferred:
         preferred = static_models()
-    try:
-        fetched = fetch_free_models()
-    except Exception as e:
-        # A failed fetch falls back to the static list, so a blip never offers
-        # fewer models than before rotation. Dropped models still disappear on
-        # their own whenever the call succeeds.
-        print(f"::warning::models call failed ({e}); falling back to today's static list")
-        fetched = [(m, 0) for m in static_models()]
+    saved, failures = model_health.read()
+    if saved and "--refresh" not in sys.argv:
+        # Saved longest context first, so the sort below keeps that order.
+        fetched = [(m, 0) for m in saved]
+    else:
+        try:
+            fetched = sorted(fetch_free_models(), key=lambda t: t[1], reverse=True)
+            model_health.report(models=[m for m, _ in fetched])
+        except Exception as e:
+            # A failed fetch falls back to the static list, so a blip never offers
+            # fewer models than before rotation. Dropped models still disappear on
+            # their own whenever the call succeeds.
+            print(f"::warning::models call failed ({e}); falling back to today's static list")
+            fetched = [(m, 0) for m in static_models()]
     models = order_models(fetched, preferred)
-    fresh = [m for m in models if safe(m) not in cooled]
-    skipped = [m for m in models if safe(m) in cooled]
-    for m in skipped:
-        print(f"Skipping {m}: on cooldown")
+    bad = set() if "--all" in sys.argv else model_health.skipped(failures)
+    fresh = [m for m in models if m not in bad]
+    skipped = [m for m in models if m in bad]
     if not fresh:
-        print("Every free model is on cooldown.")
+        print("Every free model is marked as failing; trying them all.")
+        fresh, skipped = models, []
+    for m in skipped:
+        print(f"Skipping {m}: failing recently")
+    if not fresh:
+        print("No free models to try.")
     # opencode wants provider-prefixed ids (openrouter/<id>); chief-digest.py
     # strips the prefix again for direct OpenRouter calls.
     write_output("models", ",".join("openrouter/" + m for m in fresh))
-    print(f"Candidate models: {len(fresh)} ({len(skipped)} on cooldown)")
+    print(f"Candidate models: {len(fresh)} ({len(skipped)} skipped as failing)")
     return 0
 
 
