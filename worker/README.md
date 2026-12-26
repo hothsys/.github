@@ -35,7 +35,7 @@ The App needs Actions: Read and write on the hothsys installation. Permission se
 
 ## Deploy
 
-Deploys run from CI, not a local clone: a push to `main` that touches `worker/` fires the deploy workflow, which waits for green checks on the merge commit and for approval in the protected `cloudflare` environment before deploying. A manual dispatch from the Actions tab is the explicit go and skips the green-check wait. Secrets are still set by hand once:
+Deploys run from CI, not a local clone: a push to `main` that touches `worker/` fires the deploy workflow, which waits for green checks on the merge commit and for approval in the protected `cloudflare` environment before deploying. A manual dispatch from `main` in the Actions tab is the explicit go and skips the green-check wait; a dispatch from any other branch does not deploy. Secrets are still set by hand once:
 
 ```
 cd worker
