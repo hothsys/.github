@@ -277,3 +277,10 @@ check(
     d.NoProseRedirect().redirect_request(None, None, 302, "Found", {}, "https://other.invalid"),
     None,
 )
+
+
+# The cooldown recorder must point at a script that exists.
+with patch.object(d.subprocess, "run") as recorder:
+    d.model_cooldown("cool", "openrouter/a/primary:free", 30)
+script = pathlib.Path(recorder.call_args.args[0][1])
+check("cooldown: recorder script exists", (script.name, script.is_file()), ("chief-models.py", True))

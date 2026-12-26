@@ -462,10 +462,11 @@ PROSE_RETRY_DELAY_SECONDS = 120
 
 
 def model_cooldown(cmd, model, timeout):
-    """Record a cool/bench for a model via the sibling chief-models.py; never fatal."""
+    """Record a cool/bench for a model via chief-models.py; never fatal."""
     if timeout <= 0:
         return
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chief-models.py")
+    # chief-models.py sits in scripts/, one level above this package.
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chief-models.py")
     try:
         subprocess.run([sys.executable, script, cmd, model], timeout=min(30, timeout), check=False)
     except Exception as e:
