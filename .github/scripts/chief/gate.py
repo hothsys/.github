@@ -1014,6 +1014,28 @@ def external_check_snapshot(check_runs, statuses):
     return tuple(sorted(checks + commits, key=repr))
 
 
+def only_cancelled_gate_runs(check_runs, statuses):
+    """True when cancelled runs of the gate's own job are all that is not green.
+
+    Gate jobs share one concurrency slot per repo, so GitHub cancels a queued
+    one when a newer one arrives. That leaves the head "unstable" for good.
+    """
+    cancelled = False
+    for c in check_runs or []:
+        done = c.get("status") == "completed"
+        if done and c.get("conclusion") in ("success", "neutral", "skipped"):
+            continue
+        if not (
+            done
+            and c.get("conclusion") == "cancelled"
+            and is_own_check(c)
+            and (c.get("app") or {}).get("slug") == "github-actions"
+        ):
+            return False
+        cancelled = True
+    return cancelled and all(s.get("state") == "success" for s in statuses or [])
+
+
 def merge_evidence_reason(repo, d, cfg):
     """A safe category for one complete, fresh evaluation; empty means ready."""
     try:
@@ -1034,7 +1056,8 @@ def merge_evidence_reason(repo, d, cfg):
             if any(fresh[k] != d[k] for k in keys):
                 return reason
         state = pr.get("mergeable_state")
-        if state in ("dirty", "blocked", "unstable"):
+        stale_gate = state == "unstable" and only_cancelled_gate_runs(data[4], data[5])
+        if state in ("dirty", "blocked", "unstable") and not stale_gate:
             return f"mergeability {state}"
         if not pr.get("_stage4_proven"):
             return "required checks or protection evidence incomplete"
@@ -1042,7 +1065,7 @@ def merge_evidence_reason(repo, d, cfg):
             return "fresh decision no longer permits a merge"
         if state == "unknown":
             return "mergeability unknown"
-        return "" if state == "clean" else "mergeability not verified clean"
+        return "" if state == "clean" or stale_gate else "mergeability not verified clean"
     except (OSError, RuntimeError, KeyError, ValueError, TypeError, IndexError):
         return "could not verify fresh GitHub evidence"
 

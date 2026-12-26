@@ -119,6 +119,29 @@ class Stage4Gate(unittest.TestCase):
                 self.assertEqual(g.recheck_merge_evidence('hothsys/matrix', decision, CFG), reason)
                 delay.assert_not_called()
 
+    def test_only_a_cancelled_gate_run_may_leave_the_head_unstable(self):
+        gate = {'name':'gate / admiral-worlock-gate', 'status':'completed', 'conclusion':'cancelled', 'app':{'slug':'github-actions'}}
+        ok = [{'state':'success'}]
+        for state, extra, statuses, reason in (
+            ('unstable', [gate], ok, ''),
+            ('unstable', [], ok, 'mergeability unstable'),
+            ('unstable', [{**gate, 'name':'Tests'}], ok, None),
+            ('unstable', [{**gate, 'conclusion':'failure'}], ok, 'mergeability unstable'),
+            ('unstable', [{**gate, 'status':'in_progress', 'conclusion':None}], ok, 'mergeability unstable'),
+            ('unstable', [{**gate, 'app':{'slug':'other'}}], ok, 'mergeability unstable'),
+            ('unstable', [gate], [{'state':'pending'}], None),
+            ('blocked', [gate], ok, 'mergeability blocked'),
+            ('dirty', [gate], ok, 'mergeability dirty'),
+        ):
+            data = ({**PR, 'mergeable_state':state}, ['src/main.py'], [APPROVAL], 0, GREEN + extra, statuses, [])
+            decision = g.decide(*data, CFG)
+            with patch.object(g, 'collect', return_value=(data, None)):
+                got = g.recheck_merge_evidence('hothsys/matrix', decision, CFG)
+            if reason is None:
+                self.assertNotEqual(got, '', (state, extra, statuses))
+            else:
+                self.assertEqual(got, reason, (state, extra, statuses))
+
     def test_deferred_gate_posts_no_merge_announcement(self):
         pr = {**PR, 'labels': [{'name': 'risk:medium'}]}
         data = (pr, ['src/main.py'], [APPROVAL], 0, GREEN, [], [])
