@@ -230,5 +230,54 @@ class ListCommand(unittest.TestCase):
         self.assertIn("models=\n", out)
 
 
+class Saving(unittest.TestCase):
+    ENV = {"ACTIONS_RESULTS_URL": "https://results.invalid/some/path/", "ACTIONS_RUNTIME_TOKEN": "t"}
+
+    def save(self, replies):
+        seen = []
+
+        def opener(req, timeout):
+            seen.append(req)
+            reply = replies[len(seen) - 1]
+            if isinstance(reply, Exception):
+                raise reply
+            return fake_urlopen(reply)
+
+        with mock.patch.dict(os.environ, self.ENV, clear=True), \
+             mock.patch.object(cm.urllib.request, "urlopen", side_effect=opener):
+            return cm.save_cache("chief-cool-1-m"), seen
+
+    def test_creates_uploads_and_finalizes(self):
+        ok, seen = self.save(
+            [{"ok": True, "signed_upload_url": "https://blob.invalid/x?sig=1"}, {}, {"ok": True}]
+        )
+        self.assertTrue(ok)
+        base = "https://results.invalid/twirp/github.actions.results.api.v1.CacheService/"
+        self.assertEqual(
+            [(r.get_method(), r.full_url) for r in seen],
+            [
+                ("POST", base + "CreateCacheEntry"),
+                ("PUT", "https://blob.invalid/x?sig=1"),
+                ("POST", base + "FinalizeCacheEntryUpload"),
+            ],
+        )
+        self.assertIsNone(seen[1].get_header("Authorization"))
+        self.assertEqual(json.loads(seen[2].data)["size_bytes"], "1")
+
+    def test_repeat_key_is_harmless(self):
+        err = cm.urllib.error.HTTPError("https://results.invalid", 409, "exists", {}, None)
+        self.assertTrue(self.save([err])[0])
+
+    def test_refused_entry_is_not_reported_as_saved(self):
+        ok, seen = self.save([{"ok": False, "message": "denied"}])
+        self.assertEqual((ok, len(seen)), (False, 1))
+
+    def test_no_cache_values(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(cm.urllib.request, "urlopen") as opened:
+            self.assertFalse(cm.save_cache("k"))
+        opened.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,6 +179,20 @@ jobs:
           CHIEF_MODEL_STATIC: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
           GH_TOKEN: ${{ github.token }}
         run: python3 .chief-src/.github/scripts/chief-models.py list
+      # Saving a model cooldown writes to the Actions cache. Only actions, not
+      # run steps, get the two values that needs, so read them here and pass
+      # them to the digest step alone.
+      - name: Read the cache service values for cooldowns
+        id: cache
+        if: steps.quiet.outputs.active == 'true'
+        continue-on-error: true
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const token = process.env.ACTIONS_RUNTIME_TOKEN
+            if (token) core.setSecret(token)
+            core.setOutput('url', process.env.ACTIONS_RESULTS_URL || '')
+            core.setOutput('token', token || '')
       - name: Post this repo's section
         if: steps.quiet.outputs.publish == 'true'
         env:
@@ -189,6 +203,8 @@ jobs:
           BOSS_LOGIN: hgosalia
           CHIEF_OPENROUTER_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           CHIEF_OPENROUTER_BASE: ${{ vars.CHIEF_OPENROUTER_BASE }}
+          ACTIONS_RESULTS_URL: ${{ steps.cache.outputs.url }}
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.cache.outputs.token }}
           PROSE_MODELS: ${{ steps.models.outputs.models || 'openrouter/google/gemma-4-31b-it:free,openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
         run: |
           if [ "$DIGEST_ACTIVE" = true ]; then

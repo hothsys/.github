@@ -16,12 +16,15 @@ harmlessly. When the account's remaining free daily requests (GET
 $CHIEF_OPENROUTER_BASE/key, OPENROUTER_API_KEY) is zero, the list is empty and the run skips.
 """
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 COOL_SECONDS = 900
@@ -162,54 +165,65 @@ def remaining_free_requests():
     return max(0, limit - usage)
 
 
+def cache_call(results_url, token, method, body):
+    """One call to the Actions cache service (v2, Twirp over JSON)."""
+    path = "/twirp/github.actions.results.api.v1.CacheService/" + method
+    req = urllib.request.Request(
+        urllib.parse.urljoin(results_url, path),
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "hothsys-chief",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
 def save_cache(key):
-    """Write a one-byte cache entry under key; a duplicate key fails harmless."""
-    cache_url = os.environ.get("ACTIONS_CACHE_URL")
+    """Write a one-byte cache entry under key; a duplicate key fails harmless.
+
+    Only the key name matters: list_cache_keys reads it back. A run step does
+    not get the two ACTIONS_* values by itself; the workflow has to pass them.
+    """
+    results_url = os.environ.get("ACTIONS_RESULTS_URL")
     token = os.environ.get("ACTIONS_RUNTIME_TOKEN")
-    if not cache_url or not token:
+    if not results_url or not token:
         print(f"::warning::no cache service in this environment; cooldown for {key} not recorded")
         return False
-    import hashlib
-
     version = hashlib.sha256((key + "chief-models-v1").encode()).hexdigest()
-    auth = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    entry = {"key": key, "version": version}
+    body = b"\n"
     try:
+        created = cache_call(results_url, token, "CreateCacheEntry", entry)
+        if not created.get("ok"):
+            print(f"::warning::cache entry for {key} not created: {created.get('message', '')}")
+            return False
+        # The signed URL carries its own credential; the token is not sent to it.
         req = urllib.request.Request(
-            cache_url + "_apis/artifactcache/caches",
-            data=json.dumps({"key": key, "version": version}).encode(),
-            headers=auth,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as r:
-            cache_id = json.load(r)["cacheId"]
-        body = b"\n"
-        req = urllib.request.Request(
-            cache_url + f"_apis/artifactcache/caches/{cache_id}",
+            created["signed_upload_url"],
             data=body,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/octet-stream",
-                "Content-Range": f"bytes 0-{len(body) - 1}/*",
-            },
-            method="PATCH",
+            headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"},
+            method="PUT",
         )
-        urllib.request.urlopen(req, timeout=30).read()
-        req = urllib.request.Request(
-            cache_url + f"_apis/artifactcache/caches/{cache_id}",
-            data=json.dumps({"size": len(body)}).encode(),
-            headers=auth,
-            method="POST",
+        urllib.request.urlopen(req, timeout=10).read()
+        done = cache_call(
+            results_url, token, "FinalizeCacheEntryUpload", {**entry, "size_bytes": str(len(body))}
         )
-        urllib.request.urlopen(req, timeout=30).read()
+        if not done.get("ok"):
+            print(f"::warning::cache entry for {key} not finalized: {done.get('message', '')}")
+            return False
         return True
     except urllib.error.HTTPError as e:
-        # 409/400 on a duplicate key is the expected harmless repeat save.
-        if e.code in (400, 409):
+        # 409 (already_exists) is the expected harmless repeat save.
+        if e.code == 409:
             return True
         print(f"::warning::cache save for {key} failed: HTTP {e.code}")
         return False
     except Exception as e:
-        print(f"::warning::cache save for {key} failed: {e}")
+        print(f"::warning::cache save for {key} failed: {type(e).__name__}")
         return False
 
 
