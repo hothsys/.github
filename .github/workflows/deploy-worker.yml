@@ -1,7 +1,9 @@
 name: deploy-worker
 # Deploys the chief scheduler worker (worker/) to Cloudflare from CI, so a deploy
 # never needs a local clone again (#419). Fires on pushes to main that touch
-# worker/, or by hand from the Actions tab (workflow_dispatch).
+# worker/, or by hand from the Actions tab (workflow_dispatch). Either way
+# the deploy job runs only on main: a dispatch from another branch must not
+# deploy unmerged worker code (#713).
 on:
   push:
     branches: [main]
@@ -15,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     # Deploys wait on the Boss's approval in the cloudflare environment (#492).
