@@ -2,6 +2,7 @@ name = "hothsys-chief-scheduler"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["fetch_redirect_error"]
+workers_dev = true # the chief jobs call /model-health here
 
 [triggers]
 crons = ["2-57/5 * * * *", "0 12 * * *"]
@@ -13,6 +14,14 @@ class_name = "BoardSweepClaim"
 [[migrations]]
 tag = "board-sweep-claim-v1"
 new_sqlite_classes = ["BoardSweepClaim"]
+
+[[durable_objects.bindings]]
+name = "MODEL_HEALTH"
+class_name = "ModelHealth"
+
+[[migrations]]
+tag = "model-health-v1"
+new_sqlite_classes = ["ModelHealth"]
 
 [vars]
 BOARD_SWEEP_MODE = "hourly"

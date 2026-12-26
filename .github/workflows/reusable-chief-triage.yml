@@ -12,6 +12,8 @@ on:
         required: true
       CHIEF_OPENROUTER_KEY:
         required: true
+      CHIEF_STATE_KEY:
+        required: false
 
 jobs:
   triage:
@@ -113,6 +115,7 @@ jobs:
         id: models
         if: steps.epic.outputs.skip != 'true'
         env:
+          CHIEF_STATE_KEY: ${{ secrets.CHIEF_STATE_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           CHIEF_MODEL_PREFERRED: ${{ vars.CHIEF_MODEL_PREFERRED }}
           CHIEF_MODEL_STATIC: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
@@ -122,6 +125,7 @@ jobs:
         id: run-opencode
         if: steps.epic.outputs.skip != 'true'
         env:
+          CHIEF_MODEL_RESULTS: /tmp/chief-health/results.jsonl
           OPENROUTER_API_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           MODELS: ${{ steps.models.outputs.models }}
@@ -216,6 +220,7 @@ jobs:
             fi
             [ "$rc" -eq 0 ] || bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-final-text.sh" --error /tmp/opencode-run.log || true
             if [ "$rc" -eq 0 ]; then
+              python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" ok "$m" || true
               ok=1
               break
             fi
@@ -238,6 +243,15 @@ jobs:
           # transient error (rate limit, 5xx, timeout). Step outputs survive a
           # failed step, so the fallback can read this even though we exit 1.
           [ "$ok" = 1 ] || { echo "models_down=$([ "$transient" = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"; echo "Every model failed."; exit 1; }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: chief-model-results
+          path: /tmp/chief-health/results.jsonl
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 1
       - uses: actions/upload-artifact@v7
         if: success() && steps.epic.outputs.skip != 'true'
         with:
@@ -270,6 +284,18 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
+      - uses: actions/download-artifact@v8
+        if: always()
+        continue-on-error: true
+        with:
+          name: chief-model-results
+          path: /tmp/chief-health
+      - name: Save which models worked
+        if: always()
+        continue-on-error: true
+        env:
+          CHIEF_STATE_KEY: ${{ secrets.CHIEF_STATE_KEY }}
+        run: python3 .chief-src/.github/scripts/chief-models.py publish /tmp/chief-health/results.jsonl
       - uses: actions/download-artifact@v8
         if: needs.triage.result == 'success'
         with:

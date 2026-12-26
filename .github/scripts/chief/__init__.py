@@ -13,6 +13,7 @@ REGISTRY = {
     "close-trackers": "chief.close_trackers:run",
     "conflicts": "chief.conflicts:run",
     "digest": "chief.digest:run",
+    "digest-all": "chief.digest_all:run",
     "dismiss": "chief.dismiss:run",
     "gate": "chief.gate:run",
     "gatewatch": "chief.gatewatch:run",

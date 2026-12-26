@@ -142,7 +142,6 @@ function logDispatch(repo, file, status) {
 	else console.log(`${repo}: ${file} ${status}`);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Hourly sweep slots, 5 minutes apart, assigned by position in the sorted repo list.
 // Any repo the App can see gets a slot automatically; up to 12 repos fit in the hour.
 const SLOTS = [7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 2];
@@ -246,7 +245,96 @@ export class BoardSweepClaim {
 	}
 }
 
+// Which free models work, shared by every chief job (#771). Each failure is one
+// row; a success removes the model's rows; rows older than 24 hours no longer
+// count. A Durable Object, so reports from jobs running together are not lost.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MODEL_ID = /^[A-Za-z0-9~._/-]{1,120}:free$/;
+const MAX_ITEMS = 200;
+
+export class ModelHealth {
+	constructor(ctx) {
+		this.sql = ctx.storage.sql;
+		this.sql.exec(
+			"CREATE TABLE IF NOT EXISTS failure (model TEXT NOT NULL, at INTEGER NOT NULL)",
+		);
+		this.sql.exec(
+			"CREATE TABLE IF NOT EXISTS free_list (id INTEGER PRIMARY KEY, models TEXT NOT NULL, at INTEGER NOT NULL)",
+		);
+	}
+
+	async fetch(request) {
+		const now = Date.now();
+		this.sql.exec("DELETE FROM failure WHERE at <= ?", now - DAY_MS);
+		if (request.method === "GET") {
+			const list = this.sql
+				.exec("SELECT models FROM free_list WHERE at > ?", now - DAY_MS)
+				.toArray();
+			const rows = this.sql
+				.exec("SELECT model, COUNT(*) AS n FROM failure GROUP BY model")
+				.toArray();
+			return Response.json({
+				models: list.length ? JSON.parse(list[0].models) : null,
+				failures: Object.fromEntries(rows.map((r) => [r.model, r.n])),
+			});
+		}
+		if (request.method !== "POST") return new Response(null, { status: 405 });
+		let body;
+		try {
+			body = await request.json();
+		} catch {
+			return new Response(null, { status: 400 });
+		}
+		const valid = (m) => typeof m === "string" && MODEL_ID.test(m);
+		const results = Array.isArray(body?.results) ? body.results : [];
+		for (const r of results.slice(0, MAX_ITEMS)) {
+			if (!valid(r?.model) || typeof r.ok !== "boolean") continue;
+			if (r.ok) this.sql.exec("DELETE FROM failure WHERE model = ?", r.model);
+			else
+				this.sql.exec(
+					"INSERT INTO failure (model, at) VALUES (?, ?)",
+					r.model,
+					now,
+				);
+		}
+		const models = Array.isArray(body?.models)
+			? body.models.filter(valid).slice(0, MAX_ITEMS)
+			: [];
+		if (models.length)
+			this.sql.exec(
+				"INSERT OR REPLACE INTO free_list (id, models, at) VALUES (1, ?, ?)",
+				JSON.stringify(models),
+				now,
+			);
+		return Response.json({ saved: true });
+	}
+}
+
+// Compare digests, so the time taken says nothing about the key.
+async function sameKey(given, expected) {
+	const digest = async (s) =>
+		new Uint8Array(
+			await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)),
+		);
+	const [a, b] = await Promise.all([digest(given), digest(expected)]);
+	return a.reduce((diff, byte, i) => diff | (byte ^ b[i]), 0) === 0;
+}
+
 export default {
+	// The only public route: the model memory, behind CHIEF_STATE_KEY.
+	async fetch(request, env) {
+		if (new URL(request.url).pathname !== "/model-health")
+			return new Response(null, { status: 404 });
+		const given = request.headers.get("Authorization") || "";
+		if (
+			!env.CHIEF_STATE_KEY ||
+			!(await sameKey(given, `Bearer ${env.CHIEF_STATE_KEY}`))
+		)
+			return new Response(null, { status: 401 });
+		return env.MODEL_HEALTH.get(env.MODEL_HEALTH.idFromName("models")).fetch(
+			request,
+		);
+	},
 	async scheduled(event, env, ctx) {
 		ctx.waitUntil(
 			(async () => {
@@ -295,35 +383,19 @@ export default {
 						logDispatch(repo, "chief-gate.yml", rg.status);
 					}
 				}
+				// One digest job in hothsys/.github covers every repo (#771).
 				const targets = digest
-					? repos
+					? [".github"]
 					: repos.filter((_r, i) => SLOTS[i] === minute);
 				for (const repo of targets) {
-					// The daily digest has its own workflow, chief-digest.yml. A repo that has not
-					// adopted it yet still gets the old dispatch (chief-sweep.yml, mode digest).
-					let file = digest ? "chief-digest.yml" : "chief-sweep.yml";
-					const body = { ref: "main" }; // no inputs: sweep callers default to the sweep mode, new callers take none
-					let r = await gh(
+					const file = digest ? "chief-digest.yml" : "chief-sweep.yml";
+					const r = await gh(
 						token,
 						`/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
-						{ method: "POST", body: JSON.stringify(body) },
+						// no inputs: sweep callers default to the sweep mode
+						{ method: "POST", body: JSON.stringify({ ref: "main" }) },
 					);
-					if (digest && r.status === 404) {
-						file = "chief-sweep.yml";
-						r = await gh(
-							token,
-							`/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
-							{
-								method: "POST",
-								body: JSON.stringify({
-									ref: "main",
-									inputs: { mode: "digest" },
-								}),
-							},
-						);
-					}
 					logDispatch(repo, file, r.status);
-					if (digest && r.status !== 404) await sleep(30_000); // fan-out spacing: all repos share one free-model pool
 				}
 			})().catch((error) => {
 				// One clear error line per failed wake-up, then rethrow so
