@@ -466,7 +466,9 @@ def model_cooldown(cmd, model, timeout):
     if timeout <= 0:
         return
     # chief-models.py sits in scripts/, one level above this package.
-    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chief-models.py")
+    script = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chief-models.py"
+    )
     try:
         subprocess.run([sys.executable, script, cmd, model], timeout=min(30, timeout), check=False)
     except Exception as e:
