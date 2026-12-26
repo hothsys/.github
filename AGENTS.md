@@ -86,11 +86,11 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   board only when the field is empty: a value the owner set always wins, priority orders the Ready and Backlog queue
   only, it never reorders in-flight work, and it never posts comments. The hourly sweep also fills empty Priority on
   issues older than 7 days whose only open question is priority, setting low; newer issues keep their pending call.
-- Board (every 15 minutes, a script): sets the HothSys Operations lane from GitHub state only and never edits labels,
-  issues or PRs. Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge, an open issue labelled needs-human,
-  or an open issue whose latest non-empty Action Items block names him with an open item (a later empty block or one of the admiral's own nudges does not clear it). In Review: an open PR, or an issue with
+- Board (every 15 minutes, a script dispatched by the scheduler worker, no GitHub schedule): sets the HothSys Operations lane from GitHub state only and never edits labels,
+  issues or PRs. A human lane move wins until the issue state actually changes, and `@admiral-worlock lane <Lane>` forces a lane (`lane auto` hands it back). Done: closed or merged. Blocked: needs the owner, meaning an approved open PR waiting for his merge, an open issue labelled needs-human,
+  an open issue whose latest non-empty Action Items block names him with an open item (a later empty block or one of the admiral's own nudges does not clear it), or an assigned open issue whose `blocked by #N` / `depends on #N` target is still open in the same repo. In Review: an open PR, or an issue with
   an open closing PR. In Progress: assigned and a pushed branch named type/issue-N-description. Ready: assigned, no
-  branch yet. Backlog: open and unassigned.
+  branch yet, and a spec signal (the owner opened it, a human other than the assignee commented, or an authentic Admiral triage notice naming a current assignee). Backlog: any other open issue.
 - Unblock notice: an assigned issue names its blockers with a `Blocked by` or `Depends on` line, such as
   `Blocked by: owner/repo#N` or `blocked by #N` (or GitHub's blocked-by relation). When all are closed or merged,
   the Admiral posts one comment to the assignee, and the next board run moves the card out of Blocked.

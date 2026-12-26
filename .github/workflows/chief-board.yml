@@ -2,9 +2,11 @@ name: admiral-worlock-board
 # Keeps the HothSys Operations board (org project 2) in step with issue and PR state.
 # One run covers every org repo, so it lives only here. Needs the Admiral Worlock App
 # permission Organization, Projects: Read and write. Pause with the FACTORY_PAUSED variable.
+# No schedule trigger: the scheduler worker dispatches this every 15 minutes
+# (:02/:17/:32/:47, worker/README.md), and a GitHub schedule here ran the sync
+# a second time each quarter hour (#713). If the worker proves unreliable,
+# re-add a schedule block as the fallback, like the gate callers.
 on:
-  schedule:
-    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
