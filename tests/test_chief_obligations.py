@@ -1,5 +1,7 @@
 """Offline checks for the bounded Stage 4 obligation ladder."""
 import importlib.util
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -186,6 +188,24 @@ class Obligation(unittest.TestCase):
         self.assertNotIn('@hgosalia',f.comments[1]['body'])
         self.assertIn('@hgosalia',f.comments[2]['body'])
         self.assertEqual(f.holds,[12])
+
+    def test_refused_write_names_the_step(self):
+        for refused, at, step in (
+            ('comment', '2026-12-17T14:00:00Z', 'comment'),
+            ('hold', '2026-12-22T22:00:00Z', 'needs-human label'),
+        ):
+            class Fake:
+                agents={'one','two'}
+                def get(self,path):return {**c('hgosalia',T,ASK),'number':12,'state':'open','labels':[],'updated_at':T}
+                def rows(self,path):return []
+                def comment(self,n,body):
+                    if refused=='comment':raise RuntimeError('refused')
+                def hold(self,n):raise RuntimeError('refused')
+            out=io.StringIO()
+            with self.subTest(refused), patch.object(o,'red_obligation',return_value=None), patch.object(o,'branchless_obligation',return_value=None):
+                with redirect_stdout(out), self.assertRaises(RuntimeError):
+                    o.sweep(Fake(),12,now=o.moment(at))
+                self.assertIn(f'obligation {step} write failed on #12',out.getvalue())
 
     def test_fenced_action_not_parsed(self):
         self.assertIsNone(o.parse_actions('```md\n'+ASK+'\n```'))

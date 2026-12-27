@@ -84,7 +84,8 @@ jobs:
           permission-checks: read
           permission-contents: read
           permission-issues: write
-          permission-pull-requests: read
+          # Obligation reminders are also posted on pull requests (#778).
+          permission-pull-requests: write
       - name: Verify and handle exact CI retry or obligation
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}

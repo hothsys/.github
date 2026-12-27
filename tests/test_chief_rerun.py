@@ -543,6 +543,8 @@ class PublicScope(unittest.TestCase):
         self.assertEqual(locks['group'], 'stage4-retry-${{ github.repository }}-${{ matrix.pr }}')
         self.assertEqual(locks['queue'], 'max')
         self.assertFalse(locks['cancel-in-progress'])
+        token = next(s for s in retry['jobs']['retry']['steps'] if s.get('id') == 'chief')
+        self.assertEqual(token['with']['permission-pull-requests'], 'write')
 
 
 if __name__=='__main__':unittest.main()
