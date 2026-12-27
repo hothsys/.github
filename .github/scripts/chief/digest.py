@@ -605,20 +605,25 @@ def prose(text, blocked, linked, retry=None, first=None):
             )
             incomplete = finish == "length" or (bool(out) and finish is None)
             if incomplete or (finish == "stop" and bad_shape):
+                # A finished answer of the wrong shape says nothing about model health.
+                problem = (
+                    "a cut-off answer" if incomplete else "a complete answer of the wrong shape"
+                )
                 compact = compact_section(text)
                 if retry is not None and not retry.smaller_used and len(compact) < len(text):
                     retry.smaller_used = True
                     ask = prefix + compact
                     print(
-                        f"prose: {model} returned incomplete or oversized text; retrying once with less input",
+                        f"prose: {model} returned {problem}; retrying once with less input",
                         file=sys.stderr,
                     )
                     continue
                 print(
-                    f"prose: {model} returned incomplete or oversized text; trying the next model",
+                    f"prose: {model} returned {problem}; trying the next model",
                     file=sys.stderr,
                 )
-                record(raw, False)
+                if incomplete:
+                    record(raw, False)
                 break
             if finish != "stop" or not out:
                 print(
