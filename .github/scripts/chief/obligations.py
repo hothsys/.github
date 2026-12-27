@@ -353,8 +353,14 @@ def sweep(api, number, dry=False, now=None):
             live = api.get(f"issues/{number}")
             if live.get("state") != "open" or live.get("updated_at") != issue.get("updated_at"):
                 return
-            api.comment(number, message_for(target, peer, task, key, rung))
-            if rung == 3:
-                api.hold(number)
+            step = "comment"
+            try:
+                api.comment(number, message_for(target, peer, task, key, rung))
+                if rung == 3:
+                    step = "needs-human label"
+                    api.hold(number)
+            except Exception:
+                print(f"::error::obligation {step} write failed on #{number}.")
+                raise
         print(f"{'would post' if dry else 'posted'} obligation rung {rung} on #{number}")
         return
