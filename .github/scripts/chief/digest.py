@@ -606,7 +606,9 @@ def prose(text, blocked, linked, retry=None, first=None):
             incomplete = finish == "length" or (bool(out) and finish is None)
             if incomplete or (finish == "stop" and bad_shape):
                 # A finished answer of the wrong shape says nothing about model health.
-                problem = "a cut-off answer" if incomplete else "a complete answer of the wrong shape"
+                problem = (
+                    "a cut-off answer" if incomplete else "a complete answer of the wrong shape"
+                )
                 compact = compact_section(text)
                 if retry is not None and not retry.smaller_used and len(compact) < len(text):
                     retry.smaller_used = True
