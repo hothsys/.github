@@ -1,7 +1,7 @@
 """Shared memory of which free models work, used by every chief job (#771).
 
 It lives privately in the scheduler worker (worker/worker.js). A model that
-failed twice or more since it last worked, within 24 hours, is skipped. The
+failed twice or more since it last worked, within 1 hour, is skipped. The
 memory is optional: without the key, or when the worker cannot be reached,
 every job runs without it.
 """
