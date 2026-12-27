@@ -246,8 +246,10 @@ export class BoardSweepClaim {
 }
 
 // Which free models work, shared by every chief job (#771). Each failure is one
-// row; a success removes the model's rows; rows older than 24 hours no longer
-// count. A Durable Object, so reports from jobs running together are not lost.
+// row; a success removes the model's rows; rows older than 1 hour no longer
+// count. The saved free-model list lasts a day. A Durable Object, so reports
+// from jobs running together are not lost.
+const FAILURE_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MODEL_ID = /^[A-Za-z0-9~._/-]{1,120}:free$/;
 const MAX_ITEMS = 200;
@@ -265,7 +267,7 @@ export class ModelHealth {
 
 	async fetch(request) {
 		const now = Date.now();
-		this.sql.exec("DELETE FROM failure WHERE at <= ?", now - DAY_MS);
+		this.sql.exec("DELETE FROM failure WHERE at <= ?", now - FAILURE_MS);
 		if (request.method === "GET") {
 			const list = this.sql
 				.exec("SELECT models FROM free_list WHERE at > ?", now - DAY_MS)

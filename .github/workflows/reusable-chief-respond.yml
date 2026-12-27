@@ -310,7 +310,7 @@ jobs:
             fi
             bash .chief-src/.github/scripts/chief-final-text.sh --error /tmp/opencode-run.log || true
             if grep -qiE '"statusCode": ?404|no endpoints? found|model not found' /tmp/opencode-run.log; then
-              echo "Model $m has no live endpoint; benching it for 24 hours and trying the next model."
+              echo "Model $m has no live endpoint; recording the failure and trying the next model."
               python3 .chief-src/.github/scripts/chief-models.py bench "$m" || true
               continue
             fi

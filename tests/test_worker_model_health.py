@@ -58,9 +58,14 @@ await call("/model-health", "k", { results: [{ model: "a/x:free", ok: true }] })
 assert.deepEqual((await read()).failures, {});
 
 await call("/model-health", "k", { results: [bad, bad] });
-const later = Date.now() + 25 * 60 * 60 * 1000;
-Date.now = () => later;
-assert.deepEqual(await read(), { models: null, failures: {} });
+const start = Date.now();
+const after = (minutes) => {
+	Date.now = () => start + minutes * 60 * 1000;
+	return read();
+};
+assert.deepEqual((await after(59)).failures, { "a/x:free": 2 });
+assert.deepEqual(await after(61), { models: ["a/x:free"], failures: {} });
+assert.deepEqual(await after(25 * 60), { models: null, failures: {} });
 console.log("ok   worker model memory");
 """
 
