@@ -465,7 +465,13 @@ def section(repo, data, prose, boss, prose_model=None):
     return "\n".join(lines)
 
 
-PROSE_PASS_SECONDS = 90
+PROSE_PASS_SECONDS = 120
+PROSE_CALL_SECONDS = 45
+# All passes of one run share this, so more repos cannot outrun the job's 45 minutes.
+PROSE_RUN_SECONDS = 30 * 60
+RUN_DEADLINE = None  # set by the one-job run
+# Reasoning counts against max_tokens, so leave room well beyond the two sentences.
+PROSE_MAX_TOKENS = 4000
 PROSE_RETRY_DELAY_SECONDS = 120
 
 
@@ -529,16 +535,29 @@ def request_prose(key, raw, model, ask, deadline, retry=None):
     req = urllib.request.Request(
         base + "/chat/completions",
         data=json.dumps(
-            {"model": model, "max_tokens": 800, "messages": [{"role": "user", "content": ask}]}
+            {
+                "model": model,
+                "max_tokens": PROSE_MAX_TOKENS,
+                "reasoning": {"effort": "low"},
+                "messages": [{"role": "user", "content": ask}],
+            }
         ).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
     )
     try:
-        with prose_opener.open(req, timeout=min(25, remaining)) as r:
+        with prose_opener.open(req, timeout=min(PROSE_CALL_SECONDS, remaining)) as r:
             response = json.load(r)
             choice = response["choices"][0]
             content = choice["message"].get("content")
             out = " ".join(content.split()) if isinstance(content, str) else ""
+            usage = response.get("usage") or {}
+            details = usage.get("completion_tokens_details") or {}
+            print(
+                f"prose: {model} finish={choice.get('finish_reason')} "
+                f"completion_tokens={usage.get('completion_tokens')} "
+                f"reasoning_tokens={details.get('reasoning_tokens')}",
+                file=sys.stderr,
+            )
             return out, choice.get("finish_reason"), response.get("model")
     except urllib.error.HTTPError as e:
         print(f"prose: {model} HTTP {e.code}; trying the next model", file=sys.stderr)
@@ -567,6 +586,8 @@ def prose(text, blocked, linked, retry=None, first=None):
     if not key:
         return "", None
     deadline = time.monotonic() + PROSE_PASS_SECONDS
+    if RUN_DEADLINE is not None:
+        deadline = min(deadline, RUN_DEADLINE)
     graph = []
     for b in blocked:
         who = f" (assignee {b['blocker_assignees'][0]})" if b["blocker_assignees"] else ""
@@ -584,8 +605,8 @@ def prose(text, blocked, linked, retry=None, first=None):
     )
     models = free_models()
     bad = model_health.skipped(KNOWN_FAILURES, RUN_RESULTS)
-    models = [m for m in models if m[1] not in bad] or models
-    for raw, model in sorted(models, key=lambda m: m[1] != first):
+    # A model marked as failing is tried after the rest, never dropped.
+    for raw, model in sorted(models, key=lambda m: (m[1] != first, m[1] in bad)):
         if retry is not None and model in retry.unavailable:
             continue
         if time.monotonic() >= deadline:

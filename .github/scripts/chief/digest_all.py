@@ -49,6 +49,7 @@ def describe(error):
 
 def main():
     boss = os.environ.get("BOSS_LOGIN", "hgosalia")
+    digest.RUN_DEADLINE = time.monotonic() + digest.PROSE_RUN_SECONDS
     digest.KNOWN_FAILURES.clear()
     digest.KNOWN_FAILURES.update(model_health.read()[1])
     sent = 0

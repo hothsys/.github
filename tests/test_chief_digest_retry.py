@@ -68,7 +68,8 @@ def run_retry_case(
     def provider(request, timeout):
         payload = json.loads(request.data)
         calls.append((payload["model"], payload["messages"][0]["content"]))
-        assert 0 < timeout <= 25
+        assert (payload["max_tokens"], payload["reasoning"]) == (4000, {"effort": "low"})
+        assert 0 < timeout <= 45
         reply = next(replies)
         if isinstance(reply, Exception):
             raise reply
@@ -276,4 +277,22 @@ check(
     "credentialed prose requests do not follow redirects",
     d.NoProseRedirect().redirect_request(None, None, 302, "Found", {}, "https://other.invalid"),
     None,
+)
+
+# A model marked as failing goes to the back of the list instead of leaving it.
+with patch.object(d, "KNOWN_FAILURES", {"a/primary:free": 2}):
+    calls, _, _, _ = run_retry_case([rate_limit(), response("Run the checks.", "a/primary:free")])
+check(
+    "order: a failing model is still tried, after the others",
+    [m for m, _ in calls],
+    ["a/fallback:free", "a/primary:free"],
+)
+
+# The run-wide deadline bounds every pass, so no model is called once it has passed.
+with patch.object(d, "RUN_DEADLINE", time.monotonic() - 1):
+    calls, changes, _, _ = run_retry_case([])
+check(
+    "budget: nothing is called after the run deadline, and the section stays",
+    (calls, [method for method, _ in changes]),
+    ([], ["POST"]),
 )
