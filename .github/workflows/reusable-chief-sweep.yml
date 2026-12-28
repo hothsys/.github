@@ -96,6 +96,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: read
           permission-actions: write
+          permission-issue-fields: read
 
       # Caller-repo token for the PR nudge and conflict-comment POSTs only.
       # No owner/repositories inputs: it targets the caller repository.
@@ -457,6 +458,7 @@ jobs:
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
           permission-contents: read
           permission-issues: write
+          permission-issue-fields: read
       # A fresh runner and a fresh checkout of the pinned scripts: nothing the model touched.
       - uses: actions/checkout@v6
         with:

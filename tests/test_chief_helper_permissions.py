@@ -71,6 +71,11 @@ check(
     "sweep token is limited to the caller repo",
     "owner: hothsys\n          repositories: ${{ github.event.repository.name }}" in sweep,
 )
+# #780: both sweep jobs that write Priority need to read the org issue field.
+check(
+    "sweep tokens can read the Priority field",
+    sweep.count("permission-issue-fields: read") == 2,
+)
 digest = read(".github/workflows/reusable-chief-digest.yml")
 # #771: one digest job reads every repo, so its reading token cannot write and
 # its writing token reaches only .github.
