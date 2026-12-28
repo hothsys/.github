@@ -144,7 +144,7 @@ needs-human, risk:low, risk:medium, risk:high, and no-chief (tells the gate to i
 - risk:low: only docs, tests or markdown files, at most 100 changed lines and 10 files. Refactors and
   dependency bumps are code, so they are medium. The gate decides this from the file list, and it is the final word.
 - risk:medium: normal features and bug fixes.
-- risk:high: auth, payments, secrets, database migrations, CI config, infra,
+- risk:high: major dependency version bumps, auth, payments, secrets, database migrations, CI config, infra,
   anything in a path specifically listed in CODEOWNERS (the catch-all line alone
   does not make a PR high risk), or more than 1500 changed lines.
 Who merges: stages 2 and 3, eligible low = the gate; Stage 4, eligible low and

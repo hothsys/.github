@@ -101,4 +101,25 @@ check("image under .github stays high", risk([".github/x.png"]), "high")
 check("image over the line limit stays medium", risk(["logo.png"], 101), "medium")
 check("env-named image stays high", risk(["config/.env.png"]), "high")
 
+# A major dependency bump is risk:high for any author, so only the owner merges it (hothsys/.github#797).
+def one(author, entries, title="chore: update", stage="4", body="", proven=True):
+    pr = {"number": 1, "title": title, "body": body, "user": {"login": author}, "head": {"sha": "a" * 40},
+          "base": {"sha": "b" * 40}, "labels": [], "additions": 2, "deletions": 2, "mergeable_state": "clean",
+          "_patches": entries, "_verified_dependency_head": "a" * 40, "_stage4_proven": proven}
+    peer = [{"user": {"login": "peer"}, "state": "APPROVED", "commit_id": "a" * 40,
+             "author_association": "MEMBER", "submitted_at": "2026-01-01T00:00:00Z"}]
+    d = g.decide(pr, [f["filename"] for f in entries], peer, 0, GREEN, [], [], dict(cfg, stage=stage, approvers={"peer"}))
+    return d["risk"], d["action"]
+FONT = pkg(("@fontsource-variable/josefin-sans", "^5.3.1", "^6.0.0"))
+for who in ("dependabot[bot]", "renovate[bot]", "someone"):
+    check(f"major by {who}: high, owner merges", one(who, FONT), ("high", "wait_human"))
+    check(f"minor by {who} still low or medium, merges", one(who, pkg(("a", "^1.2.0", "^1.3.0")))[1], "merge")
+check("major in a group: high", one("dependabot[bot]", pkg(("a", "^1.2.0", "^1.2.1"), ("b", "^2.0.1", "^3.0.0")))[0], "high")
+check("major beside another manifest change: high", one("someone", [{"filename": "package.json", "patch": pj(("b", "^2.0.1", "^3.0.0")) + '\n+    "new": "^1.0.0",'}])[0], "high")
+check("requirements major: high", one("someone", [{"filename": "requirements.txt", "patch": "@@\n-uv>=1.0\n+uv>=2.0"}])[0], "high")
+check("major only stated in a bot title (pyproject): high", one("dependabot[bot]", [{"filename": "pyproject.toml", "patch": "@@\n-x\n+y"}], title="build(deps): bump rich from 13.9.4 to 14.0.0")[0], "high")
+check("major only stated in a grouped bot body: high", one("dependabot[bot]", [{"filename": "pyproject.toml", "patch": "@@\n-x\n+y"}], body="Updates `rich` from 13.9.4 to 14.0.0")[0], "high")
+check("a person's title is not read", one("someone", [{"filename": "docs/a.md", "patch": "@@\n-x\n+y"}], title="docs: move from 1.0 to 2.0")[0], "low")
+check("the project's own version is not a dependency", one("someone", [{"filename": "package.json", "patch": '@@\n-  "version": "0.5.0",\n+  "version": "1.0.0",'}])[0], "medium")
+
 sys.exit(1 if fails else 0)

@@ -379,6 +379,38 @@ def bump_from_patches(entries):
     return best if seen else None
 
 
+TITLE_BUMP = re.compile(r"\bfrom v?(\d+(?:\.\d+)*[\w.\-+]*) to v?(\d+(?:\.\d+)*[\w.\-+]*)")
+BODY_BUMP = re.compile(r"^Updates `[^`]+` from v?(\d[\w.\-+]*) to v?(\d[\w.\-+]*)", re.M)
+
+
+def has_major_bump(pr, dep_bot):
+    """True when any dependency in the PR moves to another major version, for any author.
+
+    This only raises risk to high, so unlike bump_from_patches it does not need a
+    verified head or a clean diff: one readable major change is enough. Dependency bots also state
+    versions in the title and body, which covers manifests whose diffs are not parsed here."""
+    for f in pr.get("_patches") or []:
+        base = (f.get("filename") or "").rsplit("/", 1)[-1]
+        if base == "package.json":
+            rx = NPM_LINE
+        elif re.fullmatch(r"requirements[\w.\-]*\.txt", base):
+            rx = PIP_LINE
+        else:
+            continue
+        old, new = {}, {}
+        for line in (f.get("patch") or "").split("\n"):
+            m = rx.match(line[1:]) if line[:1] in ("-", "+") else None
+            # "version" is the project's own version, not a dependency.
+            if m and m.group(1) != "version":
+                (old if line[0] == "-" else new)[m.group(1)] = m.group(2)
+        if any(_classify(old[name], new[name]) == "major" for name in old.keys() & new.keys()):
+            return True
+    if not dep_bot:
+        return False
+    stated = TITLE_BUMP.findall(pr.get("title") or "") + BODY_BUMP.findall(pr.get("body") or "")
+    return any(_classify(a, b) == "major" for a, b in stated)
+
+
 def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
     author = pr["user"]["login"]
     dep_bot = author in DEPENDENCY_BOTS
@@ -386,6 +418,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
     verified = dep_bot and pr.get("_verified_dependency_head") == head
     bump = bump_from_patches(pr.get("_patches")) if verified else None
     bump_src = "diff" if bump else None
+    major = bump == "major" or has_major_bump(pr, dep_bot)
     labels = [label["name"] for label in pr.get("labels", [])]
     lines = pr.get("additions", 0) + pr.get("deletions", 0)
     risk, risk_reasons = risk_of(files, lines, labels, owner_globs)
@@ -415,6 +448,9 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         and all(matches(f, DEP_MANIFEST_GLOBS) for f in files)
     ):
         risk, risk_reasons = "low", ["bounded dependency manifest/lockfile changes only"]
+    if major:
+        risk = "high"
+        risk_reasons.append("major dependency version bump")
     dependency_auto_merge = (
         dep_bot
         and verified
@@ -567,6 +603,7 @@ def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cf
         "dep_bot": dep_bot,
         "dependency_exception": dependency_exception,
         "bump": bump,
+        "major": major,
         "bump_src": bump_src,
         "action": action,
         "ci": ci,
@@ -631,7 +668,7 @@ def next_step_text(d, stage):
     if d["action"] == "merge":
         return f"Admiral Worlock will merge this one (risk:{d['risk']}, everything green)."
     if d["action"] == "wait_human" and d.get("dep_bot"):
-        if d["bump"] == "major":
+        if d.get("major") or d["bump"] == "major":
             return "Major version bump: a human merges."
         if d["bump"] is None and d["ci"] == "passing":
             return "The version bump could not be parsed: a human merges."
@@ -1051,7 +1088,10 @@ def merge_evidence_reason(repo, d, cfg):
             (("approved_by", "changes_by"), "review evidence changed"),
             (("unresolved",), "review threads changed"),
             (("ci", "checks"), "CI evidence changed"),
-            (("risk", "dependency_exception", "bump"), "risk or dependency evidence changed"),
+            (
+                ("risk", "dependency_exception", "bump", "major"),
+                "risk or dependency evidence changed",
+            ),
         ):
             if any(fresh[k] != d[k] for k in keys):
                 return reason
@@ -1115,8 +1155,8 @@ def collect(repo, number, cfg):
         return None, "no-chief label"
     entries = api(f"repos/{repo}/pulls/{number:d}/files?per_page=100", paginate=True)
     files = [f["filename"] for f in entries]
+    pr["_patches"] = entries
     if pr["user"]["login"] in DEPENDENCY_BOTS:
-        pr["_patches"] = entries
         commits = api(f"repos/{repo}/pulls/{number:d}/commits?per_page=100", paginate=True)
         pr["_verified_dependency_head"] = verified_dependency_head(pr, commits)
         if len(files) != pr.get("changed_files"):
