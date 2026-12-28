@@ -13,6 +13,7 @@ if not node:
 harness = """
 import assert from "node:assert";
 import worker, {
+	dispatchAll,
 	dispatchOutcome,
 	findInstallation,
 	installationToken,
@@ -135,6 +136,32 @@ assert.equal(dispatchOutcome(204), "accepted");
 assert.equal(dispatchOutcome(404), "skipped");
 assert.equal(dispatchOutcome(403), "error");
 assert.equal(dispatchOutcome(500), "error");
+
+// A rejected or failed dispatch is logged and the rest still run.
+const tried = [];
+const errors = [];
+const originalError = console.error;
+console.error = (...args) => errors.push(args.join(" "));
+try {
+	await assert.rejects(
+		dispatchAll(
+			"tok",
+			[["a", "x.yml"], ["b", "x.yml"], ["c", "x.yml"], ["d", "x.yml"]],
+			async (_t, path) => {
+				const repo = path.split("/")[3];
+				tried.push(repo);
+				if (repo === "b") throw new Error("network down");
+				return { status: repo === "c" ? 500 : 204 };
+			},
+		),
+		/dispatch failed: b\/x.yml, c\/x.yml/,
+	);
+} finally {
+	console.error = originalError;
+}
+assert.deepEqual(tried, ["a", "b", "c", "d"]);
+assert.ok(errors.includes("b: x.yml dispatch failed: network down"));
+await dispatchAll("tok", [["a", "x.yml"]], async () => ({ status: 404 }));
 
 // Every repo is swept exactly once an hour, within and past the 12 slots.
 for (const count of [1, 12, 13, 30]) {

@@ -142,6 +142,28 @@ function logDispatch(repo, file, status) {
 	else console.log(`${repo}: ${file} ${status}`);
 }
 
+// Dispatches each [repo, workflow] on main. One failure never stops the rest;
+// any failure still fails the run once they have all been tried.
+export async function dispatchAll(token, targets, request = gh) {
+	const failed = [];
+	for (const [repo, file] of targets) {
+		try {
+			const r = await request(
+				token,
+				`/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
+				// no inputs: sweep callers default to the sweep mode
+				{ method: "POST", body: JSON.stringify({ ref: "main" }) },
+			);
+			logDispatch(repo, file, r.status);
+			if (dispatchOutcome(r.status) === "error") failed.push(`${repo}/${file}`);
+		} catch (error) {
+			console.error(`${repo}: ${file} dispatch failed: ${error.message}`);
+			failed.push(`${repo}/${file}`);
+		}
+	}
+	if (failed.length) throw new Error(`dispatch failed: ${failed.join(", ")}`);
+}
+
 // Hourly sweep slots, 5 minutes apart, assigned by position in the sorted repo list.
 // Any repo the App can see gets a slot automatically; past 12 repos, slots are shared.
 const SLOTS = [7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 2];
@@ -360,38 +382,18 @@ export default {
 						`digest: excluded from sweeps (private or archived): ${skipped}`,
 					);
 				const minute = new Date(event.scheduledTime).getUTCMinutes();
-				if (!digest && BOARD_MINUTES.has(minute)) {
-					// One org-wide run covers every repo, so it lives only in hothsys/.github.
-					const rb = await gh(
-						token,
-						"/repos/hothsys/.github/actions/workflows/chief-board.yml/dispatches",
-						{ method: "POST", body: JSON.stringify({ ref: "main" }) },
-					);
-					logDispatch(".github", "chief-board.yml", rb.status);
-				}
-				if (!digest && GATE_MINUTES.has(minute)) {
-					// Every repo with a chief-gate.yml caller gets its 15-minute pass.
-					for (const repo of repos) {
-						const rg = await gh(
-							token,
-							`/repos/hothsys/${repo}/actions/workflows/chief-gate.yml/dispatches`,
-							{ method: "POST", body: JSON.stringify({ ref: "main" }) },
-						);
-						logDispatch(repo, "chief-gate.yml", rg.status);
-					}
-				}
+				const jobs = [];
+				// One org-wide run covers every repo, so the board lives only in hothsys/.github.
+				if (!digest && BOARD_MINUTES.has(minute))
+					jobs.push([".github", "chief-board.yml"]);
+				// Every repo with a chief-gate.yml caller gets its 15-minute pass.
+				if (!digest && GATE_MINUTES.has(minute))
+					for (const repo of repos) jobs.push([repo, "chief-gate.yml"]);
 				// One digest job in hothsys/.github covers every repo (#771).
 				const targets = digest ? [".github"] : sweepTargets(repos, minute);
-				for (const repo of targets) {
-					const file = digest ? "chief-digest.yml" : "chief-sweep.yml";
-					const r = await gh(
-						token,
-						`/repos/hothsys/${repo}/actions/workflows/${file}/dispatches`,
-						// no inputs: sweep callers default to the sweep mode
-						{ method: "POST", body: JSON.stringify({ ref: "main" }) },
-					);
-					logDispatch(repo, file, r.status);
-				}
+				for (const repo of targets)
+					jobs.push([repo, digest ? "chief-digest.yml" : "chief-sweep.yml"]);
+				await dispatchAll(token, jobs);
 			})().catch((error) => {
 				// One clear error line per failed wake-up, then rethrow so
 				// Cloudflare records the Cron event as failed, not successful.
