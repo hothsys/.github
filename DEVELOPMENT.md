@@ -161,6 +161,18 @@ Multi-stack repos need nothing extra: the workflow runs each linter on the match
 
 **Dependabot:** settings live in `configs/dependabot.template.yml` here. `sync-dependabot.yml` renders each repo's `.github/dependabot.yml` filtered to the ecosystems that repo actually uses, and opens a PR when a repo drifts; template or renderer changes on main trigger that sync, a weekly scheduled run only reports drift read-only, and reconciling reported drift is a reviewed manual dispatch of the sync. Do not hand-edit a repo's dependabot.yml - edit the template. Manifest ecosystems (pip, npm, maven, gradle) check daily so advisories become fix PRs within a day; `github-actions` checks weekly. Dependabot alerts and security updates are enabled per repo under Settings > Code security and analysis, so known-CVE PRs also fire between version-update runs.
 
+### Scan reporting
+
+A tool that scans, imports, or verifies files never reports complete or OK when it left something unchecked. Every run sorts what it saw into three outcomes:
+
+* **Checked:** the item was processed, whether the result is OK or a problem was found. A truncated file that a verifier opened and reported is a successful check with a bad result, not a failure.
+* **Not checked:** the item could not be checked or stored, reported with a reason (for example symlinked, hidden, unreadable, unsupported, or a store error). Failed means only this.
+* **Left out by design:** cases like `.DS_Store`, `__MACOSX`, the output folder, and `.app` contents. Each tool documents its by-design exclusions in its README and leaves them out of the counts, so a warning keeps meaning something.
+
+Complete or OK requires zero not checked. Otherwise the result says so, in the UI and in the CLI summary, with the count and the reasons. Folders are counted as folders: a symlinked folder that is not entered has an unknown number of files, so report the folders not scanned, with their names, not a file count. A check that could not run is not an empty result and is reported as not run. Where a write must be all or nothing, reporting counts does not fix a half-finished result, so that case needs its own safeguard.
+
+Tests are per tool: a test for each reason that tool can report, rather than one fixed fixture tree for every tool.
+
 ### Security audit
 
 The audit fires three ways only (#492): a twice-daily schedule staggered per repo, a push to main that touches the repo's dependency manifest (the caller's `paths:` list, for example requirements.txt or .github/workflows/** in this repo), and manual dispatch. Nothing else fires it, and a new repo's caller must follow the same three triggers.
