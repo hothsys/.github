@@ -155,7 +155,7 @@ jobs:
       contents: read
 ```
 
-Plus a repo-root copy of the matching config from this repo: `configs/ruff.toml`, `configs/biome.json`, or both. Local copies keep your editor and CI on the same rules; refresh them when the org configs change. Per-repo overrides (e.g. an older Ruff `target-version`) belong in the repo's copy.
+Plus a repo-root copy of the matching config from this repo: `configs/ruff.toml`, `configs/biome.json`, or both. Local copies keep your editor and CI on the same rules; refresh them when the org configs change. Per-repo overrides belong in the repo's copy and are limited to Ruff `target-version`, `lint.per-file-ignores` and `lint.allowed-confusables`, and Biome `files.includes`. A weekly read-only check in `sync-dependabot.yml` reports any other difference, or a missing copy.
 
 Multi-stack repos need nothing extra: the workflow runs each linter on the matching files, so a JS frontend and a Python backend are both checked in one PR.
 

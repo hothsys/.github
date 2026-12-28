@@ -180,3 +180,55 @@ jobs:
           fi
           echo "No Dependabot drift in any repo." >> "$summary"
           echo "No Dependabot drift in any repo."
+
+  # Weekly read-only report of repos whose Ruff or Biome copy differs from
+  # configs/ (#784). No branches, no PRs.
+  lint-drift-check:
+    name: Lint config drift check (read-only)
+    timeout-minutes: 10
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: hothsys
+          permission-contents: read
+      - uses: actions/checkout@v7
+      - name: Report lint config drift in every repo
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::App token resolved empty. Check vars.APP_CLIENT_ID and the APP_PRIVATE_KEY secret."
+            exit 1
+          fi
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          echo "## Lint config drift check" >> "$summary"
+          drifted=""
+          repos=$(gh api --paginate 'orgs/hothsys/repos?per_page=100' --jq '.[].name')
+          for repo in $repos; do
+            [ "$repo" = ".github" ] && continue
+            work=$(mktemp -d)
+            git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/hothsys/${repo}.git" "$work"
+            if found=$(python3 "$GITHUB_WORKSPACE/scripts/check-lint-drift.py" "$GITHUB_WORKSPACE/configs" "$work"); then
+              echo "- $repo: in sync" >> "$summary"
+            else
+              echo "- $repo: **drift**" >> "$summary"
+              echo "$found" | sed 's/^/  - /' >> "$summary"
+              echo "::warning title=Lint config drift::$repo: $(echo "$found" | paste -sd ';' -)"
+              drifted="$drifted $repo"
+            fi
+            rm -rf "$work"
+          done
+          if [ -n "$drifted" ]; then
+            echo "::error::Lint config drift detected in:$drifted."
+            exit 1
+          fi
+          echo "No lint config drift in any repo." >> "$summary"
