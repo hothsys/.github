@@ -35,7 +35,8 @@ class TestChiefBoardWorkflow(unittest.TestCase):
 
     def test_worker_dispatches_board_every_15_minutes(self):
         self.assertIn("BOARD_MINUTES = new Set([2, 17, 32, 47])", self.worker)
-        self.assertIn("chief-board.yml/dispatches", self.worker)
+        self.assertIn('[".github", "chief-board.yml"]', self.worker)
+        self.assertIn("actions/workflows/${file}/dispatches", self.worker)
 
     def test_readme_does_not_claim_a_schedule_fallback(self):
         self.assertNotIn("stays as a fallback", self.readme)
