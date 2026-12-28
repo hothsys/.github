@@ -287,3 +287,12 @@ check(
     [m for m, _ in calls],
     ["a/fallback:free", "a/primary:free"],
 )
+
+# The run-wide deadline bounds every pass, so no model is called once it has passed.
+with patch.object(d, "RUN_DEADLINE", time.monotonic() - 1):
+    calls, changes, _, _ = run_retry_case([])
+check(
+    "budget: nothing is called after the run deadline, and the section stays",
+    (calls, [method for method, _ in changes]),
+    ([], ["POST"]),
+)

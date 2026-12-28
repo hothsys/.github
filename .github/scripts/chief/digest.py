@@ -467,6 +467,9 @@ def section(repo, data, prose, boss, prose_model=None):
 
 PROSE_PASS_SECONDS = 120
 PROSE_CALL_SECONDS = 45
+# All passes of one run share this, so more repos cannot outrun the job's 45 minutes.
+PROSE_RUN_SECONDS = 30 * 60
+RUN_DEADLINE = None  # set by the one-job run
 # Reasoning counts against max_tokens, so leave room well beyond the two sentences.
 PROSE_MAX_TOKENS = 4000
 PROSE_RETRY_DELAY_SECONDS = 120
@@ -583,6 +586,8 @@ def prose(text, blocked, linked, retry=None, first=None):
     if not key:
         return "", None
     deadline = time.monotonic() + PROSE_PASS_SECONDS
+    if RUN_DEADLINE is not None:
+        deadline = min(deadline, RUN_DEADLINE)
     graph = []
     for b in blocked:
         who = f" (assignee {b['blocker_assignees'][0]})" if b["blocker_assignees"] else ""
