@@ -1,0 +1,8 @@
+# CodeQL settings for local apps that open and save the files a user picks.
+# A repository uses this file only when its `github-codeql-config-file` property is
+# remote=hothsys/.github@main:codeql/local-apps.yml
+# Default setup stays on; these settings are merged into it.
+name: HothSys local apps
+query-filters:
+  - exclude:
+      id: py/path-injection
