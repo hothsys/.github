@@ -381,9 +381,7 @@ export default {
 					}
 				}
 				// One digest job in hothsys/.github covers every repo (#771).
-				const targets = digest
-					? [".github"]
-					: sweepTargets(repos, minute);
+				const targets = digest ? [".github"] : sweepTargets(repos, minute);
 				for (const repo of targets) {
 					const file = digest ? "chief-digest.yml" : "chief-sweep.yml";
 					const r = await gh(
