@@ -8,8 +8,8 @@ pinned Factory Digest issue, so the charter is itself measured:
 - review turnaround: PR open -> first review, and open -> merge, 7-day window
 - owner-queue depth: cards in Blocked now
 - lane flips per card in 24h: from the board state file (cache-restored by the caller)
-- Admiral AI calls per day: triage, sweep, respond and digest runs in 7 days, against
-  the OpenRouter 1000/day ceiling
+- Admiral model calls per day: requests recorded by the triage, sweep, respond, digest
+  and PR summary jobs over 7 days, against the OpenRouter 1000/day ceiling
 
 Environment: GH_TOKEN (App token, org read), ORG (hothsys), DIGEST_ISSUE_NUMBER,
 DIGEST_ISSUE_REPO (default hothsys/.github), BOSS_LOGIN (hgosalia),
@@ -19,6 +19,7 @@ CHIEF_BOARD_STATE (default /tmp/chief-board-state.json), SKIP_REPOS. Flag: --dry
 import datetime as dt
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -28,12 +29,8 @@ ORG = os.environ.get("ORG", "hothsys")
 BOSS = os.environ.get("BOSS_LOGIN", "hgosalia")
 STATE = os.environ.get("CHIEF_BOARD_STATE", "/tmp/chief-board-state.json")
 MARK = "factory-measurement"
-AI_WORKFLOWS = (
-    "admiral-worlock-triage",
-    "admiral-worlock-sweep",
-    "admiral-worlock-respond",
-    "admiral-worlock-digest",
-)
+# Each job that calls a model uploads an artifact named for its request count.
+CALLS_ARTIFACT = re.compile(r"chief-model-calls-(\d+)-[a-z]+-\d+")
 
 
 def api(path, paginate=False):
@@ -56,6 +53,41 @@ def api(path, paginate=False):
 
 def ts(s):
     return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
+
+
+def recorded_calls(repo, since):
+    """(created, count) for each call record in the repo since `since`, newest first."""
+    found, page = [], 1
+    while True:
+        payload = api(f"repos/{repo}/actions/artifacts?per_page=100&page={page}")
+        if not isinstance(payload, dict):
+            raise RuntimeError("unexpected artifact page")
+        batch = payload.get("artifacts", [])
+        for artifact in batch:
+            match = CALLS_ARTIFACT.fullmatch(artifact.get("name") or "")
+            if match and ts(artifact["created_at"]) >= since:
+                found.append((ts(artifact["created_at"]), int(match.group(1))))
+        # Newest first, so a page ending before the window is the last one needed.
+        if len(batch) < 100 or ts(batch[-1]["created_at"]) < since:
+            return found
+        page += 1
+
+
+def model_calls_line(repos):
+    records, unread = [], 0
+    for repo in repos:
+        try:
+            records += recorded_calls(f"{ORG}/{repo}", NOW - dt.timedelta(days=7))
+        except RuntimeError:
+            unread += 1
+    missed = f", at least: {unread} repo{'s' if unread != 1 else ''} unread" if unread else ""
+    if not records:
+        return f"- Admiral model calls: none recorded{missed} (ceiling 1000/day)"
+    days = (NOW - min(created for created, _ in records)).total_seconds() / 86400
+    days = min(7.0, max(1.0, days))
+    window = "this week" if days >= 6 else f"over the {days:.0f} day(s) recorded so far"
+    per_day = sum(n for _, n in records) / (7 if days >= 6 else days)
+    return f"- Admiral model calls: about {per_day:.0f}/day {window}{missed} (ceiling 1000/day)"
 
 
 def median(xs):
@@ -227,19 +259,7 @@ def main(dry):
     except Exception:
         flags = [{"kind": "board-state-missing-at-measure"}]
 
-    # AI calls per day: completed runs of the AI workflows in 7 days
-    # callers run in every repo, so count runs org-wide
-    calls = 0
-    for repo in repos:
-        try:
-            payload = api(
-                f"repos/{ORG}/{repo}/actions/runs?created=>={week_ago}&per_page=100", paginate=True
-            )
-        except RuntimeError:
-            payload = []
-        runs = [r for page in payload for r in page.get("workflow_runs", [])]
-        calls += sum(1 for r in runs if r.get("name") in AI_WORKFLOWS)
-    per_day = calls / 7
+    calls_line = model_calls_line(repos)
 
     lines = [f"<!-- {MARK} -->", "**Weekly measurement**", ""]
     lines.append(
@@ -277,7 +297,7 @@ def main(dry):
         }
     ):
         lines.append(f"- Board flag: {kind}")
-    lines.append(f"- Admiral AI calls: about {per_day:.0f}/day this week (ceiling 1000/day)")
+    lines.append(calls_line)
     body = "\n".join(lines)
     if dry:
         print(body)

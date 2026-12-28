@@ -117,7 +117,7 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   reason, and posts one line. Only his account counts, only a reaction or reply on that question counts, and only
   false positives go this route. A real finding or any doubt stays a typed needs-human decision.
 - Weekly measurement in the digest: median wait per owner, stalls idle over 24 hours by lane, review turnaround,
-  the owner-queue depth, lane flips per card, and Admiral AI calls per day against the OpenRouter 1000/day ceiling.
+  the owner-queue depth, lane flips per card, and model requests per day (counted where they are made, not by workflow run) against the OpenRouter 1000/day ceiling.
 
 Agents do not assign issues, set status, risk or needs-human labels, or move cards. An agent may add a type label
 (bug, enhancement) when filing an issue, but does not have to. Assignment comes from triage or the owner, and the

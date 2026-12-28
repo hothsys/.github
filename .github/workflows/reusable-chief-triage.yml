@@ -203,6 +203,7 @@ jobs:
             rc=0
             config="$(jq -cn --arg model "$m" --arg charter "$CHIEF_CHARTER" '{small_model: $model, instructions: [$charter], permission: {"*": "deny", read: {"*": "allow", "*.env": "deny", "*.env.*": "deny"}, bash: {"*": "deny", "gh issue view *": "allow", "gh issue list *": "allow", "gh pr view *": "allow", "gh pr list *": "allow", "*--jq*": "deny", "*--template*": "deny", "*--web*": "deny", "* -q*": "deny", "* -t*": "deny", "*>*": "deny", "*<*": "deny", "*|*": "deny", "*;*": "deny", "*&&*": "deny", "*$(*": "deny", "*`*": "deny"}}}')"
             OPENCODE_CONFIG_CONTENT="$config" timeout 300 opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err || rc=$?
+            bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-calls.sh" add /tmp/opencode-run.log || true
             if [ "$rc" -eq 124 ]; then
               echo "Time budget (300s) exhausted on $m; cooling it and trying the next model."
               python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" cool "$m" || true
@@ -243,6 +244,18 @@ jobs:
           # transient error (rate limit, 5xx, timeout). Step outputs survive a
           # failed step, so the fallback can read this even though we exit 1.
           [ "$ok" = 1 ] || { echo "models_down=$([ "$transient" = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"; echo "Every model failed."; exit 1; }
+      - name: Count model calls
+        id: calls
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-calls.sh" total >> "$GITHUB_OUTPUT"
+      # The count is the artifact's name; chief/measure.py adds up a week of them.
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.calls.outputs.n != '0' && steps.calls.outputs.n != ''
+        continue-on-error: true
+        with:
+          name: chief-model-calls-${{ steps.calls.outputs.n }}-triage-${{ github.run_attempt }}
+          path: /tmp/chief-calls
+          retention-days: 8
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
