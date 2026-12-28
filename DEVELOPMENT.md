@@ -84,7 +84,7 @@ On every pull request the gate checks, with plain GitHub data only:
 
 * A trusted peer has approved the **current** commit, nobody has requested changes, and no review thread is unresolved. Dependabot always needs peer approval. The existing exception for verified low-risk Renovate patch/minor updates is unchanged.
 * CI is passing.
-* Risk from the touched files: high (`.github/**`, auth, migrations, infra, terraform, Dockerfiles, env and secret paths), low (docs, markdown, tests), medium otherwise. The gate sets the `risk:*` label; issue-side risk labels are never set.
+* Risk from the touched files: high (`.github/**`, auth, migrations, infra, terraform, Dockerfiles, env and secret paths), low (docs, markdown, tests), medium otherwise. The gate sets the `risk:*` label; issue-side risk labels are never set. A major dependency version bump is high, whoever opened the PR, so the owner merges it.
 
 The gate keeps one report comment up to date per PR and, from stage 2, sets the `chief-of-staff` commit status. It flags review loops that run too long; it never blocks on missing **How to test** steps.
 
