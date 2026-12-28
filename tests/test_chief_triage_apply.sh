@@ -10,6 +10,11 @@ cat > "$tmp/bin/gh" <<'STUB'
 echo "$*" >> "$GH_LOG"
 case "$*" in *--add-assignee*) [ -z "${GH_FAIL_ASSIGN:-}" ] || exit 1 ;; esac
 if [ "$1" = api ]; then
+  case "$*" in
+    *orgs/o/repos*) [ -z "${GH_REPOS:-}" ] || printf '%s\n' $GH_REPOS ;;
+    *assignee=mindfazer*) i=0; while [ $i -lt "${GH_MINE:-0}" ]; do i=$((i+1)); echo $i; done ;;
+    *assignee=VetchTheSpy*) i=0; while [ $i -lt "${GH_THEIRS:-0}" ]; do i=$((i+1)); echo $i; done ;;
+  esac
   # chief.py priority: field metadata, current value (empty), then the set call.
   case "$*" in
     *setIssueFieldValue*) echo '{"data":{"setIssueFieldValue":{"issue":{"id":"I1"}}}}' ;;
@@ -37,6 +42,17 @@ run $'Goal: x.\n\n## Action Items\n- [ ] @mindfazer: start\n\nASSIGN: mindfazer'
 check "assignee is added when none" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
 check "no label is applied on a normal triage" "$(grep -c -- '--add-label' "$GH_LOG")" 0
 check "a normal triage notifies the new assignee" "$(cat "$tmp/body")" 'Assigned to @mindfazer.'
+
+# The agent with fewer open issues gets it; the model's choice stands on a tie.
+GH_REPOS="o/r o/s" GH_MINE=3 GH_THEIRS=1 run $'ASSIGN: mindfazer\nREASON: quick fix.'
+check "the less loaded agent is assigned" "$(grep -c -- '--add-assignee VetchTheSpy' "$GH_LOG")" 1
+check "the notice states the counts across repos" "$(cat "$tmp/body")" 'Assigned to @VetchTheSpy: Fewer open issues (mindfazer 6, VetchTheSpy 2).'
+GH_REPOS=o/r GH_MINE=1 GH_THEIRS=4 run 'ASSIGN: VetchTheSpy'
+check "balancing works in both directions" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
+GH_REPOS=o/r GH_MINE=2 GH_THEIRS=2 run $'ASSIGN: VetchTheSpy\nREASON: larger task.'
+check "a tie keeps the size choice and reason" "$(cat "$tmp/body")" 'Assigned to @VetchTheSpy: larger task.'
+GH_MINE=9 run 'ASSIGN: mindfazer'
+check "an unreadable repo list keeps the size choice" "$(grep -c -- '--add-assignee mindfazer' "$GH_LOG")" 1
 
 # A trailing parenthetical explanation is not part of the assignment or priority.
 run $'**ASSIGN:** VetchTheSpy (closest to the work)\n**PRIORITY:** normal (follow-up for a later stage)'; rc=$?

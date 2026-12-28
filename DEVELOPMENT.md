@@ -29,7 +29,7 @@ Every task (feature, bug, refactor, performance work) begins with an issue.
 
 The Admiral triages every new issue within a minute.
 
-* Triage **always assigns an owner at creation**: quick iterative work to mindfazer, larger self-contained one-PR tasks to Vetch. When it cannot tell, mindfazer is the default; an issue is never left unowned.
+* Triage **always assigns an owner at creation**: whichever agent has fewer open assigned issues gets the new one, and size only breaks a tie (quick iterative work to mindfazer, larger self-contained one-PR tasks to Vetch). When it cannot tell, mindfazer is the default; an issue is never left unowned.
 * Triage **never sets a risk label** and **never marks an issue needs-human on a guess**. Risk is decided on the pull request by the gate (step 7).
 * The one needs-human case: the Admiral genuinely cannot tell what the issue needs and asks the owner one question. The issue parks in the Boss's queue (step 12).
 * Triage may add a type label (bug, enhancement) and suggest a priority (step 11).

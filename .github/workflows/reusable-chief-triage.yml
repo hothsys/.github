@@ -143,6 +143,7 @@ jobs:
                If that list is not empty, keep it exactly and do not choose an assignee.
                If it is empty, choose ONE assignee: mindfazer for quick, iterative
                work and VetchTheSpy for larger self-contained tasks that end in one PR.
+               The workflow gives the issue to whoever has fewer open issues and uses your choice only on a tie.
                Never choose a risk or type label: the workflow sets the type from the
                issue title, and the gate decides risk on the PR from the changed files.
             2. You cannot edit labels, assign or comment: your token is read-only. The
