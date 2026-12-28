@@ -386,7 +386,7 @@ BODY_BUMP = re.compile(r"^Updates `[^`]+` from v?(\d[\w.\-+]*) to v?(\d[\w.\-+]*
 def has_major_bump(pr, dep_bot):
     """True when any dependency in the PR moves to another major version, for any author.
 
-    This only raises risk to high, so so unlike bump_from_patches it does not need a
+    This only raises risk to high, so unlike bump_from_patches it does not need a
     verified head or a clean diff: one readable major change is enough. Dependency bots also state
     versions in the title and body, which covers manifests whose diffs are not parsed here."""
     for f in pr.get("_patches") or []:
@@ -1088,7 +1088,10 @@ def merge_evidence_reason(repo, d, cfg):
             (("approved_by", "changes_by"), "review evidence changed"),
             (("unresolved",), "review threads changed"),
             (("ci", "checks"), "CI evidence changed"),
-            (("risk", "dependency_exception", "bump", "major"), "risk or dependency evidence changed"),
+            (
+                ("risk", "dependency_exception", "bump", "major"),
+                "risk or dependency evidence changed",
+            ),
         ):
             if any(fresh[k] != d[k] for k in keys):
                 return reason
