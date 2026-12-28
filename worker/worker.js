@@ -165,8 +165,12 @@ export async function dispatchAll(token, targets, request = gh) {
 }
 
 // Hourly sweep slots, 5 minutes apart, assigned by position in the sorted repo list.
-// Any repo the App can see gets a slot automatically; up to 12 repos fit in the hour.
+// Any repo the App can see gets a slot automatically; past 12 repos, slots are shared.
 const SLOTS = [7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 2];
+export function sweepTargets(repos, minute) {
+	return repos.filter((_r, i) => SLOTS[i % SLOTS.length] === minute);
+}
+
 // Board sync fires every 15 minutes, on the :02/:17/:32/:47 wake-ups. GitHub's own
 // schedule on chief-board.yml is throttled to hours, so the cadence lives here.
 const BOARD_MINUTES = new Set([2, 17, 32, 47]);
@@ -373,19 +377,10 @@ export default {
 					.filter((r) => r.private === false && !r.archived)
 					.map((r) => r.name)
 					.sort();
-				const unslotted = repos.slice(SLOTS.length);
-				if (unslotted.length)
-					console.log(
-						`warning: ${repos.length} repos, only ${SLOTS.length} hourly slots`,
-					);
-				if (digest) {
+				if (digest)
 					console.log(
 						`digest: excluded from sweeps (private or archived): ${skipped}`,
 					);
-					console.log(
-						`digest: no hourly sweep slot: ${unslotted.join(", ") || "none"}`,
-					);
-				}
 				const minute = new Date(event.scheduledTime).getUTCMinutes();
 				const jobs = [];
 				// One org-wide run covers every repo, so the board lives only in hothsys/.github.
@@ -395,9 +390,7 @@ export default {
 				if (!digest && GATE_MINUTES.has(minute))
 					for (const repo of repos) jobs.push([repo, "chief-gate.yml"]);
 				// One digest job in hothsys/.github covers every repo (#771).
-				const targets = digest
-					? [".github"]
-					: repos.filter((_r, i) => SLOTS[i] === minute);
+				const targets = digest ? [".github"] : sweepTargets(repos, minute);
 				for (const repo of targets)
 					jobs.push([repo, digest ? "chief-digest.yml" : "chief-sweep.yml"]);
 				await dispatchAll(token, jobs);
