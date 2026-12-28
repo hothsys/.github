@@ -17,6 +17,7 @@ import worker, {
 	findInstallation,
 	installationToken,
 	listInstallationRepos,
+	sweepTargets,
 } from "./worker.js";
 
 const reply = (status, body) => ({
@@ -134,6 +135,15 @@ assert.equal(dispatchOutcome(204), "accepted");
 assert.equal(dispatchOutcome(404), "skipped");
 assert.equal(dispatchOutcome(403), "error");
 assert.equal(dispatchOutcome(500), "error");
+
+// Every repo is swept exactly once an hour, within and past the 12 slots.
+for (const count of [1, 12, 13, 30]) {
+	const names = repos(count).map((r) => r.name);
+	const swept = [];
+	for (let minute = 2; minute < 60; minute += 5)
+		swept.push(...sweepTargets(names, minute));
+	assert.deepEqual(swept.sort(), [...names].sort(), `${count} repos`);
+}
 
 // A scheduled run that fails before dispatch logs once and rejects the
 // waitUntil promise, so the Cron event is recorded as failed.

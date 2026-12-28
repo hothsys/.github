@@ -9,7 +9,7 @@ A Cloudflare Worker that runs the chief sweep on a real clock. GitHub's `schedul
 - On the :07/:22/:37/:52 wake-ups it dispatches each repo's `chief-gate.yml`, the gate's 15-minute pass. The callers carry no `schedule:` trigger; this worker is the only timer (hothsys/.github#369).
 - At 12:00 UTC (`0 12 * * *`) it dispatches `chief-digest.yml` on `hothsys/.github` only. That one job does every public repo in turn (hothsys/.github#771).
 - `GET` and `POST /model-health` hold which free models work, for every chief job. Both need `Authorization: Bearer <CHIEF_STATE_KEY>`; everything else returns 404.
-- Repos come from the Admiral Worlock App installation (public, not archived), read across every page, sorted, one slot each. A new repo needs no code change if the App is installed on All repositories. Twelve slots fit; the worker logs a warning beyond that.
+- Repos come from the Admiral Worlock App installation (public, not archived), read across every page, sorted, and given a slot by position. A new repo needs no code change if the App is installed on All repositories. Past 12 repos, slots are shared, so every repo still sweeps once an hour.
 - A repo without the workflow it needs returns 404 and is logged as skipped.
 - A 204 means GitHub accepted the dispatch, not that the run passed. The worker does not poll run status.
 
