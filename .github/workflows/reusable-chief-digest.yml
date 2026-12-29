@@ -1,5 +1,5 @@
 name: admiral-worlock-digest (reusable)
-# Daily morning report (cheap model) on the pinned "Factory Digest" issue. One
+# Daily morning report (computed lists, no AI) on the pinned "Factory Digest" issue. One
 # job does every public repo, one at a time (#771). The scheduler worker starts it
 # through this repo's chief-digest.yml only; the same call from another repo is
 # skipped. The script is checked out from THIS repo at the commit the caller
@@ -9,8 +9,9 @@ on:
     secrets:
       APP_PRIVATE_KEY:
         required: true
+      # Not used. Still declared so callers that pass them stay valid.
       CHIEF_OPENROUTER_KEY:
-        required: true
+        required: false
       CHIEF_STATE_KEY:
         required: false
 
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   digest:
-    timeout-minutes: 45
+    timeout-minutes: 15
     name: admiral-worlock-digest
     if: vars.FACTORY_PAUSED != 'true' && github.repository == 'hothsys/.github'
     runs-on: ubuntu-latest
@@ -141,42 +142,16 @@ jobs:
           done
           # close-old-digests:end
 
-      # The numbers, titles and buckets come from chief/digest.py (no AI). It asks a
-      # free model for the summary sentence itself, with a short timeout per model.
+      # The numbers, titles and buckets come from chief/digest.py (no AI).
       - uses: actions/checkout@v6
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .chief-src
-      # One /models call for the whole run, saved for the other chief jobs.
-      - name: Pick the model list
-        id: models
-        env:
-          CHIEF_OPENROUTER_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
-          CHIEF_STATE_KEY: ${{ secrets.CHIEF_STATE_KEY }}
-          CHIEF_MODEL_PREFERRED: ${{ vars.CHIEF_MODEL_PREFERRED }}
-          CHIEF_MODEL_STATIC: ${{ vars.CHIEF_MODEL_STRONG || vars.CHIEF_MODEL_CHEAP || 'openrouter/google/gemma-4-31b-it:free' }},${{ vars.CHIEF_MODEL_FALLBACKS || 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
-        run: python3 .chief-src/.github/scripts/chief-models.py list --all --refresh
       - name: Post every repo's section
         env:
           GH_TOKEN: ${{ steps.chief.outputs.token }}
           DIGEST_WRITE_TOKEN: ${{ steps.writer.outputs.token }}
-          CHIEF_STATE_KEY: ${{ secrets.CHIEF_STATE_KEY }}
           CHIEF_STAGE: ${{ vars.CHIEF_STAGE }}
           BOSS_LOGIN: hgosalia
-          CHIEF_OPENROUTER_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
-          CHIEF_OPENROUTER_BASE: ${{ vars.CHIEF_OPENROUTER_BASE }}
-          PROSE_MODELS: ${{ steps.models.outputs.models || 'openrouter/google/gemma-4-31b-it:free,openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' }}
         run: python3 .chief-src/.github/scripts/chief.py digest-all
-      - name: Count model calls
-        id: calls
-        if: always()
-        run: bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-calls.sh" total >> "$GITHUB_OUTPUT"
-      # The count is the artifact's name; chief/measure.py adds up a week of them.
-      - uses: actions/upload-artifact@v7
-        if: always() && steps.calls.outputs.n != '0' && steps.calls.outputs.n != ''
-        continue-on-error: true
-        with:
-          name: chief-model-calls-${{ steps.calls.outputs.n }}-digest-${{ github.run_attempt }}
-          path: /tmp/chief-calls
-          retention-days: 8

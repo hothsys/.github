@@ -10,8 +10,6 @@ jobs:
     uses: hothsys/.github/.github/workflows/reusable-chief-digest.yml@v3
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
-      CHIEF_OPENROUTER_KEY: ${{ secrets.CHIEF_OPENROUTER_KEY }}
-      CHIEF_STATE_KEY: ${{ secrets.CHIEF_STATE_KEY }}
     permissions:
       contents: read
       actions: read
