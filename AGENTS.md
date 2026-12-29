@@ -80,7 +80,9 @@ Scripts do most of this, with no AI. Agents rely on it and do not repeat it.
   question for the owner and labels the issue needs-human. It never labels risk: the gate decides risk on the PR
   from the changed files. An issue it cannot read at all (every model down) gets the default assignee, mindfazer.
   An existing assignee is kept. New
-  assignments go to @mindfazer for quick, iterative work and to @VetchTheSpy for larger self-contained tasks that end in one PR.
+  assignments go to whichever of @mindfazer or @VetchTheSpy has fewer open assigned issues, counted live for each
+  issue so a batch splits. Size only breaks a tie: quick, iterative work to @mindfazer, larger self-contained tasks
+  that end in one PR to @VetchTheSpy. Existing assignments stay.
   Priority ranks: the owner's explicit asks first, then bugs, security and CI unblocks over features, then work that
   unblocks other issues over standalone work, everything else normal, old untouched backlog low. It is written to the
   board only when the field is empty: a value the owner set always wins, priority orders the Ready and Backlog queue

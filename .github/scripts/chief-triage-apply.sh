@@ -77,6 +77,34 @@ if [ -n "$type" ]; then
     *) gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "$type" >/dev/null || echo "::warning::could not add $type" ;;
   esac
 fi
+# Balance: a new issue goes to whichever agent has fewer open assigned issues in the
+# org's public repos. The model's size choice stands only on a tie. Counts are read
+# live for each issue, so a batch splits as it goes. An unreadable count changes nothing.
+open_assigned() {
+  local repos repo n total=0
+  repos="$(gh api --paginate "orgs/${GITHUB_REPOSITORY%%/*}/repos?type=public&per_page=100" \
+    --jq '.[] | select(.archived | not) | .full_name' 2>/dev/null)" || return 1
+  [ -n "$repos" ] || return 1
+  for repo in $repos; do
+    n="$(gh api --paginate "repos/$repo/issues?state=open&assignee=$1&per_page=100" \
+      --jq '.[] | select(.pull_request == null) | .number' 2>/dev/null)" || return 1
+    total=$((total + $(printf '%s' "$n" | grep -c '^[0-9]')))
+  done
+  echo "$total"
+}
+if [ "$owned" = 0 ] && { [ "$assign" = mindfazer ] || [ "$assign" = VetchTheSpy ]; }; then
+  if mine="$(open_assigned mindfazer)" && theirs="$(open_assigned VetchTheSpy)"; then
+    pick="$assign"
+    [ "$mine" -ge "$theirs" ] || pick=mindfazer
+    [ "$theirs" -ge "$mine" ] || pick=VetchTheSpy
+    if [ "$pick" != "$assign" ]; then
+      assign="$pick"
+      reason="Fewer open issues (mindfazer $mine, VetchTheSpy $theirs)."
+    fi
+  else
+    echo "::warning::could not count open assigned issues; keeping the size-based choice"
+  fi
+fi
 assigned=0
 if [ -n "$assign" ]; then
   case "$assign" in
