@@ -279,13 +279,13 @@ check(
     None,
 )
 
-# A model marked as failing goes to the back of the list instead of leaving it.
+# A model marked as failing is left out while another remains.
 with patch.object(d, "KNOWN_FAILURES", {"a/primary:free": 2}):
-    calls, _, _, _ = run_retry_case([rate_limit(), response("Run the checks.", "a/primary:free")])
+    calls, _, _, _ = run_retry_case([rate_limit(), response("Run the checks.", "a/fallback:free")])
 check(
-    "order: a failing model is still tried, after the others",
+    "order: a failing model is left out while another remains",
     [m for m, _ in calls],
-    ["a/fallback:free", "a/primary:free"],
+    ["a/fallback:free", "a/fallback:free"],
 )
 
 # The run-wide deadline bounds every pass, so no model is called once it has passed.
@@ -296,3 +296,47 @@ check(
     (calls, [method for method, _ in changes]),
     ([], ["POST"]),
 )
+
+
+# Dead models are dropped for the run and calls are capped.
+def ask(results, known=None, replies=(), models="a/one:free,a/two:free,a/three:free"):
+    seen = []
+    queue = iter(replies)
+
+    def provider(request, timeout):
+        seen.append(json.loads(request.data)["model"])
+        reply = next(queue, None) or rate_limit()
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    env = {"CHIEF_OPENROUTER_KEY": "test-only", "PROSE_MODELS": models}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch.object(d, "RUN_RESULTS", results),
+        patch.object(d, "KNOWN_FAILURES", known or {}),
+        patch.object(d.prose_opener, "open", side_effect=provider),
+    ):
+        d.prose("No open items.", [], [])
+    return seen
+
+
+d.RUN_CALLS = 0
+results = []
+gone = HTTPError("https://example.invalid", 400, "bad request", {}, None)
+ask(results, replies=[gone])
+check("cap: a 400 model is not asked again this run", ask(results), ["a/two:free", "a/three:free"])
+d.RUN_CALLS = 0
+check("cap: a model that failed twice is dropped", ask([], {"a/one:free": 2}), ["a/two:free", "a/three:free"])
+check(
+    "cap: when all are failing they are still tried",
+    ask([], {"a/one:free": 2}, models="a/one:free"),
+    ["a/one:free"],
+)
+proven = [{"model": "a/three:free", "ok": True}]
+check("cap: a model that worked in this run goes first", ask(proven)[0], "a/three:free")
+many = ",".join(f"a/m{i}:free" for i in range(9))
+d.RUN_CALLS = 0
+check("cap: calls are limited per pass", len(ask([], models=many)), d.PROSE_PASS_CALLS)
+d.RUN_CALLS = d.PROSE_RUN_CALLS - 1
+check("cap: calls are limited per run", len(ask([], models=many)), 1)

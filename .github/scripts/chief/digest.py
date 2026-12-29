@@ -473,6 +473,10 @@ RUN_DEADLINE = None  # set by the one-job run
 # Reasoning counts against max_tokens, so leave room well beyond the two sentences.
 PROSE_MAX_TOKENS = 4000
 PROSE_RETRY_DELAY_SECONDS = 120
+# Every request counts against the free daily quota, so both are capped.
+PROSE_PASS_CALLS = 4
+PROSE_RUN_CALLS = 40
+RUN_CALLS = 0
 
 
 # Failures the shared memory already knew, then what this run has seen.
@@ -564,6 +568,10 @@ def request_prose(key, raw, model, ask, deadline, retry=None):
         if e.code == 404 and retry is not None:
             retry.unavailable.add(model)
         record(raw, False)
+        if e.code in (400, 404):
+            # Gone or unusable for this request: not asked again this run. The shared
+            # memory drops the extra key.
+            RUN_RESULTS[-1]["dead"] = True
     except TimeoutError:
         print(f"prose: {model} timed out; cooling it and trying the next model", file=sys.stderr)
         record(raw, False)
@@ -579,9 +587,12 @@ def request_prose(key, raw, model, ask, deadline, retry=None):
 def prose(text, blocked, linked, retry=None, first=None):
     """One ordered, time-bounded pass; returns the first accepted prose and its served model ID.
 
-    `first` moves one still-eligible model to the front. Models that returned
-    404 earlier for this section are not called again.
+    `first` moves one still-eligible model to the front, then models that already
+    answered in this run. A model that returned 400 or 404 is not called again, one
+    that failed twice is left out while others remain, and calls are capped per
+    pass and per run.
     """
+    global RUN_CALLS
     key = os.environ.get("CHIEF_OPENROUTER_KEY")
     if not key:
         return "", None
@@ -605,15 +616,25 @@ def prose(text, blocked, linked, retry=None, first=None):
     )
     models = free_models()
     bad = model_health.skipped(KNOWN_FAILURES, RUN_RESULTS)
-    # A model marked as failing is tried after the rest, never dropped.
-    for raw, model in sorted(models, key=lambda m: (m[1] != first, m[1] in bad)):
+    dead = {r["model"] for r in RUN_RESULTS if r.get("dead")}
+    proven = {r["model"] for r in RUN_RESULTS if r["ok"]}
+    usable = [m for m in models if m[1] not in dead]
+    # If everything is marked as failing, still try: a summary beats a clean record.
+    usable = [m for m in usable if m[1] not in bad] or usable
+    calls = 0
+    for raw, model in sorted(usable, key=lambda m: (m[1] != first, m[1] not in proven)):
         if retry is not None and model in retry.unavailable:
             continue
+        if calls >= PROSE_PASS_CALLS or RUN_CALLS >= PROSE_RUN_CALLS:
+            print("prose: call limit reached", file=sys.stderr)
+            break
         if time.monotonic() >= deadline:
             print("prose: pass time budget exhausted", file=sys.stderr)
             break
         ask = prefix + text
-        while True:
+        while calls < PROSE_PASS_CALLS and RUN_CALLS < PROSE_RUN_CALLS:
+            calls += 1
+            RUN_CALLS += 1
             answer = request_prose(key, raw, model, ask, deadline, retry)
             if answer is None:
                 break
@@ -795,6 +816,8 @@ def retry_summary(pending):
 
 
 def main():
+    global RUN_CALLS
+    RUN_CALLS = 0
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
     pending = post_section(repo, boss, "--quiet" in sys.argv)
     if pending:
