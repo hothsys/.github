@@ -197,8 +197,7 @@ def main():
         print(f"Skipping {m}: failing recently")
     if not fresh:
         print("No free models to try.")
-    # opencode wants provider-prefixed ids (openrouter/<id>); chief-digest.py
-    # strips the prefix again for direct OpenRouter calls.
+    # opencode wants provider-prefixed ids (openrouter/<id>).
     write_output("models", ",".join("openrouter/" + m for m in fresh))
     print(f"Candidate models: {len(fresh)} ({len(skipped)} skipped as failing)")
     return 0

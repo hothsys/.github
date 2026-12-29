@@ -28,11 +28,9 @@ with (
     with (
         patch.object(sys, "argv", ["digest", "--quiet"]),
         patch.object(d, "compute") as compute,
-        patch.object(d, "prose") as prose,
     ):
         d.main()
         compute.assert_not_called()
-        prose.assert_not_called()
     assert posted == [
         {
             "id": 77,
@@ -40,11 +38,10 @@ with (
             "body": "<!-- factory-digest:test -->\n**test**\n\nNo activity",
         }
     ]
-    data = tuple([] for _ in range(11)) + (False,)
+    data = tuple([] for _ in range(10))
     with (
         patch.object(sys, "argv", ["digest"]),
         patch.object(d, "compute", return_value=data),
-        patch.object(d, "prose", return_value=("", None)),
     ):
         d.main()
     assert len(posted) == 1

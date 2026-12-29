@@ -1,5 +1,5 @@
 """Tests for the blocking graph in chief/digest.py. No network."""
-import importlib.util, io, json, os, pathlib, sys
+import importlib.util, os, pathlib, sys
 from unittest.mock import patch
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -17,7 +17,7 @@ issues = [
     {"number": 3, "title": "Needs two", "body": "Blocked by #2", "assignees": []},
 ]
 prs = [{"number": 9, "title": "Fix one", "body": "Closes #2", "user": {"login": "mindfazer"}}]
-blocked, linked = d.blocking_graph("o/r", issues, prs)
+blocked = d.blocking_graph(issues, prs)
 got = sorted((b["issue"], b["kind"]) for b in blocked)
 fails = 0
 def check(name, a, b):
@@ -91,9 +91,9 @@ d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=ope
                   "repos/o/r/actions/runs": [runs], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(5)}]}],
                   "repos/o/r": [{"default_branch": "main"}]})
 data = d.compute("o/r", "hgosalia", 24)
-check("no owner: skips a Boss decision (already under Waiting on you) and the digest issue", data[8], ["#73 Security audit: known vulnerabilities (open 0d)", "#78 Fix Factory Digest (open 0d)"])
+check("no owner: skips a Boss decision (already under Waiting on you) and the digest issue", data[7], ["#73 Security audit: known vulnerabilities (open 0d)", "#78 Fix Factory Digest (open 0d)"])
 check("needs-human issue is under Waiting on you, not No owner", [w for w in data[1] if w.startswith("#77")], ["#77 Needs a human (his decision)"])
-text = d.section("o/r", data, "", "hgosalia")
+text = d.section("o/r", data)
 check("section: No owner heading", "No owner:" in text, True)
 check("section: no @mention of the Boss (the digest issue is assigned to him)", "@hgosalia" not in text, True)
 check("section: keeps its marker so the comment is updated in place", text.startswith("<!-- factory-digest:r -->"), True)
@@ -103,13 +103,13 @@ check("section: sweep silent heading shows when stale", "Sweeps silent: 5h" not 
 d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": [issue(74, "Owned", [{"login": "x"}], 5)],
                   "repos/o/r/actions/runs": [{"workflow_runs": []}], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(1)}]}],
                   "repos/o/r": [{"default_branch": "main"}]})
-text = d.section("o/r", d.compute("o/r", "hgosalia", 24), "", "hgosalia")
+text = d.section("o/r", d.compute("o/r", "hgosalia", 24))
 check("section: empty No owner and Failing say none", "No owner: none" in text and "Failing: none" in text, True)
 check("section: no Sweeps silent heading when healthy", "Sweeps silent" not in text, True)
 # hostile: markup in a title and in a workflow name is escaped
 evil = {"workflow_runs": [{"name": "<img src=x onerror=1>", "conclusion": "failure", "created_at": iso(1), "html_url": "https://x/run/7\" onclick=\"1"}]}
 d.api = fake_api({"repos/o/r/actions/runs": [evil], "repos/o/r": [{"default_branch": "main"}]})
-html_text = d.section("o/r", ([], [], [], [], [], [], [], {}, [], d.failing_checks("o/r"), [], False), "", "hgosalia")
+html_text = d.section("o/r", ([], [], [], [], [], [], [], [], d.failing_checks("o/r"), []))
 check("hostile: tag in a workflow name is escaped", "<img" not in html_text, True)
 check("hostile: quote in a run url cannot open an attribute", 'onclick="1"' not in html_text, True)
 # --- Boss item survives later empty blocks (same rule as chief-board.py) ---
@@ -120,64 +120,6 @@ check("boss: item stays open after an admiral nudge", d.last_action_item_is_boss
 check("boss: a later block saying None clears it", d.last_action_item_is_boss([BOSS, "done\n\nAction Items\n- None."], "hgosalia"), False)
 check("boss: a later checked item clears it", d.last_action_item_is_boss([BOSS, "x\n\nAction Items\n- [x] Boss (@hgosalia): decide"], "hgosalia"), False)
 check("boss: no block anywhere", d.last_action_item_is_boss(["x", "y"], "hgosalia"), False)
-# Credit only the served model whose prose passed validation.
-def response(text, model=None, reason="stop"):
-    choice = {"message": {"content": text}}
-    if reason is not None:
-        choice["finish_reason"] = reason
-    return io.StringIO(json.dumps({"model": model, "choices": [choice]}))
-
-model_env = {"CHIEF_OPENROUTER_KEY": "test-only", "PROSE_MODELS": "a/primary:free,a/fallback:free"}
-with patch.dict(os.environ, model_env, clear=True):
-    with patch.object(d.prose_opener, "open", side_effect=[
-        response("Invented reference #999.", "a/primary:free"),
-        response("Nothing needs attention.", "a/served-fallback:free"),
-    ]) as mocked:
-        written, model = d.prose("No open items.", [], [])
-        check("credit: rejected prose advances to a fallback", mocked.call_count, 2)
-        check("credit: OpenRouter's served ID wins", model, "a/served-fallback:free")
-    with patch.object(d.prose_opener, "open", side_effect=[response(""), response("")]):
-        check("credit: no usable response has no model", d.prose("No open items.", [], []), ("", None))
-
-with patch.dict(os.environ, model_env, clear=True):
-    cap = "The repository has " + "verified activity " * 22 + "today."
-    for label, bad, reason in (
-        ("length finish", "This ends in punctuation.", "length"),
-        ("missing finish", "This was not confirmed complete.", None),
-        ("sentence fragment", "The sweepr digest", "stop"),
-        ("ellipsis fragment", "The sweepr digest...", "stop"),
-        ("over display cap", cap, "stop"),
-        ("over sentence limit", "First sentence. Second sentence. Third sentence.", "stop"),
-    ):
-        with patch.object(d.prose_opener, "open", side_effect=[response(bad, "a/primary:free", reason), response("")]):
-            check(f"prose: omit {label} without credit", d.prose("No open items.", [], []), ("", None))
-    with patch.object(d.prose_opener, "open", side_effect=[
-        response("The sweepr digest", "a/primary:free"),
-        response("No work is waiting. All checks passed.", "a/served-fallback:free"),
-    ]):
-        check("prose: use a valid fallback as written", d.prose("No open items.", [], []),
-              ("No work is waiting. All checks passed.", "a/served-fallback:free"))
-
-# Only a cut-off, empty or failed answer counts against a model's shared health (#774).
-with patch.dict(os.environ, {"CHIEF_OPENROUTER_KEY": "test-only", "PROSE_MODELS": "a/primary:free"}, clear=True):
-    for label, bad, reason, failures in (
-        ("complete but too long", cap, "stop", []),
-        ("cut off", "This was cut", "length", [False]),
-        ("unconfirmed", "This was not confirmed.", None, [False]),
-        ("empty", "", "stop", [False]),
-    ):
-        with patch.object(d, "RUN_RESULTS", []), patch.object(
-            d.prose_opener, "open", return_value=response(bad, "a/primary:free", reason)
-        ):
-            d.prose("No open items.", [], [])
-            check(f"health: {label}", [r["ok"] for r in d.RUN_RESULTS], failures)
-
-empty = ([], [], [], [], [], [], [], {}, [], [], [], False)
-check("credit: exact PR Summary footer", d.section("o/r", empty, written, "hgosalia", model).endswith(
-    "<sub>Generated by `a/served-fallback:free`</sub>"), True)
-check("credit: no prose means no footer", "Generated by" in d.section("o/r", empty, "", "hgosalia", model), False)
-check("credit: missing served ID means no footer", "Generated by" in d.section("o/r", empty, written, "hgosalia"), False)
-check("credit: malformed served ID is omitted", "Generated by" in d.section("o/r", empty, written, "hgosalia", "bad`id"), False)
 # Exhausted PRs stay in the normal Digest, including dependabot.
 with patch.dict(os.environ, {'CHIEF_STAGE':'4'}, clear=True):
     matrix = 'hothsys/matrix'
@@ -190,7 +132,7 @@ with patch.dict(os.environ, {'CHIEF_STAGE':'4'}, clear=True):
     data = d.compute(matrix, 'hgosalia', 24)
     check('exhausted PR in normal owner waiting list', data[1], ['#42 Update dependency (needs your review)'])
     check('exhausted dependency still in Dependabot bucket', data[5], ['#42 Update dependency'])
-    text = d.section(matrix, data, '', 'hgosalia')
+    text = d.section(matrix, data)
     check('Digest renders normal owner and dependency buckets', 'Waiting on you' in text and 'Dependabot' in text and 'No owner action' not in text, True)
 
 # A computed dependency is not evidence that someone can finish the PR now.
@@ -201,7 +143,7 @@ change = {"state": "CHANGES_REQUESTED", "author_association": "MEMBER",
           "user": {"login": "mindfazer"}}
 approval = {"state": "APPROVED", "author_association": "MEMBER",
             "user": {"login": "hgosalia"}}
-with patch.dict(os.environ, {**model_env, "CHIEF_STAGE": "3", "REPO": repo}, clear=True):
+with patch.dict(os.environ, {"CHIEF_STAGE": "3", "REPO": repo, "DIGEST_ISSUE_NUMBER": "1"}, clear=True):
     for case, pr, reviews, expected in (
         ("review hold survives a different approval", closing, [change, approval], "blocked on #146"),
         ("needs-human", dict(closing, labels=[{"name": "needs-human"}]), [], "owner decision needed"),
@@ -222,13 +164,11 @@ with patch.dict(os.environ, {**model_env, "CHIEF_STAGE": "3", "REPO": repo}, cle
                           f"repos/{repo}/actions/runs": [{"workflow_runs": []}],
                           f"repos/{repo}/actions/workflows": [{"workflow_runs": []}],
                           f"repos/{repo}": [{"default_branch": "main"}]})
-        with patch.object(d.prose_opener, "open", return_value=response("Finishing PR #145 is the next step.", "a/primary:free")) as mocked:
-            with patch.object(sys, "argv", ["chief.py", "--dry-run"]), patch.object(sys, "stdout", io.StringIO()) as output:
-                d.main()
-            text = output.getvalue()
+        sent = []
+        with patch.object(d, "upsert_and_report", sent.append):
+            d.main()
+        text = sent[0]
         check(f"{case}: dependency stays accurate", "#106</a> blocked by" in text, bool(pr["body"].startswith("Closes")))
-        check(f"{case}: prose call", mocked.call_count, 0 if expected else 1)
-        check(f"{case}: accurate rendered action", (expected.replace(" #146", " <a") if expected else "Finishing PR") in text, True)
-        check(f"{case}: model credit only for accepted prose", "Generated by" in text, not bool(expected))
+        check(f"{case}: hold note", expected.replace(" #146", " <a") in text, True)
 
 sys.exit(1 if fails else 0)

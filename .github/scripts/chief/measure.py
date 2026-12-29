@@ -8,7 +8,7 @@ pinned Factory Digest issue, so the charter is itself measured:
 - review turnaround: PR open -> first review, and open -> merge, 7-day window
 - owner-queue depth: cards in Blocked now
 - lane flips per card in 24h: from the board state file (cache-restored by the caller)
-- Admiral model calls per day: requests recorded by the triage, sweep, respond, digest
+- Admiral model calls per day: requests recorded by the triage, sweep, respond
   and PR summary jobs over 7 days, against the OpenRouter 1000/day ceiling
 
 Environment: GH_TOKEN (App token, org read), ORG (hothsys), DIGEST_ISSUE_NUMBER,

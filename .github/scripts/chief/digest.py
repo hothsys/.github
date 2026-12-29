@@ -5,15 +5,11 @@ Every number, title and bucket comes from the GitHub API. Closed items appear on
 Buckets: Merged (24h), Waiting on the Boss, Stuck (waiting on an agent, idle), No owner (open issues with no assignee),
 Failing (newest run of each workflow on the default branch failed), Sweeps silent (no sweep run for 3h), In progress, Dependabot.
 The section leads with what blocks: the script computes the blocking graph from explicit links only
-(blocked-by relations in issue bodies, open PRs that close an issue), never from prose.
-A one or two sentence summary is asked from a free OpenRouter model (PROSE_MODELS, ids ending in :free only, 25s per model, no tools);
-the model ranks within that graph and names the single unblocking action, and may only name issue or PR
-numbers the script computed. The summary is dropped if it names any other number.
-The section posts without it when every model fails or any open PR is held or unverified.
+(blocked-by relations in issue bodies, open PRs that close an issue), never from free text.
 The section carries <!-- factory-digest:REPO --> and is upserted in place on the digest issue.
 
 Environment: GH_TOKEN, REPO (owner/name), DIGEST_ISSUE_NUMBER, DIGEST_ISSUE_REPO (default hothsys/.github),
-BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24), CHIEF_OPENROUTER_KEY and PROSE_MODELS (comma separated), CHIEF_OPENROUTER_BASE (OpenRouter API base). Flags: --dry-run (print, do not post), --data-only (write the
+BOSS_LOGIN (hgosalia), optional IDLE_HOURS (24). Flags: --dry-run (print, do not post), --data-only (write the
 section to DATA_FILE, default /tmp/digest-data.md, and do not post).
 """
 
@@ -24,13 +20,6 @@ import os
 import re
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from chief import model_health
 
 NOW = dt.datetime.now(dt.timezone.utc)  # noqa: UP017 (dt.UTC needs Python 3.11+; stay py310-compatible)
 
@@ -107,7 +96,6 @@ def last_action_item_is_boss(bodies, boss):
 
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
 CLOSES_RE = re.compile(r"(?i)\b(?:closes?|fixes?|resolves?)\s+#(\d+)")
-REF_RE = re.compile(r"#(\d+)")
 # Same hold labels as the gate; a digest never recommends bypassing them, at any stage.
 PR_HOLD_LABELS = {"hold", "on-hold", "do-not-merge", "no-chief"}
 TRUSTED_REVIEW_ROLES = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -175,20 +163,18 @@ def pr_hold_note(repo, pr, hold, open_numbers):
     return hold
 
 
-def blocking_graph(repo, open_issues, open_prs):
+def blocking_graph(open_issues, open_prs):
     """Explicit blocking links only, from the issue graph.
 
-    Returns (blocked, linked). blocked is a list of dicts {issue, blocker,
-    kind, blocker_assignees}; linked is a list of (issue, other) pairs for
-    plain cross-references with no blocking claim. Kinds: blocked-by (the issue
-    body says so), closes (an open PR closes the issue, so the issue waits on
-    the PR). An epic is not listed as blocked by its own sub-issues: that is
-    structure, not a blocker, and it filled the digest with noise. The
-    model ranks within this graph; it never invents dependencies from prose.
+    Returns a list of dicts {issue, blocker, kind, blocker_assignees}. Kinds:
+    blocked-by (the issue body says so), closes (an open PR closes the issue, so
+    the issue waits on the PR). An epic is not listed as blocked by its own
+    sub-issues: that is structure, not a blocker, and it filled the digest with
+    noise.
     """
     by_number = {i["number"]: i for i in open_issues}
-    blocked, linked = [], []
-    blocked_seen, linked_seen = set(), set()
+    blocked = []
+    blocked_seen = set()
 
     def add_blocked(issue_n, blocker_label, kind, blocker_assignees):
         key = (issue_n, blocker_label, kind)
@@ -207,7 +193,6 @@ def blocking_graph(repo, open_issues, open_prs):
     for i in open_issues:
         n = i["number"]
         body = i.get("body") or ""
-        text = body + "\n" + "\n".join(c.get("body") or "" for c in i.get("_comments", []))
         for m in BLOCKED_BY_RE.finditer(body):
             target = int(m.group(1) or m.group(2))
             if target in by_number and target != n:
@@ -218,11 +203,6 @@ def blocking_graph(repo, open_issues, open_prs):
                     "blocked-by",
                     [a["login"] for a in t.get("assignees", [])],
                 )
-        for m in REF_RE.finditer(text):
-            target = int(m.group(1))
-            if target in by_number and target != n and (n, target) not in linked_seen:
-                linked_seen.add((n, target))
-                linked.append((n, target))
     for p in open_prs:
         for m in CLOSES_RE.finditer(p.get("body") or ""):
             target = int(m.group(1))
@@ -233,7 +213,7 @@ def blocking_graph(repo, open_issues, open_prs):
                     "closes",
                     [p["user"]["login"]],
                 )
-    return blocked, linked
+    return blocked
 
 
 FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
@@ -304,7 +284,6 @@ def compute(repo, boss, idle_h):
     open_prs = api(f"repos/{repo}/pulls?state=open&per_page=100")
     open_rows = api(f"repos/{repo}/issues?state=open&per_page=100")
     open_numbers = {i["number"] for i in open_rows if not i.get("pull_request")}
-    suppress_prose = False
     for p in open_prs:
         n = p["number"]
         try:
@@ -312,7 +291,6 @@ def compute(repo, boss, idle_h):
         except (subprocess.CalledProcessError, OSError, ValueError):
             reviews = None
         hold = pr_hold(p, reviews)
-        suppress_prose |= bool(hold)
         decided = [
             r
             for r in (reviews if not hold else [])
@@ -347,7 +325,7 @@ def compute(repo, boss, idle_h):
         n = i["number"]
         label = f"#{n} {title(i['title'])}"
         comments = api(f"repos/{repo}/issues/{n}/comments?per_page=100") if i["comments"] else []
-        open_issues.append(dict(i, _comments=comments))
+        open_issues.append(i)
         needs_human = any(
             label.get("name") == "needs-human" for label in i.get("labels", [])
         )  # the board shows these Blocked
@@ -367,7 +345,7 @@ def compute(repo, boss, idle_h):
                 label
                 + f" (no activity for {int((NOW - ts(i['updated_at'])).total_seconds() // 3600)}h)"
             )
-    blocked, linked = blocking_graph(repo, open_issues, open_prs)
+    blocked = blocking_graph(open_issues, open_prs)
     return (
         merged,
         waiting,
@@ -376,15 +354,13 @@ def compute(repo, boss, idle_h):
         dep_merged,
         dep_wait,
         blocked,
-        linked,
         no_owner,
         failing_checks(repo),
         silent_sweep(repo),
-        suppress_prose,
     )
 
 
-def section(repo, data, prose, boss, prose_model=None):
+def section(repo, data):
     """Numbered sections with lettered items.
 
     Bare #N in a comment on another repo's issue links to hothsys/.github#N, not to this repo's #N,
@@ -400,11 +376,9 @@ def section(repo, data, prose, boss, prose_model=None):
         dep_merged,
         dep_wait,
         blocked,
-        _linked,
         no_owner,
         failing,
         silent,
-        _suppress_prose,
     ) = data
     name = repo.split("/")[-1]
 
@@ -458,272 +432,22 @@ def section(repo, data, prose, boss, prose_model=None):
         "",
         *sections,
     ]
-    if prose:
-        lines += ["", md_link(prose)]
-        if isinstance(prose_model, str) and re.fullmatch(r"[A-Za-z0-9._:/-]+", prose_model):
-            lines += ["", f"<sub>Generated by `{prose_model}`</sub>"]
     return "\n".join(lines)
 
 
-PROSE_PASS_SECONDS = 120
-PROSE_CALL_SECONDS = 45
-# All passes of one run share this, so more repos cannot outrun the job's 45 minutes.
-PROSE_RUN_SECONDS = 30 * 60
-RUN_DEADLINE = None  # set by the one-job run
-# Reasoning counts against max_tokens, so leave room well beyond the two sentences.
-PROSE_MAX_TOKENS = 4000
-PROSE_RETRY_DELAY_SECONDS = 120
-# Every request counts against the free daily quota, so both are capped.
-PROSE_PASS_CALLS = 4
-PROSE_RUN_CALLS = 40
-RUN_CALLS = 0
-
-
-# Failures the shared memory already knew, then what this run has seen.
-KNOWN_FAILURES = {}
-RUN_RESULTS = []
-
-
-def record(raw, ok):
-    RUN_RESULTS.append(model_health.result(raw, ok))
-
-
-def count_call():
-    """One request, for the weekly measurement (see chief-calls.sh). Best effort."""
-    try:
-        with open(os.environ.get("CHIEF_CALLS_FILE", "/tmp/chief-calls"), "a") as fh:
-            fh.write("1\n")
-    except OSError:
-        pass
-
-
-def free_models():
-    return [
-        (raw, raw.removeprefix("openrouter/"))
-        for item in os.environ.get("PROSE_MODELS", "").split(",")
-        if (raw := item.strip()).endswith(":free")
-    ]
-
-
-def compact_section(text):
-    """Remove markup and keep whole lines within half the original section size."""
-    remaining = min(2400, len(text) // 2)
-    lines = []
-    for line in text.splitlines():
-        line = html.unescape(re.sub(r"<[^>]+>", "", line)).strip()
-        if line and len(line) + 1 <= remaining:
-            lines.append(line)
-            remaining -= len(line) + 1
-    return "\n".join(lines) or "(section omitted; use the graph only)"
-
-
-class ProseRetry:
-    """State shared by the two passes for this section."""
-
-    def __init__(self):
-        self.smaller_used = False
-        self.unavailable = set()  # models that returned 404
-
-
-OPENROUTER_BASE = "https://openrouter.ai/api/v1"
-
-
-class NoProseRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Do not forward the Authorization header or the digest to a redirect.
-        return None
-
-
-prose_opener = urllib.request.build_opener(NoProseRedirect())
-
-
-def request_prose(key, raw, model, ask, deadline, retry=None):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None
-    base = (os.environ.get("CHIEF_OPENROUTER_BASE", "").strip() or OPENROUTER_BASE).rstrip("/")
-    if base != OPENROUTER_BASE:
-        print("prose: CHIEF_OPENROUTER_BASE is not the OpenRouter HTTPS API base", file=sys.stderr)
-        return None
-    req = urllib.request.Request(
-        base + "/chat/completions",
-        data=json.dumps(
-            {
-                "model": model,
-                "max_tokens": PROSE_MAX_TOKENS,
-                "reasoning": {"effort": "low"},
-                "messages": [{"role": "user", "content": ask}],
-            }
-        ).encode(),
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-    )
-    count_call()
-    try:
-        with prose_opener.open(req, timeout=min(PROSE_CALL_SECONDS, remaining)) as r:
-            response = json.load(r)
-            choice = response["choices"][0]
-            content = choice["message"].get("content")
-            out = " ".join(content.split()) if isinstance(content, str) else ""
-            usage = response.get("usage") or {}
-            details = usage.get("completion_tokens_details") or {}
-            print(
-                f"prose: {model} finish={choice.get('finish_reason')} "
-                f"completion_tokens={usage.get('completion_tokens')} "
-                f"reasoning_tokens={details.get('reasoning_tokens')}",
-                file=sys.stderr,
-            )
-            return out, choice.get("finish_reason"), response.get("model")
-    except urllib.error.HTTPError as e:
-        print(f"prose: {model} HTTP {e.code}; trying the next model", file=sys.stderr)
-        if e.code == 404 and retry is not None:
-            retry.unavailable.add(model)
-        record(raw, False)
-        if e.code in (400, 404):
-            # Gone or unusable for this request: not asked again this run. The shared
-            # memory drops the extra key.
-            RUN_RESULTS[-1]["dead"] = True
-    except TimeoutError:
-        print(f"prose: {model} timed out; cooling it and trying the next model", file=sys.stderr)
-        record(raw, False)
-    except Exception as e:
-        print(
-            f"prose: {model} failed ({type(e).__name__}: {e}); trying the next model",
-            file=sys.stderr,
-        )
-        record(raw, False)
-    return None
-
-
-def prose(text, blocked, linked, retry=None, first=None):
-    """One ordered, time-bounded pass; returns the first accepted prose and its served model ID.
-
-    `first` moves one still-eligible model to the front, then models that already
-    answered in this run. A model that returned 400 or 404 is not called again, one
-    that failed twice is left out while others remain, and calls are capped per
-    pass and per run.
-    """
-    global RUN_CALLS
-    key = os.environ.get("CHIEF_OPENROUTER_KEY")
-    if not key:
-        return "", None
-    deadline = time.monotonic() + PROSE_PASS_SECONDS
-    if RUN_DEADLINE is not None:
-        deadline = min(deadline, RUN_DEADLINE)
-    graph = []
-    for b in blocked:
-        who = f" (assignee {b['blocker_assignees'][0]})" if b["blocker_assignees"] else ""
-        graph.append(f"#{b['issue']} is blocked by {b['blocker']} [{b['kind']}]" + who)
-    for n, target in linked:
-        graph.append(f"#{n} links to #{target} (no blocking claim)")
-    prefix = (
-        "Summarize this repository digest section for the Boss in one or two plain sentences. "
-        "Use only facts in it. Rank the blockers below and name the single unblocking action, "
-        "with its issue or PR number and the assignee who can do it, so the nudge goes only to "
-        "the assignee on the blocking path. No markdown.\n\n"
-        "Blocking graph (script-computed, use only these links):\n"
-        + ("\n".join(graph) if graph else "no explicit blockers linked")
-        + "\n\n"
-    )
-    models = free_models()
-    bad = model_health.skipped(KNOWN_FAILURES, RUN_RESULTS)
-    dead = {r["model"] for r in RUN_RESULTS if r.get("dead")}
-    proven = {r["model"] for r in RUN_RESULTS if r["ok"]}
-    usable = [m for m in models if m[1] not in dead]
-    # If everything is marked as failing, still try: a summary beats a clean record.
-    usable = [m for m in usable if m[1] not in bad] or usable
-    calls = 0
-    for raw, model in sorted(usable, key=lambda m: (m[1] != first, m[1] not in proven)):
-        if retry is not None and model in retry.unavailable:
-            continue
-        if calls >= PROSE_PASS_CALLS or RUN_CALLS >= PROSE_RUN_CALLS:
-            print("prose: call limit reached", file=sys.stderr)
-            break
-        if time.monotonic() >= deadline:
-            print("prose: pass time budget exhausted", file=sys.stderr)
-            break
-        ask = prefix + text
-        while calls < PROSE_PASS_CALLS and RUN_CALLS < PROSE_RUN_CALLS:
-            calls += 1
-            RUN_CALLS += 1
-            answer = request_prose(key, raw, model, ask, deadline, retry)
-            if answer is None:
-                break
-            out, finish, served = answer
-            bad_shape = bool(out) and (
-                len(out) > 400
-                or len(re.split(r"(?<=[.!?])\s+", out)) > 2
-                or out.endswith(("...", "…"))
-                or not re.search(r"[.!?][\"')\]]*$", out)
-            )
-            incomplete = finish == "length" or (bool(out) and finish is None)
-            if incomplete or (finish == "stop" and bad_shape):
-                # A finished answer of the wrong shape says nothing about model health.
-                problem = (
-                    "a cut-off answer" if incomplete else "a complete answer of the wrong shape"
-                )
-                compact = compact_section(text)
-                if retry is not None and not retry.smaller_used and len(compact) < len(text):
-                    retry.smaller_used = True
-                    ask = prefix + compact
-                    print(
-                        f"prose: {model} returned {problem}; retrying once with less input",
-                        file=sys.stderr,
-                    )
-                    continue
-                print(
-                    f"prose: {model} returned {problem}; trying the next model",
-                    file=sys.stderr,
-                )
-                if incomplete:
-                    record(raw, False)
-                break
-            if finish != "stop" or not out:
-                print(
-                    f"prose: {model} returned no complete text; trying the next model",
-                    file=sys.stderr,
-                )
-                record(raw, False)
-                break
-            # Apply the same fact check to each answer, using the facts included in its own prompt.
-            if not set(re.findall(r"#(\d+)", out)) <= set(re.findall(r"#(\d+)", ask)):
-                print(
-                    f"prose: {model} answer dropped (names an issue or PR number outside the prompt)",
-                    file=sys.stderr,
-                )
-                break
-            record(raw, True)
-            return out, served
-    return "", None
-
-
-def proven_model(own_comment_id, unavailable):
-    """An eligible model that already wrote prose in another section of today's digest.
-
-    Each repo runs as its own job, so the shared signal is the "Generated by"
-    footer on the Admiral's section comments in this digest issue. Returns None
-    when there is none or it cannot be read; the usual order then applies.
-    """
-    issue_repo = os.environ.get("DIGEST_ISSUE_REPO", "hothsys/.github")
-    num = os.environ["DIGEST_ISSUE_NUMBER"]
-    try:
-        comments = api(f"repos/{issue_repo}/issues/{num}/comments?per_page=100")
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        print(f"prose: could not read digest comments ({type(e).__name__})", file=sys.stderr)
-        return None
-    eligible = {model for _, model in free_models()} - unavailable
-    for c in sorted(comments, key=lambda c: c.get("updated_at") or "", reverse=True):
-        body = c.get("body") or ""
-        if (
-            c.get("id") == own_comment_id
-            or (c.get("user") or {}).get("login") != "admiral-worlock[bot]"
-            or not body.startswith("<!-- factory-digest:")
-        ):
-            continue
-        # Only the footer we write ourselves, at the very end of the section.
-        footer = re.search(r"\n<sub>Generated by `([^`\n]+)`</sub>\s*\Z", body)
-        if footer and footer.group(1) in eligible:
-            return footer.group(1)
-    return None
+def post_section(repo, boss, quiet=False):
+    """Post one repo's section."""
+    name = repo.split("/")[-1]
+    if quiet:
+        upsert_and_report(f"<!-- factory-digest:{name} -->\n**{name}**\n\nNo activity")
+        return
+    data = compute(repo, boss, float(os.environ.get("IDLE_HOURS", "24")))
+    body = section(repo, data)
+    if dry_run() == "--data-only":
+        with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
+            fh.write(body + "\n")
+        return
+    upsert_and_report(body)
 
 
 def upsert(body, name):
@@ -740,48 +464,6 @@ def upsert(body, name):
     return c["id"], "created"
 
 
-def post_section(repo, boss, quiet=False):
-    """Post one repo's section, then add its summary if a model gives one.
-
-    Returns None when nothing is left to do, or the state retry_summary needs.
-    """
-    name = repo.split("/")[-1]
-    if quiet:
-        upsert_and_report(f"<!-- factory-digest:{name} -->\n**{name}**\n\nNo activity")
-        return None
-    data = compute(repo, boss, float(os.environ.get("IDLE_HOURS", "24")))
-    body = section(repo, data, "", boss)
-    comment_id = upsert_and_report(body)[0] if not dry_run() else None
-    if dry_run() == "--data-only":
-        with open(os.environ.get("DATA_FILE", "/tmp/digest-data.md"), "w") as fh:
-            fh.write(body + "\n")
-        return None
-    # A PR visible anywhere in the section can be recommended by the model.
-    # Keep the computed section and skip prose rather than trust a wording filter.
-    if data[-1]:
-        if dry_run():
-            print(body)
-        return None
-    retry = ProseRetry()
-    written, model = prose(body, data[6], data[7], retry)
-    if dry_run():
-        print(section(repo, data, written, boss, model))
-        return None
-    if written:
-        replace_section(comment_id, body, section(repo, data, written, boss, model))
-        return None
-    if not (os.environ.get("CHIEF_OPENROUTER_KEY") and free_models()):
-        return None
-    return {
-        "repo": repo,
-        "boss": boss,
-        "data": data,
-        "body": body,
-        "id": comment_id,
-        "retry": retry,
-    }
-
-
 def dry_run():
     return next((f for f in ("--data-only", "--dry-run") if f in sys.argv), "")
 
@@ -796,43 +478,9 @@ def upsert_and_report(body):
     return comment_id, action
 
 
-def replace_section(comment_id, old, new):
-    """Edit our own comment, only if nobody changed it since we wrote it."""
-    issue_repo = os.environ.get("DIGEST_ISSUE_REPO", "hothsys/.github")
-    path = f"repos/{issue_repo}/issues/comments/{comment_id}"
-    current = api(path, paginate=False)
-    if (
-        len(current) != 1
-        or current[0].get("body") != old
-        or (current[0].get("user") or {}).get("login") != "admiral-worlock[bot]"
-    ):
-        print(f"prose: comment {comment_id} changed; skipping the summary update", file=sys.stderr)
-        return False
-    api(path, "PATCH", {"body": new})
-    return True
-
-
-def retry_summary(pending):
-    """Second and last try for a section that has no summary yet."""
-    retry = pending["retry"]
-    first = proven_model(pending["id"], retry.unavailable)
-    data, repo, boss = pending["data"], pending["repo"], pending["boss"]
-    written, model = prose(pending["body"], data[6], data[7], retry, first)
-    if not written:
-        return
-    new = section(repo, data, written, boss, model)
-    if replace_section(pending["id"], pending["body"], new):
-        print(f"updated comment {pending['id']} with recovered prose")
-
-
 def main():
-    global RUN_CALLS
-    RUN_CALLS = 0
     repo, boss = os.environ["REPO"], os.environ.get("BOSS_LOGIN", "hgosalia")
-    pending = post_section(repo, boss, "--quiet" in sys.argv)
-    if pending:
-        time.sleep(PROSE_RETRY_DELAY_SECONDS)
-        retry_summary(pending)
+    post_section(repo, boss, "--quiet" in sys.argv)
 
 
 def run():
