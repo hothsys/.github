@@ -488,6 +488,15 @@ def record(raw, ok):
     RUN_RESULTS.append(model_health.result(raw, ok))
 
 
+def count_call():
+    """One request, for the weekly measurement (see chief-calls.sh). Best effort."""
+    try:
+        with open(os.environ.get("CHIEF_CALLS_FILE", "/tmp/chief-calls"), "a") as fh:
+            fh.write("1\n")
+    except OSError:
+        pass
+
+
 def free_models():
     return [
         (raw, raw.removeprefix("openrouter/"))
@@ -548,6 +557,7 @@ def request_prose(key, raw, model, ask, deadline, retry=None):
         ).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
     )
+    count_call()
     try:
         with prose_opener.open(req, timeout=min(PROSE_CALL_SECONDS, remaining)) as r:
             response = json.load(r)

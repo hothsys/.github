@@ -66,6 +66,7 @@ jobs:
     steps:
       - name: Generate PR Summary
         # Pinned to a commit (v9.0.0) because this job can read secrets
+        id: summary
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -195,6 +196,7 @@ jobs:
               // setting. Models without reasoning ignore it.
               const post = async (body, label) => {
                 run.attempts += 1;
+                core.setOutput('calls', String(run.attempts));
                 const started = Date.now();
                 const resp = await fetch(targetEndpoint, {
                   method: 'POST', headers, body: JSON.stringify(body),
@@ -409,4 +411,16 @@ jobs:
             await (await writeRunSummary(previous ? 'comment updated' : 'comment created'))
               .addLink('View comment', comment.html_url)
               .write();
-
+      # The count is the artifact's name; chief/measure.py adds up a week of them.
+      - name: Record model calls
+        if: always() && steps.summary.outputs.calls != ''
+        env:
+          CALLS: ${{ steps.summary.outputs.calls }}
+        run: echo "$CALLS" > /tmp/chief-calls
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.summary.outputs.calls != ''
+        continue-on-error: true
+        with:
+          name: chief-model-calls-${{ steps.summary.outputs.calls }}-summary-${{ github.run_attempt }}
+          path: /tmp/chief-calls
+          retention-days: 8

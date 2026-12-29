@@ -282,8 +282,8 @@ class MeasureTests(unittest.TestCase):
                 return [old, recent]
             if "/pulls?" in path:
                 return []
-            if "/actions/runs?" in path:
-                return [{"workflow_runs": []}]
+            if "/actions/artifacts?" in path:
+                return {"artifacts": []}
             self.fail("Unexpected live or report-write path")
 
         output = io.StringIO()
@@ -295,10 +295,36 @@ class MeasureTests(unittest.TestCase):
         ):
             cm.main(dry=True)
         self.assertTrue(any("since=2026-01-08T12:30:40Z" in path for path in urls))
-        self.assertTrue(any("created=>=2026-01-08T12:30:40Z" in path for path in urls))
+        self.assertIn("Admiral model calls: none recorded (ceiling 1000/day)", output.getvalue())
         self.assertIn("inside-week: 2.0h (1)", output.getvalue())
         self.assertNotIn("outside-week", output.getvalue())
         self.assertIn("<!-- factory-measurement -->", output.getvalue())
+
+    def test_model_calls_come_from_the_call_records(self):
+        clock = cm.dt.datetime(2026, 1, 15, 12, tzinfo=cm.dt.timezone.utc)
+
+        def record(name, day):
+            return {"name": name, "created_at": f"2026-01-{day:02d}T12:00:00Z"}
+
+        first = [record("chief-model-calls-12-digest-1", 14)] + [record("chief-backlog-replies", 14)] * 99
+        second = [record("chief-model-calls-2-triage-1", 8), record("chief-model-calls-99-sweep-1", 7)]
+
+        def api(path, *, paginate=False):
+            if path.startswith("repos/hothsys/broken/"):
+                raise RuntimeError("no access")
+            return {"artifacts": first if path.endswith("page=1") else second}
+
+        with patch.object(cm, "NOW", clock), patch.object(cm, "api", side_effect=api):
+            self.assertEqual(
+                cm.model_calls_line(["a"]),
+                "- Admiral model calls: about 2/day this week (ceiling 1000/day)",
+            )
+            first = first[:1]
+            self.assertEqual(
+                cm.model_calls_line(["a", "broken"]),
+                "- Admiral model calls: about 12/day over the 1 day(s) recorded so far, "
+                "at least: 1 repo unread (ceiling 1000/day)",
+            )
 
 
 if __name__ == "__main__":

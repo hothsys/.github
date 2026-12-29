@@ -303,11 +303,13 @@ jobs:
             config="$(jq -cn --arg model "$m" --arg charter "$CHIEF_CHARTER" '{small_model: $model, instructions: [$charter], permission: {"*": "deny", read: {"*": "allow", "*.env": "deny", "*.env.*": "deny"}, bash: {"*": "deny", "gh issue view *": "allow", "gh issue list *": "allow", "gh pr view *": "allow", "gh pr list *": "allow", "gh pr diff *": "allow", "gh pr checks *": "allow", "*--jq*": "deny", "*--template*": "deny", "*--web*": "deny", "* -q*": "deny", "* -t*": "deny", "*>*": "deny", "*<*": "deny", "*|*": "deny", "*;*": "deny", "*&&*": "deny", "*$(*": "deny", "*`*": "deny"}}}')"
             if OPENCODE_CONFIG_CONTENT="$config" opencode run --format json -m "$m" "$PROMPT" </dev/null > /tmp/opencode-run.log 2>/tmp/opencode-run.err \
               && bash .chief-src/.github/scripts/chief-final-text.sh /tmp/opencode-run.log > /tmp/chief-reply.md; then
+              bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-calls.sh" add /tmp/opencode-run.log || true
               mkdir -p /tmp/chief-out && cp /tmp/chief-reply.md /tmp/chief-out/reply.md
               python3 "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-models.py" ok "$m" || true
               ok=1
               break
             fi
+            bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-calls.sh" add /tmp/opencode-run.log || true
             bash .chief-src/.github/scripts/chief-final-text.sh --error /tmp/opencode-run.log || true
             if grep -qiE '"statusCode": ?404|no endpoints? found|model not found' /tmp/opencode-run.log; then
               echo "Model $m has no live endpoint; recording the failure and trying the next model."
@@ -323,6 +325,18 @@ jobs:
             exit 1
           done
           [ "$ok" = 1 ] || { echo "Every model failed."; exit 1; }
+      - name: Count model calls
+        id: calls
+        if: always() && steps.guard.outputs.ok == 'true'
+        run: bash "$GITHUB_WORKSPACE/.chief-src/.github/scripts/chief-calls.sh" total >> "$GITHUB_OUTPUT"
+      # The count is the artifact's name; chief/measure.py adds up a week of them.
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.calls.outputs.n != '0' && steps.calls.outputs.n != ''
+        continue-on-error: true
+        with:
+          name: chief-model-calls-${{ steps.calls.outputs.n }}-respond-${{ github.run_attempt }}
+          path: /tmp/chief-calls
+          retention-days: 8
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
