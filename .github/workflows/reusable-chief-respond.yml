@@ -79,7 +79,7 @@ jobs:
           COMMENT: ${{ github.event.comment.body }}
         run: |
           # Fixed replies, no model. "ping" gets "pong". "queued", "ready" and "unblocked" get "Unblocked."
-          # The "None" Action Items block is what clears an open Boss item on the board.
+          # This reply does not clear an open Boss item; the Boss's own trigger comment does (board.py boss_answer).
           word="$(printf '%s' "$COMMENT" | head -n 1 | awk '{print tolower($2)}')"
           case "$word" in
             ping*) reply="pong ($(date -u +%H:%M) UTC)." ;;

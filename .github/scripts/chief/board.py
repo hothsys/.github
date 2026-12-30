@@ -22,8 +22,9 @@ once, since no recorded lane exists to compare a human move against.
 Adds a card for every open issue and PR in every non-archived public org repo, then sets Status from state only:
   Done        issue closed, or PR merged or closed
   Blocked     needs the Boss: an open, non-draft PR whose current head is approved with green required
-              checks and a verified human-merge route (#628), or an open issue labelled needs-human, or an open issue whose latest
-              non-empty Action Items block names him with an open item (empty blocks and our own nudges are skipped), or an assigned open issue that says
+              checks and a verified human-merge route (#628), or an open issue labelled needs-human, or an open issue where a trusted
+              Action Items block named him on an open item and he has not answered since (only his comment or thumbs-up clears it,
+              never an agent's later block), or an assigned open issue that says
               "blocked by #N" or "depends on #N" while #N (same repo) is still an open issue or PR. Optional: used only when the board has a Blocked status.
   In Review   open PR, or open issue with an open linked (closing) PR
   In Progress open issue that is assigned and has a pushed branch named type/issue-N-...
@@ -208,20 +209,51 @@ def boss_line_is_open_item(line):
     return not PRIORITY_ONLY_RE.match(line.strip())
 
 
+UNBLOCK_MARK = "admiral-worlock-unblock"
+# A Boss comment answers his open item, except an Admiral command other than the ready words
+# (for example "@admiral-worlock lane auto" hands the card back to automation; it answers nothing).
+ANSWER_COMMANDS = {"ready", "queued", "unblocked"}
+
+
+def boss_comment_answers(body):
+    words = (body or "").strip().split()
+    if not words or not words[0].lower().startswith("@admiral-worlock"):
+        return True
+    return len(words) > 1 and words[1].lower().strip(".!,") in ANSWER_COMMANDS
+
+
+def boss_answer(login, body):
+    """True when this entry is the Boss's own answer: a comment he writes (not an Admiral command
+    other than the ready words), or the Admiral's
+    "Unblocked." posted for his thumbs-up (react.py marks it, and only the Admiral's login counts)."""
+    who = (login or "").lower()
+    if who == BOSS.lower():
+        return boss_comment_answers(body)
+    return who.removesuffix("[bot]") == "admiral-worlock" and UNBLOCK_MARK in (body or "")
+
+
 def boss_has_action_item(entries):
-    """True when the latest trusted non-empty Action Items block names the Boss on an open item.
-    entries run oldest to newest as (login, body). Only trusted accounts can set or clear
-    an owner wait; an outside block (for example 'None') is ignored entirely."""
-    for login, body in reversed(entries):
-        if (login or "").lower() not in TRUSTED_LOGINS:
+    """True when a trusted account asked the Boss for something and he has not answered since.
+    entries run oldest to newest as (login, body).
+    - A trusted block naming the Boss on an open item opens the wait.
+    - Only the Boss clears it: any later comment of his, or the Admiral's marked "Unblocked." for his
+      thumbs-up. His own block can also reopen it. Closing the issue, or his Blocked to Ready move on
+      the board, still clears it upstream of this check.
+    - An agent cannot clear it. A later "None", a dropped line or an agent's tick changes nothing, so a
+      wrong Action Items section can never hide a decision he still owes.
+    Outside accounts are ignored entirely."""
+    waiting = False
+    for login, body in entries:
+        if boss_answer(login, body):
+            block = action_block(body) if (login or "").lower() == BOSS.lower() else None
+            waiting = bool(block) and any(boss_line_is_open_item(ln) for ln in block.splitlines())
             continue
-        if not body or NUDGE_MARK in body:
+        if (login or "").lower() not in TRUSTED_LOGINS or not body or NUDGE_MARK in body:
             continue
         block = action_block(body)
-        if not block:
-            continue
-        return any(boss_line_is_open_item(ln) for ln in block.splitlines())
-    return False
+        if block and any(boss_line_is_open_item(ln) for ln in block.splitlines()):
+            waiting = True
+    return waiting
 
 
 BLOCKED_BY_RE = re.compile(
