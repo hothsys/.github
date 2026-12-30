@@ -438,7 +438,9 @@ def _norm_pkg(name):
 
 def parse_audit_packages(body):
     """(package, fixed version, source file) rows from an audit issue table, or None
-    when the table or any row cannot be read (including a missing fixed version)."""
+    when the table cannot be read. A row whose fixed version cannot be read (for
+    example "--", no fix released yet) keeps fixed=None: that finding is not fixed,
+    so the verdict is False and any closing line comes off, not None."""
     rows, cols = [], None
     for line in (body or "").splitlines():
         t = line.strip()
@@ -460,9 +462,9 @@ def parse_audit_packages(body):
         package = re.sub(r"\s*\((?:dev|prod)\)\s*$", "", cells[cols[0]].strip("` ")).strip()
         fixed = cells[cols[1]].strip("` ")
         source = cells[cols[2]].strip("` ") if cols[2] is not None else ""
-        if not package or not source or _version_key(fixed) is None:
+        if not package or not source:
             return None
-        rows.append((package, fixed, source))
+        rows.append((package, fixed if _version_key(fixed) is not None else None, source))
     return rows or None
 
 
@@ -563,25 +565,45 @@ def head_package_versions(source, text):
     return out or None
 
 
-def audit_fix_verdict(issue, read_source):
+def audit_fix_verdict(issue, read_source, read_base_source=None):
     """True when every package in the audit issue is at its fixed version or later at
-    the PR head, False when the head is readable and some package is not, None when
-    the versions at head cannot be read (then nothing is added or removed).
-    read_source(path) returns the file text at head, or None."""
+    the PR head and this PR is what fixed at least one of them (below its fixed
+    version at the base, at or above it at the head), False when the head is readable
+    and some package is not fixed, a finding has no fixed version yet, or every
+    package was already fixed at the base (an unrelated PR gets no closing line),
+    None when the versions at head or base cannot be read (then nothing is added or
+    removed). read_source(path) returns the file text at head, or None;
+    read_base_source(path) does the same at the PR base."""
     rows = parse_audit_packages(issue.get("body"))
     if rows is None:
         return None
-    cache = {}
-    for package, fixed, source in rows:
-        if source not in cache:
-            text = read_source(source)
-            cache[source] = head_package_versions(source, text) if text is not None else None
-        versions = (cache[source] or {}).get(_norm_pkg(package))
-        if not versions:
+    if any(fixed is None for _, fixed, _ in rows):
+        return False
+    caches = [{}, {}]
+
+    def versions(reader, cache, package, source):
+        if reader is None:
             return None
-        if any(_version_key(v) < _version_key(fixed) for v in versions):
+        if source not in cache:
+            text = reader(source)
+            cache[source] = head_package_versions(source, text) if text is not None else None
+        return (cache[source] or {}).get(_norm_pkg(package))
+
+    crossed, base_unreadable = False, False
+    for package, fixed, source in rows:
+        head_versions = versions(read_source, caches[0], package, source)
+        if not head_versions:
+            return None
+        if any(_version_key(v) < _version_key(fixed) for v in head_versions):
             return False
-    return True
+        base_versions = versions(read_base_source, caches[1], package, source)
+        if not base_versions:
+            base_unreadable = True
+        elif any(_version_key(v) < _version_key(fixed) for v in base_versions):
+            crossed = True
+    if crossed:
+        return True
+    return None if base_unreadable else False
 
 
 def audit_link_body(body, number, verdict):
@@ -642,24 +664,32 @@ def sync_dependabot_audit_link(repo, d):
         if (pr.get("head") or {}).get("sha") != head or pr.get("state") != "open":
             return
 
-        def read_source(path):
-            try:
-                from urllib.parse import quote
+        def reader(ref):
+            def read_source(path):
+                if not ref:
+                    return None
+                try:
+                    from urllib.parse import quote
 
-                return gh(
-                    [
-                        "api",
-                        "-H",
-                        "Accept: application/vnd.github.raw+json",
-                        f"repos/{repo}/contents/{quote(path)}?ref={head}",
-                    ]
-                )
-            except RuntimeError:
-                return None
+                    return gh(
+                        [
+                            "api",
+                            "-H",
+                            "Accept: application/vnd.github.raw+json",
+                            f"repos/{repo}/contents/{quote(path)}?ref={ref}",
+                        ]
+                    )
+                except RuntimeError:
+                    return None
 
+            return read_source
+
+        read_head = reader(head)
+        read_base = reader((pr.get("base") or {}).get("sha"))
         body = pr.get("body") or ""
         for issue in issues:
-            body = audit_link_body(body, issue["number"], audit_fix_verdict(issue, read_source))
+            verdict = audit_fix_verdict(issue, read_head, read_base)
+            body = audit_link_body(body, issue["number"], verdict)
         if body != (pr.get("body") or ""):
             api(f"repos/{repo}/pulls/{number:d}", method="PATCH", fields={"body": body})
             print(f"PR #{number:d}: audit issue link synced")

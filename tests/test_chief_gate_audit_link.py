@@ -34,8 +34,13 @@ def issue(body=AUDIT, author="github-actions[bot]", number=217, state="open"):
 def lock(*pairs):
     return json.dumps({"packages": {"": {"name": "app"},
         **{"node_modules/" + n: {"version": v} for n, v in pairs}}})
-def verdict(iss, files):
-    return g.audit_fix_verdict(iss, lambda path: files.get(path))
+def verdict(iss, files, base_files=None):
+    # Default base: the vulnerable tar from the audit table, so a fixed head
+    # counts as this PR crossing the fixed version unless a test says otherwise.
+    if base_files is None:
+        base_files = {"package-lock.json": lock(("tar", "8.2.1"))}
+    return g.audit_fix_verdict(iss, lambda path: files.get(path),
+                               lambda path: base_files.get(path))
 
 check("delta case: tar 8.2.3 at head fixes the issue",
       verdict(issue(), {"package-lock.json": lock(("tar", "8.2.3"))}), True)
@@ -61,14 +66,31 @@ TWO = AUDIT.replace(
 check("partial fix of two packages: no closing line",
       verdict(issue(TWO), {"package-lock.json": lock(("tar", "8.2.3"), ("@scope/pkg", "1.0.0"))}), False)
 check("both fixed: closing line",
-      verdict(issue(TWO), {"package-lock.json": lock(("tar", "8.2.3"), ("@scope/pkg", "1.0.1"))}), True)
-check("no fixed version listed: no verdict",
+      verdict(issue(TWO), {"package-lock.json": lock(("tar", "8.2.3"), ("@scope/pkg", "1.0.1"))},
+              {"package-lock.json": lock(("tar", "8.2.1"), ("@scope/pkg", "1.0.0"))}), True)
+check("one crossed, the other already fixed at base: closing line",
+      verdict(issue(TWO), {"package-lock.json": lock(("tar", "8.2.3"), ("@scope/pkg", "1.0.1"))},
+              {"package-lock.json": lock(("tar", "8.2.3"), ("@scope/pkg", "1.0.0"))}), True)
+check("no fixed version listed: not fixed",
       verdict(issue(AUDIT.replace("| 8.2.2 |", "|  |")),
-              {"package-lock.json": lock(("tar", "9.0.0"))}), None)
+              {"package-lock.json": lock(("tar", "9.0.0"))}), False)
+check("dash fixed version (no fix released): not fixed",
+      verdict(issue(AUDIT.replace("| 8.2.2 |", "| -- |")),
+              {"package-lock.json": lock(("tar", "9.0.0"))}), False)
+check("unrelated PR, already fixed at base: no closing line",
+      verdict(issue(), {"package-lock.json": lock(("tar", "8.2.3"), ("vite", "7.0.0"))},
+              {"package-lock.json": lock(("tar", "8.2.3"), ("vite", "6.0.0"))}), False)
+check("base file unreadable: no verdict",
+      verdict(issue(), {"package-lock.json": lock(("tar", "8.2.3"))},
+              {"package-lock.json": None}), None)
+check("package absent at base: no verdict",
+      verdict(issue(), {"package-lock.json": lock(("tar", "8.2.3"))},
+              {"package-lock.json": lock(("other", "1.0.0"))}), None)
 check("pip requirements pin at fixed version",
       verdict(issue(AUDIT.replace("tar (dev)", "Pillow").replace("package-lock.json", "requirements.txt")
                     .replace("8.2.2", "11.0.0")),
-              {"requirements.txt": "pillow==11.0.0\n"}), True)
+              {"requirements.txt": "pillow==11.0.0\n"},
+              {"requirements.txt": "pillow==10.0.0\n"}), True)
 
 check("audit issue matched", g.is_audit_issue(issue()), True)
 check("issue from another author not matched", g.is_audit_issue(issue(author="mindfazer")), False)
@@ -89,6 +111,16 @@ check("removed when a later head no longer fixes it",
 check("unreadable head leaves the body alone",
       g.audit_link_body(linked, 217, None), linked)
 check("partial fix adds nothing", g.audit_link_body(BODY, 217, False), BODY)
+check("new no-fix finding removes an existing line",
+      "Closes #217" in g.audit_link_body(
+          linked, 217,
+          verdict(issue(AUDIT.replace("| 8.2.2 |", "| -- |")),
+                  {"package-lock.json": lock(("tar", "8.2.3"))})), False)
+check("unrelated PR removes an existing line",
+      "Closes #217" in g.audit_link_body(
+          linked, 217,
+          verdict(issue(), {"package-lock.json": lock(("tar", "8.2.3"))},
+                  {"package-lock.json": lock(("tar", "8.2.3"))})), False)
 check("duplicates collapse to one",
       g.audit_link_body(linked + "\nCloses #217\n", 217, True).count("Closes #217"), 1)
 check("another issue's closing line is untouched",
