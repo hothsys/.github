@@ -411,6 +411,262 @@ def has_major_bump(pr, dep_bot):
     return any(_classify(a, b) == "major" for a, b in stated)
 
 
+# ---------- Dependabot PR to security audit issue link (#812) ----------
+AUDIT_MARKER = "<!-- osv-scanner-audit -->"
+
+
+def _version_key(v):
+    """Comparable key for a version string, or None when it cannot be read.
+    Numeric components compare numerically; a release outranks its prereleases."""
+    m = re.fullmatch(
+        r"v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.\-]+))?(?:\+[0-9A-Za-z.\-]+)?", (v or "").strip()
+    )
+    if not m:
+        return None
+    nums = tuple(int(x) for x in m.group(1).split("."))
+    nums += (0,) * max(0, 4 - len(nums))
+    pre = m.group(2)
+    if pre is None:
+        return (nums, (1,))
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
+    return (nums, (0, parts))
+
+
+def _norm_pkg(name):
+    return re.sub(r"[-_.]+", "-", (name or "").strip().strip("`").lower())
+
+
+def parse_audit_packages(body):
+    """(package, fixed version, source file) rows from an audit issue table, or None
+    when the table or any row cannot be read (including a missing fixed version)."""
+    rows, cols = [], None
+    for line in (body or "").splitlines():
+        t = line.strip()
+        if not t.startswith("|"):
+            continue
+        cells = [c.strip() for c in t.strip("|").split("|")]
+        lowered = [c.lower() for c in cells]
+        if "package" in lowered and "fixed version" in lowered:
+            cols = (
+                lowered.index("package"),
+                lowered.index("fixed version"),
+                lowered.index("source") if "source" in lowered else None,
+            )
+            continue
+        if cols is None or all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+            continue
+        if len(cells) <= max(c for c in cols if c is not None):
+            return None
+        package = re.sub(r"\s*\((?:dev|prod)\)\s*$", "", cells[cols[0]].strip("` ")).strip()
+        fixed = cells[cols[1]].strip("` ")
+        source = cells[cols[2]].strip("` ") if cols[2] is not None else ""
+        if not package or not source or _version_key(fixed) is None:
+            return None
+        rows.append((package, fixed, source))
+    return rows or None
+
+
+def _add_version(out, name, version):
+    if name and _version_key(version) is not None:
+        out.setdefault(_norm_pkg(name), []).append(version.strip())
+
+
+def head_package_versions(source, text):
+    """{normalized package: [versions]} read from one manifest or lockfile at the PR
+    head, or None when the format is not one the gate can read."""
+    base = (source or "").rsplit("/", 1)[-1]
+    out = {}
+    try:
+        if base in ("package-lock.json", "npm-shrinkwrap.json", "Pipfile.lock", "composer.lock"):
+            data = json.loads(text)
+            if base == "composer.lock":
+                for pkg in data.get("packages", []) + data.get("packages-dev", []):
+                    _add_version(out, pkg.get("name"), pkg.get("version") or "")
+            elif base == "Pipfile.lock":
+                for section in ("default", "develop"):
+                    for name, spec in (data.get(section) or {}).items():
+                        _add_version(out, name, (spec.get("version") or "").lstrip("="))
+            else:
+                for path, spec in (data.get("packages") or {}).items():
+                    if "node_modules/" in path and isinstance(spec, dict):
+                        _add_version(
+                            out, path.rsplit("node_modules/", 1)[1], spec.get("version") or ""
+                        )
+
+                def walk(deps):
+                    for name, spec in (deps or {}).items():
+                        if isinstance(spec, dict):
+                            _add_version(out, name, spec.get("version") or "")
+                            walk(spec.get("dependencies"))
+
+                walk(data.get("dependencies"))
+        elif base == "package.json":
+            data = json.loads(text)
+            for section in (
+                "dependencies",
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
+            ):
+                for name, spec in (data.get(section) or {}).items():
+                    m = re.fullmatch(r"[\^~>=<\s]*v?(\d[0-9A-Za-z.\-+]*)", str(spec).strip())
+                    if m:
+                        _add_version(out, name, m.group(1))
+        elif base == "yarn.lock":
+            names = []
+            for line in text.splitlines():
+                if line and not line[0].isspace() and line.rstrip().endswith(":"):
+                    names = []
+                    for entry in line.rstrip()[:-1].split(","):
+                        entry = entry.strip().strip('"')
+                        m = re.match(r"((?:@[^/]+/)?[^@]+)@", entry)
+                        if m:
+                            names.append(m.group(1))
+                else:
+                    m = re.match(r'\s+version[: ]\s*"?([^"\s]+)"?', line)
+                    if m:
+                        for name in names:
+                            _add_version(out, name, m.group(1))
+        elif base == "pnpm-lock.yaml":
+            for m in re.finditer(
+                r"(?m)^\s+'?/?((?:@[^/@'\s]+/)?[^/@'\s:]+)@(\d[^'\s:(]*)'?\s*:", text
+            ):
+                _add_version(out, m.group(1), m.group(2))
+        elif re.fullmatch(r"requirements[\w.\-]*\.txt", base):
+            for line in text.splitlines():
+                m = PIP_LINE.match(line)
+                if m and "==" in line:
+                    _add_version(out, m.group(1), m.group(2))
+        elif base in ("uv.lock", "poetry.lock", "Cargo.lock"):
+            for block in re.split(r"\[\[package\]\]", text)[1:]:
+                name = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+                version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', block)
+                if name and version:
+                    _add_version(out, name.group(1), version.group(1))
+        elif base == "pyproject.toml":
+            for m in re.finditer(
+                r'"([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*(?:===|==)\s*([0-9][0-9A-Za-z.\-+!]*)"', text
+            ):
+                _add_version(out, m.group(1), m.group(2))
+        elif base == "go.mod":
+            for m in re.finditer(
+                r"(?m)^\s*(?:require\s+)?([\w.\-/]+)\s+(v\d[0-9A-Za-z.\-+]*)\s*(?://.*)?$", text
+            ):
+                _add_version(out, m.group(1), m.group(2))
+        elif base == "Gemfile.lock":
+            for m in re.finditer(r"(?m)^    ([A-Za-z0-9_.\-]+) \(([0-9][0-9A-Za-z.\-]*)\)$", text):
+                _add_version(out, m.group(1), m.group(2))
+        else:
+            return None
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return out or None
+
+
+def audit_fix_verdict(issue, read_source):
+    """True when every package in the audit issue is at its fixed version or later at
+    the PR head, False when the head is readable and some package is not, None when
+    the versions at head cannot be read (then nothing is added or removed).
+    read_source(path) returns the file text at head, or None."""
+    rows = parse_audit_packages(issue.get("body"))
+    if rows is None:
+        return None
+    cache = {}
+    for package, fixed, source in rows:
+        if source not in cache:
+            text = read_source(source)
+            cache[source] = head_package_versions(source, text) if text is not None else None
+        versions = (cache[source] or {}).get(_norm_pkg(package))
+        if not versions:
+            return None
+        if any(_version_key(v) < _version_key(fixed) for v in versions):
+            return False
+    return True
+
+
+def audit_link_body(body, number, verdict):
+    """PR body with the standalone Closes line for the audit issue added (verdict
+    True, exactly once) or removed (False). None leaves the body unchanged.
+    Everything else in the body is preserved."""
+    body = body or ""
+    if verdict is None:
+        return body
+    line = re.compile(rf"(?m)^[ \t]*Closes #{number:d}[ \t]*\r?\n?")
+    if verdict:
+        found = line.findall(body)
+        if len(found) == 1:
+            return body
+        if found:
+            seen = [False]
+
+            def keep(m):
+                if seen[0]:
+                    return ""
+                seen[0] = True
+                return m.group(0)
+
+            return line.sub(keep, body)
+        return (
+            (body.rstrip() + f"\n\nCloses #{number:d}\n")
+            if body.strip()
+            else f"Closes #{number:d}\n"
+        )
+    return line.sub("", body)
+
+
+def is_audit_issue(issue):
+    return (
+        issue.get("state") == "open"
+        and "pull_request" not in issue
+        and (issue.get("user") or {}).get("login") == "github-actions[bot]"
+        and AUDIT_MARKER in (issue.get("body") or "")
+    )
+
+
+def sync_dependabot_audit_link(repo, d):
+    """On each gate pass over a Dependabot PR, keep its Closes line for the repo's
+    open security audit issue in step with the PR head (#812). A refusal or an
+    unreadable head changes nothing and never blocks the rest of the gate."""
+    if d.get("author") != "dependabot[bot]":
+        return
+    number, head = d["number"], d["head"]
+    try:
+        issues = [
+            i
+            for i in api(f"repos/{repo}/issues?state=open&per_page=100", paginate=True) or []
+            if is_audit_issue(i)
+        ]
+        if not issues:
+            return
+        pr = api(f"repos/{repo}/pulls/{number:d}")
+        if (pr.get("head") or {}).get("sha") != head or pr.get("state") != "open":
+            return
+
+        def read_source(path):
+            try:
+                from urllib.parse import quote
+
+                return gh(
+                    [
+                        "api",
+                        "-H",
+                        "Accept: application/vnd.github.raw+json",
+                        f"repos/{repo}/contents/{quote(path)}?ref={head}",
+                    ]
+                )
+            except RuntimeError:
+                return None
+
+        body = pr.get("body") or ""
+        for issue in issues:
+            body = audit_link_body(body, issue["number"], audit_fix_verdict(issue, read_source))
+        if body != (pr.get("body") or ""):
+            api(f"repos/{repo}/pulls/{number:d}", method="PATCH", fields={"body": body})
+            print(f"PR #{number:d}: audit issue link synced")
+    except RuntimeError as exc:
+        print(f"PR #{number:d}: audit issue link not confirmed: {exc}")
+
+
 def decide(pr, files, reviews, unresolved, check_runs, statuses, owner_globs, cfg):
     author = pr["user"]["login"]
     dep_bot = author in DEPENDENCY_BOTS
@@ -1385,6 +1641,7 @@ def apply(repo, d, stage, dry, cfg):
             print(red)
         return
     route_dependency_review(repo, d, stage, cfg)
+    sync_dependabot_audit_link(repo, d)
     if red:
         api(f"repos/{repo}/issues/{n:d}/comments", method="POST", fields={"body": red})
     if mine:
