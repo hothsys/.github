@@ -207,6 +207,49 @@ class Obligation(unittest.TestCase):
                     o.sweep(Fake(),12,now=o.moment(at))
                 self.assertIn(f'obligation {step} write failed on #12',out.getvalue())
 
+    def test_sweepr_126_owner_wait_labels_and_stops_agent_follow_up(self):
+        # sweepr #126 shape (#809): an older open ask to the agent, then the
+        # latest trusted Action Items leave the Mac run with the owner.
+        for form in ('Boss: run the Mac steps.', 'The Boss: run the Mac steps.',
+                      '@hgosalia: run the Mac steps.', 'Boss (@hgosalia): run the Mac steps.'):
+            class Fake:
+                agents = {'mindfazer', 'vetchthespy'}
+                def __init__(self): self.posts = []; self.holds = []
+                def get(self, path):
+                    return {**c('hgosalia', T, '## Action Items\n- [ ] @mindfazer: report back.'),
+                            'number': 126, 'state': 'open', 'labels': [], 'updated_at': T,
+                            'assignees': [{'login': 'mindfazer'}]}
+                def rows(self, path):
+                    if path.endswith('/comments'):
+                        return [c('mindfazer', '2026-12-17T13:00:00Z',
+                                  'No branch yet.\n\n## Action Items\n- [ ] ' + form)]
+                    return []
+                def comment(self, n, body): self.posts.append(body)
+                def hold(self, n): self.holds.append(n)
+            f = Fake()
+            with self.subTest(form=form):
+                o.sweep(f, 126, now=o.moment('2026-12-17T15:00:00Z'))
+                self.assertEqual(f.posts, [])
+                self.assertEqual(f.holds, [126])
+
+    def test_priority_only_owner_line_keeps_agent_follow_up(self):
+        class Fake:
+            agents = {'one', 'two'}
+            def __init__(self): self.posts = []; self.holds = []
+            def get(self, path):
+                return {**c('hgosalia', T, ASK), 'number': 12, 'state': 'open',
+                        'labels': [], 'updated_at': T}
+            def rows(self, path):
+                return [c('one', '2026-12-17T13:00:00Z',
+                          '## Action Items\n- [ ] The Boss: priority call.')] if path.endswith('/comments') else []
+            def comment(self, n, body): self.posts.append(body)
+            def hold(self, n): self.holds.append(n)
+        f = Fake()
+        with patch.object(o, 'red_obligation', return_value=None), patch.object(o, 'branchless_obligation', return_value=None):
+            o.sweep(f, 12, now=o.moment('2026-12-17T15:00:00Z'))
+        self.assertEqual(len(f.posts), 1)
+        self.assertEqual(f.holds, [])
+
     def test_fenced_action_not_parsed(self):
         self.assertIsNone(o.parse_actions('```md\n'+ASK+'\n```'))
 

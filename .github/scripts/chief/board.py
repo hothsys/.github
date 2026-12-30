@@ -193,12 +193,17 @@ PRIORITY_ONLY_RE = re.compile(
 )
 
 
+BOSS_ACTOR_RE = re.compile(r"(?i)^[\s\-*\[\]x]*(?:the\s+)?boss\b[^:]*:")
+
+
 def boss_line_is_open_item(line):
     """A line is an open Boss item when it names him, is not checked, and asks for more than a bare priority call.
     Priority is set on the board, so a line that only asks for it ('The Boss (@hgosalia): priority call.')
-    does not park the issue in Blocked."""
+    does not park the issue in Blocked. 'Boss:', 'The Boss:' and '@hgosalia:' as the actor
+    all name him the same way (#809; sweepr #126 used each form)."""
     low = line.lower()
-    if not ("the boss" in low or "@" + BOSS.lower() in low) or "[x]" in low:
+    named = "the boss" in low or "@" + BOSS.lower() in low or BOSS_ACTOR_RE.match(line.strip())
+    if not named or "[x]" in low:
         return False
     return not PRIORITY_ONLY_RE.match(line.strip())
 

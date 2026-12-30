@@ -8,6 +8,9 @@ Ready and assigned to an agent, with no open linked (closing) PR, reminds that a
 Ready and unassigned asks both agents who can take it every 3 hours, without assigning it;
 Blocked with `needs-human` tags the owner for input or action every 6 hours while that condition holds,
 a narrow exception to never nagging the owner, and stops when the issue leaves Blocked, loses the label, or closes.
+An open issue whose latest trusted Action Items block leaves an open item with the owner (the board
+rule, #809) gets `needs-human` added here, never removed, and no agent reminder while it waits on him;
+the Blocked lane reminder above then addresses the owner instead.
 A lane change starts the new lane's clock. A linked open PR keeps its own idle PR reminder and gets no
 issue reminder as well, including a branched issue in Review on the ordinary reminder path. A failed or
 partial Operations board read sends no lane reminders that run; existing branched-issue and PR reminders
@@ -204,6 +207,37 @@ def waiting_on_boss(item, comments, board=None):
     entries = [((item.get("user") or {}).get("login"), item.get("body"))]
     entries += [((c.get("user") or {}).get("login"), c.get("body")) for c in comments]
     return board.boss_has_action_item(entries)
+
+
+def ensure_needs_human(repo, item, comments, dry=False):
+    """True when the issue waits on the owner; add `needs-human` if it is missing (#809).
+
+    Only ever adds the label, never removes it, so a bad read cannot hide work
+    from the owner: a person removes it, or the issue closes. PRs are reported
+    as waiting (so agent reminders stop) but are not labelled here."""
+    if not waiting_on_boss(item, comments):
+        return False
+    labels = [label["name"] for label in item.get("labels", [])]
+    if item.get("is_pr") or "needs-human" in labels:
+        return True
+    if any(name in labels for name in ("no-chief", "digest")):
+        return True
+    if dry:
+        print(f"#{item['number']:d}: would add needs-human (waiting on the owner)")
+    else:
+        gh(
+            [
+                "api",
+                "-X",
+                "POST",
+                f"repos/{repo}/issues/{item['number']:d}/labels",
+                "-f",
+                "labels[]=needs-human",
+            ]
+        )
+        print(f"#{item['number']:d}: added needs-human (waiting on the owner)")
+    item.setdefault("labels", []).append({"name": "needs-human"})
+    return True
 
 
 def pr_repeat_blocked(item, comments, open_numbers, cfg):
@@ -514,6 +548,23 @@ def main():
         open_numbers.add(p["number"])
         if p["head"]["repo"] and p["head"]["repo"]["full_name"] == repo:
             items.append(dict(p, is_pr=True))
+    # Owner-wait pass (#809): every open issue is checked with the board rule
+    # so one waiting on the owner gains `needs-human` even when it is in no
+    # reminder lane yet. Comments are cached for the reminder loop below; an
+    # issue whose comments cannot be read gets no agent reminder this run.
+    comments_by_number = {}
+    waiting_numbers = set()
+    for item in items:
+        if item["is_pr"]:
+            continue
+        n = item["number"]
+        try:
+            comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
+            comments_by_number[n] = comments
+            if ensure_needs_human(repo, item, comments, dry):
+                waiting_numbers.add(n)
+        except Exception as e:
+            print(f"#{n:d}: error checking owner wait: {e}")
     # Lane reminders need the complete Ready and Blocked lanes. Any failed or
     # partial board read sends no lane reminders this run; PR and branched
     # issue reminders below do not depend on the board and continue.
@@ -553,7 +604,11 @@ def main():
         if kind == "ready-assigned" and branchless and no_branch_sent >= cfg["no_branch_max"]:
             continue
         try:
-            comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
+            if not item["is_pr"] and n not in comments_by_number:
+                continue  # owner wait unverified above; no agent reminder
+            comments = comments_by_number.get(n)
+            if comments is None:
+                comments = api_list(f"repos/{repo}/issues/{n:d}/comments?per_page=100")
             reviews, commits = [], []
             if item["is_pr"]:
                 reviews = api_list(f"repos/{repo}/pulls/{n:d}/reviews?per_page=100")
@@ -585,7 +640,7 @@ def main():
                     + f" (idle {idle:.1f} h)"
                 )
             else:
-                if branchless and waiting_on_boss(item, comments):
+                if n in waiting_numbers or waiting_on_boss(item, comments):
                     continue
                 assignees = (
                     {a["login"] for a in item.get("assignees", [])} if branchless else frozenset()
