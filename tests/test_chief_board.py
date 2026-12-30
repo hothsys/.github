@@ -486,6 +486,11 @@ check(
 check("an outside lane directive never directs", b.lane_override([cm("@admiral-worlock lane Ready", "outsider")]), None)
 check("a trusted lane directive directs", b.lane_override([cm("@admiral-worlock lane Ready", "mindfazer")]), "Ready")
 check("outside None does not clear a Boss wait", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] @hgosalia: decide"), ("outsider", "## Action Items\nNone")]), True)
+for form in ("Boss: run the Mac steps", "The Boss: run the Mac steps", "@hgosalia: run the Mac steps", "Boss (@hgosalia): run the Mac steps"):
+    check(f"owner actor form counts: {form.split(':')[0]}", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] " + form)]), True)
+for form in ("Boss: priority call.", "The Boss: priority call.", "@hgosalia: priority call.", "Boss (@hgosalia): set the priority"):
+    check(f"priority-only owner line does not count: {form.split(':')[0]}", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] " + form)]), False)
+check("checked owner item does not count", b.boss_has_action_item([("mindfazer", "## Action Items\n- [x] The Boss: run the Mac steps")]), False)
 check("trusted None clears a Boss wait", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] @hgosalia: decide"), ("VetchTheSpy", "## Action Items\nNone")]), False)
 check("lane shortcut cannot override needs-human", b.lane_for_issue(issue(assignees=1, labels=["needs-human"], comments=["@admiral-worlock lane Ready"]), set()), "Blocked")
 check(

@@ -317,6 +317,28 @@ def message_for(target, peer, task, key, rung):
     return f"<!-- admiral-worlock-nudge -->\n{marker}\n{body}\n\n## Action Items\n{action}"
 
 
+def waiting_on_boss(issue, comments, reviews=()):
+    """True when the latest trusted Action Items block leaves work with the owner.
+
+    Reuses the board rule (#809) so 'Boss:', 'The Boss:' and '@hgosalia:' read
+    the same way here as on the board, priority-only lines included."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "chief_board", Path(__file__).with_name("board.py")
+    )
+    board = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(board)
+    entries = [((issue.get("user") or {}).get("login"), issue.get("body"))]
+    later = sorted(
+        [*comments, *reviews],
+        key=lambda i: i.get("submitted_at") or i.get("created_at") or "",
+    )
+    entries += [((c.get("user") or {}).get("login"), c.get("body")) for c in later]
+    return board.boss_has_action_item(entries)
+
+
 def sweep(api, number, dry=False, now=None):
     now = now or datetime.now(timezone.utc)  # noqa: UP017 - keep Python 3.10 compatibility
     if not 7 <= now.astimezone(ET).hour < 21:
@@ -333,6 +355,21 @@ def sweep(api, number, dry=False, now=None):
         return
     comments = api.rows(f"issues/{number}/comments")
     reviews = api.rows(f"pulls/{number}/reviews") if issue.get("pull_request") else []
+    if waiting_on_boss(issue, comments, reviews):
+        # The issue waits on the owner (#809): no agent follow-up, and make
+        # sure it carries `needs-human` so the owner reminder carries it.
+        # The label is only ever added here, never removed.
+        if not issue.get("pull_request"):
+            if dry:
+                print(f"would add needs-human on #{number} (waiting on the owner)")
+            else:
+                try:
+                    api.hold(number)
+                except Exception:
+                    print(f"::error::obligation needs-human label write failed on #{number}.")
+                    raise
+                print(f"added needs-human on #{number} (waiting on the owner)")
+        return
     ask = outstanding_ask(issue, comments, reviews, api.agents)
     ci = red_obligation(api, issue)
     idle = branchless_obligation(api, issue, comments)

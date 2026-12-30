@@ -1,5 +1,5 @@
 """Tests for who the nudge targets once agent: and status: labels are gone. No network."""
-import importlib.util, pathlib, sys
+import importlib.util, pathlib, re, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("chief_nudge", root / ".github/scripts/chief/nudge.py")
@@ -183,7 +183,9 @@ from unittest.mock import patch
 import subprocess
 
 
-def run_nudges(ready_result, pr_token="pr-fixture-token", blocked_result=None, linked=(), extra_issues=()):
+label_posts = []
+comment_bodies = []
+def run_nudges(ready_result, pr_token="pr-fixture-token", blocked_result=None, linked=(), extra_issues=(), comments_map=None):
     old = n.parse_ts("2020-01-01T12:00:00Z")
     def members(_repo, lane="Ready"):
         result = ready_result if lane == "Ready" else (blocked_result or {})
@@ -193,7 +195,11 @@ def run_nudges(ready_result, pr_token="pr-fixture-token", blocked_result=None, l
             result = result(_repo)
         return {node: old for node in result} if isinstance(result, (set, list)) else result
     posts = []
+    label_posts.clear(); comment_bodies.clear()
     def items(path):
+        m = re.search(r"/issues/(\d+)/comments", path)
+        if m:
+            return (comments_map or {}).get(int(m.group(1)), [])
         if "/branches?" in path:
             return [{"name": "fix/issue-20-fixture"}]
         if "/issues?" in path:
@@ -202,9 +208,14 @@ def run_nudges(ready_result, pr_token="pr-fixture-token", blocked_result=None, l
         if "/pulls?" in path:
             return [dict(pr, number=30, head={"repo": {"full_name": repo}}, created_at="2020-01-01T12:00:00Z")]
         return []
-    def writes(args, *, capture_output, text, errors, env):
-        assert args[:4] == ["gh", "api", "-X", "POST"] and args[5] == "--include"
+    def writes(args, *, capture_output, text, errors=None, env):
+        assert args[:4] == ["gh", "api", "-X", "POST"]
+        if args[4].endswith("/labels"):
+            label_posts.append((args[4], args[5:]))
+            return subprocess.CompletedProcess(args, 0, "{}", "")
+        assert args[5] == "--include"
         posts.append((args[4], env.get("GH_TOKEN"), "PR_NUDGE_TOKEN" in env))
+        comment_bodies.append((args[4], args[7] if len(args) > 7 else ""))
         return subprocess.CompletedProcess(args, 0, "{}", "")
     env = {"REPO": repo, "INSTINCT_LOGIN": "mindfazer", "MUSE_LOGIN": "VetchTheSpy", "GH_TOKEN": "shared-fixture-token"}
     if pr_token is not None:
@@ -238,6 +249,36 @@ check("losing needs-human in Blocked stops the reminder",
 check("no-chief stops every lane reminder",
       [p for p, _, _ in run_nudges({"I_40"}, blocked_result={"I_41"}, extra_issues=(dict(unassigned, labels=[{"name": "no-chief"}]), dict(blocked_human, labels=[{"name": "needs-human"}, {"name": "no-chief"}])))],
       [f"repos/{repo}/issues/{i}/comments" for i in (20, 30)])
+# sweepr #126 replay (#809): the owner is named in Action Items in each form,
+# so the issue gains needs-human and no agent reminder goes out; once Blocked
+# with the label, the reminder addresses the owner instead.
+mac_issue = dict(issue(["mindfazer"], False), number=126, node_id="I_126",
+                 user={"login": "hgosalia"}, body="Run the Mac steps.\n\n## Action Items\n- [ ] @mindfazer: report back.")
+mac_comments = [
+    {"user": {"login": "VetchTheSpy"}, "created_at": "2020-01-01T13:00:00Z",
+     "body": "## Action Items\n- [ ] Boss (@hgosalia): run the Mac steps and reply."},
+    {"user": {"login": "mindfazer"}, "created_at": "2020-01-01T14:00:00Z",
+     "body": "## Action Items\n- [ ] Boss: run the Mac steps and reply."},
+    {"user": {"login": "mindfazer"}, "created_at": "2020-01-01T15:00:00Z",
+     "body": "No branch yet.\n\n## Action Items\n- [ ] The Boss: run the Mac steps and reply."},
+]
+posts126 = run_nudges({"I_126"}, extra_issues=(mac_issue,), comments_map={126: mac_comments})
+check("sweepr #126 shape: needs-human added", label_posts,
+      [(f"repos/{repo}/issues/126/labels", ["-f", "labels[]=needs-human"])])
+check("sweepr #126 shape: no agent reminder while waiting on the owner",
+      f"repos/{repo}/issues/126/comments" in [p for p, _, _ in posts126], False)
+labelled126 = dict(mac_issue, labels=[{"name": "needs-human"}])
+run_nudges(set(), blocked_result={"I_126"}, extra_issues=(labelled126,), comments_map={126: mac_comments})
+check("sweepr #126 shape: label already on is never re-added or removed", label_posts, [])
+body126 = [b for path, b in comment_bodies if path.endswith("/issues/126/comments")]
+check("sweepr #126 shape: Blocked reminder addresses the owner, not the agent",
+      len(body126) == 1 and "@hgosalia" in body126[0] and "@mindfazer" not in body126[0], True)
+priority_issue = dict(issue(["mindfazer"], False), number=127, node_id="I_127",
+                      user={"login": "mindfazer"}, body="## Action Items\n- [ ] The Boss: priority call.")
+posts127 = run_nudges({"I_127"}, extra_issues=(priority_issue,))
+check("priority-only owner line: no label", label_posts, [])
+check("priority-only owner line: agent reminder still goes out",
+      f"repos/{repo}/issues/127/comments" in [p for p, _, _ in posts127], True)
 check("missing dedicated token: PR post fails closed, issue posts still go out on the shared token", [(p, t) for p, t, _ in run_nudges(lambda _: {"I_10"}, pr_token=None)], [(f"repos/{repo}/issues/{i}/comments", "shared-fixture-token") for i in (10,20)])
 check("empty dedicated token: no fallback to the shared token", [p for p, _, _ in run_nudges(lambda _: {"I_10"}, pr_token="")], [f"repos/{repo}/issues/{i}/comments" for i in (10,20)])
 # Actual child environments: the dedicated token is stripped from every
