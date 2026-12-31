@@ -48,6 +48,40 @@ jobs:
           MUSE_LOGIN: ${{ vars.MUSE_LOGIN }}
         run: python3 .chief-src/.github/scripts/chief/handoff.py
 
+  plain-commands:
+    timeout-minutes: 3
+    if: >-
+      vars.FACTORY_PAUSED != 'true' &&
+      github.event_name == 'issue_comment' &&
+      github.event.action == 'created' &&
+      github.actor != 'admiral-worlock[bot]' &&
+      (startsWith(github.event.comment.body, '@admiral-worlock move to backlog') ||
+       startsWith(github.event.comment.body, '@admiral-worlock move this to backlog') ||
+       startsWith(github.event.comment.body, '@admiral-worlock close this')) &&
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
+       contains(fromJSON(vars.TRUSTED_ACTORS || '[]'), github.actor))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .chief-src
+          persist-credentials: false
+      - id: chief
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-issues: write
+      - name: Process the plain-English command
+        env:
+          GH_TOKEN: ${{ steps.chief.outputs.token }}
+          TRUSTED_ACTORS: ${{ vars.TRUSTED_ACTORS || '[]' }}
+        run: python3 .chief-src/.github/scripts/chief/plain_commands.py
+
   ping:
     timeout-minutes: 10
     if: >-
@@ -170,6 +204,9 @@ jobs:
         (github.event.comment.body == '@admiral-worlock rerun' ||
          startsWith(github.event.comment.body, '@admiral-worlock rerun '))) &&
       !contains(github.event.comment.body, '@admiral-worlock - re-assign to me') &&
+      !startsWith(github.event.comment.body, '@admiral-worlock move to backlog') &&
+      !startsWith(github.event.comment.body, '@admiral-worlock move this to backlog') &&
+      !startsWith(github.event.comment.body, '@admiral-worlock close this') &&
       (github.event_name == 'issue_comment' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||

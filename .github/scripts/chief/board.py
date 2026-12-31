@@ -14,8 +14,10 @@ Human lane moves win (#485): when a card's board lane differs from the lane this
 set while its evidence hash is unchanged, a person moved the card by hand. The pass holds
 the card (logs "manual hold") until the issue state actually changes; no computed lane,
 Blocked included, overrides a human move. A person can also force a lane explicitly by
-commenting "@admiral-worlock lane <Lane>" on the issue: the latest human directive wins, and
-"@admiral-worlock lane auto" (or "clear") hands the card back to the automation. Bot
+commenting "@admiral-worlock lane <Lane>" on the issue, or a plain phrase from the fixed
+list ("@admiral-worlock move to backlog", "@admiral-worlock move this to backlog"): the
+latest human directive wins, and "@admiral-worlock lane auto" (or "clear") hands the card
+back to the automation. Quoted directives never count. Bot
 comments and nudges never direct. After a state-file reset the first pass rewrites lanes
 once, since no recorded lane exists to compare a human move against.
 
@@ -160,10 +162,20 @@ LANE_BY_WORD = {
 }
 
 
+PLAIN_LANE_PHRASES = {
+    "move to backlog": "Backlog",
+    "move this to backlog": "Backlog",
+}
+PLAIN_LANE_RE = re.compile(
+    r"(?i)^@admiral-worlock\s+(move(?:\s+this)?\s+to\s+backlog)\.?$"
+)
+
+
 def lane_override(comments):
-    """The lane a human last forced with '@admiral-worlock lane <Lane>', or None when the
-    latest directive is 'auto'/'clear' or there is none (#485). Bot comments and nudges
-    never direct."""
+    """The lane a human last forced with '@admiral-worlock lane <Lane>' or a plain
+    phrase from PLAIN_LANE_PHRASES, or None when the latest directive is
+    'auto'/'clear' or there is none (#485, #816). Bot comments, nudges, and
+    quoted directives never direct."""
     forced = None
     for c in comments:
         login = (c.get("author") or {}).get("login") or ""
@@ -172,9 +184,28 @@ def lane_override(comments):
         # quoted by a trusted human is just text.
         if login.lower() not in TRUSTED_LOGINS:
             continue
-        for m in LANE_OVERRIDE_RE.finditer(body):
-            forced = LANE_BY_WORD.get(m.group(1).lower())
+        for line in body.splitlines():
+            line = line.strip()
+            if line.startswith(">"):
+                continue
+            plain = PLAIN_LANE_RE.match(line)
+            if plain:
+                forced = PLAIN_LANE_PHRASES[" ".join(plain.group(1).lower().split())]
+                continue
+            for m in LANE_OVERRIDE_RE.finditer(line):
+                forced = LANE_BY_WORD.get(m.group(1).lower())
     return forced
+
+
+def has_lane_directive(body):
+    """True when a comment carries an unquoted lane directive, plain or exact."""
+    for line in (body or "").splitlines():
+        line = line.strip()
+        if line.startswith(">"):
+            continue
+        if PLAIN_LANE_RE.match(line) or LANE_OVERRIDE_RE.search(line):
+            return True
+    return False
 
 
 def action_block(body):
@@ -261,7 +292,7 @@ def owner_unblock(events, project, comments):
     if any(
         (c.get("author") or {}).get("login") == BOSS
         and (c.get("createdAt") or "") >= at
-        and LANE_OVERRIDE_RE.search(c.get("body") or "")
+        and has_lane_directive(c.get("body") or "")
         for c in comments
     ):
         return None
@@ -448,7 +479,7 @@ def owner_aware_lane(issue, branches, open_nums, project, current, label):
             superseded = any(
                 (c.get("author") or {}).get("login") == BOSS
                 and (c.get("createdAt") or "") >= last["createdAt"]
-                and LANE_OVERRIDE_RE.search(c.get("body") or "")
+                and has_lane_directive(c.get("body") or "")
                 for c in comments
             )
             if not superseded and (last["previousStatus"], last["status"]) != (
