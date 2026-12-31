@@ -507,8 +507,28 @@ check(
     None,
 )
 check(
-    "unlisted plain wording does nothing",
+    "plain move to ready directs",
     b.lane_override([cm("@admiral-worlock move to ready")]),
+    "Ready",
+)
+check(
+    "plain move this to in progress directs",
+    b.lane_override([cm("@admiral-worlock move this to in-progress")]),
+    "In Progress",
+)
+check(
+    "plain phrase on a later line does nothing",
+    b.lane_override([cm("thanks\n@admiral-worlock move to backlog")]),
+    None,
+)
+check(
+    "plain phrase with a suffix does nothing",
+    b.lane_override([cm("@admiral-worlock move to backlog once Pillow is out")]),
+    None,
+)
+check(
+    "plain phrase with double spaces does nothing",
+    b.lane_override([cm("@admiral-worlock  move to backlog")]),
     None,
 )
 check(

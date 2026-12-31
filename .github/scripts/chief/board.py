@@ -15,7 +15,8 @@ set while its evidence hash is unchanged, a person moved the card by hand. The p
 the card (logs "manual hold") until the issue state actually changes; no computed lane,
 Blocked included, overrides a human move. A person can also force a lane explicitly by
 commenting "@admiral-worlock lane <Lane>" on the issue, or a plain phrase from the fixed
-list ("@admiral-worlock move to backlog", "@admiral-worlock move this to backlog"): the
+list ("@admiral-worlock move to <lane>", "@admiral-worlock move this to <lane>", exact
+as the comment's first line, matching plain_commands and the workflow routing): the
 latest human directive wins, and "@admiral-worlock lane auto" (or "clear") hands the card
 back to the automation. Quoted directives never count. Bot
 comments and nudges never direct. After a state-file reset the first pass rewrites lanes
@@ -163,10 +164,16 @@ LANE_BY_WORD = {
 
 
 PLAIN_LANE_PHRASES = {
-    "move to backlog": "Backlog",
-    "move this to backlog": "Backlog",
+    f"move{this} to {word}": lane
+    for word, lane in LANE_BY_WORD.items()
+    if word not in ("in-progress", "in-review")
+    for this in ("", " this")
 }
-PLAIN_LANE_RE = re.compile(r"(?i)^@admiral-worlock\s+(move(?:\s+this)?\s+to\s+backlog)\.?$")
+# Single spaces throughout, matching the workflow's startsWith routing.
+PLAIN_LANE_RE = re.compile(
+    r"(?i)^@admiral-worlock "
+    r"(move(?: this)? to (?:backlog|ready|blocked|done|in[ -]progress|in[ -]review))\.?$"
+)
 
 
 def lane_override(comments):
@@ -182,13 +189,17 @@ def lane_override(comments):
         # quoted by a trusted human is just text.
         if login.lower() not in TRUSTED_LOGINS:
             continue
-        for line in body.splitlines():
-            line = line.strip()
+        for index, raw_line in enumerate(body.splitlines()):
+            line = raw_line.strip()
             if line.startswith(">"):
                 continue
-            plain = PLAIN_LANE_RE.match(line)
+            # Plain phrases count only as the first line, exactly as
+            # written, so the board never moves a card the workflow did
+            # not route to the plain-commands handler.
+            plain = PLAIN_LANE_RE.match(raw_line.rstrip()) if index == 0 else None
             if plain:
-                forced = PLAIN_LANE_PHRASES[" ".join(plain.group(1).lower().split())]
+                phrase = " ".join(plain.group(1).lower().replace("-", " ").split())
+                forced = PLAIN_LANE_PHRASES[phrase]
                 continue
             for m in LANE_OVERRIDE_RE.finditer(line):
                 forced = LANE_BY_WORD.get(m.group(1).lower())
@@ -196,12 +207,15 @@ def lane_override(comments):
 
 
 def has_lane_directive(body):
-    """True when a comment carries an unquoted lane directive, plain or exact."""
-    for line in (body or "").splitlines():
-        line = line.strip()
+    """True when a comment carries an unquoted lane directive, plain or exact.
+    A plain phrase counts only as the first line, as in lane_override."""
+    for index, raw_line in enumerate((body or "").splitlines()):
+        line = raw_line.strip()
         if line.startswith(">"):
             continue
-        if PLAIN_LANE_RE.match(line) or LANE_OVERRIDE_RE.search(line):
+        if index == 0 and PLAIN_LANE_RE.match(raw_line.rstrip()):
+            return True
+        if LANE_OVERRIDE_RE.search(line):
             return True
     return False
 

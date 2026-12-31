@@ -60,14 +60,54 @@ class PlainCommands(unittest.TestCase):
             parse("@admiral-worlock close this as not planned"),
             ("close", "not_planned"),
         )
-        self.assertIsNone(parse("@admiral-worlock move to ready"))
+        for word, lane in (
+            ("ready", "Ready"),
+            ("blocked", "Blocked"),
+            ("done", "Done"),
+            ("in progress", "In Progress"),
+            ("in-review", "In Review"),
+        ):
+            self.assertEqual(parse(f"@admiral-worlock move to {word}"), ("lane", lane))
+            self.assertEqual(parse(f"@admiral-worlock move this to {word}"), ("lane", lane))
         self.assertIsNone(parse("please @admiral-worlock close this now"))
         self.assertIsNone(parse("> @admiral-worlock close this"))
+        # First line only, single spaces, as the workflow routes it: a
+        # phrase anywhere else reaches the respond job instead.
+        self.assertIsNone(parse("thanks\n@admiral-worlock close this"))
+        self.assertIsNone(parse("@admiral-worlock  close this"))
+        self.assertIsNone(parse(" @admiral-worlock close this"))
+        self.assertEqual(
+            parse("@admiral-worlock move to ready\nmore detail"), ("lane", "Ready")
+        )
 
     def test_lane_phrase_replies_and_board_applies(self):
         calls = self.attempt("@admiral-worlock move to backlog")
         self.assertFalse(any(c[1] == "PATCH" for c in calls))
         self.assertIn("Moving this card to Backlog", self.replies(calls)[0])
+
+    def test_near_miss_first_line_gets_a_reply_not_silence(self):
+        for body in (
+            "@admiral-worlock close this as a duplicate",
+            "@admiral-worlock move to backlog once Pillow is out",
+            "@admiral-worlock move this to someday",
+        ):
+            with self.subTest(body=body):
+                calls = self.attempt(body)
+                self.assertFalse(any(c[1] == "PATCH" for c in calls))
+                reply = self.replies(calls)[0]
+                self.assertIn("Not applied: that is not an exact plain phrase", reply)
+                self.assertIn("move to <lane>", reply)
+        # A phrase on a later line is not this handler's: no reply here,
+        # the respond job answers it.
+        self.assertEqual(self.attempt("thanks\n@admiral-worlock close this"), [])
+
+    def test_move_to_ready_replies_with_that_lane(self):
+        calls = self.attempt("@admiral-worlock move to ready")
+        self.assertIn("Moving this card to Ready", self.replies(calls)[0])
+        calls = self.attempt("@admiral-worlock move to ready", labels=["needs-human"])
+        reply = self.replies(calls)[0]
+        self.assertIn("Not applied yet", reply)
+        self.assertIn("move to Ready applies", reply)
 
     def test_lane_phrase_blocked_by_needs_human_explains(self):
         calls = self.attempt("@admiral-worlock move this to backlog", labels=["needs-human"])

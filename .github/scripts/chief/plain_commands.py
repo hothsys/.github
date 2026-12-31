@@ -1,10 +1,13 @@
 """Plain-English Admiral commands from a fixed phrase list (#816).
 
-Exact phrases only, on their own line after the mention, from a trusted
-account. Lane phrases are applied by the board sync (board.lane_override);
-this handler replies so the requester knows, and explains when a request
-cannot be applied. Close phrases close the issue here. Unlisted wording,
-untrusted accounts, bots, and quoted text do nothing.
+Exact phrases only, as the first line of the comment, from a trusted
+account, so this handler, the board sync (board.lane_override), and the
+workflow routing all see the same commands. Lane phrases are applied by
+the board sync; this handler replies so the requester knows, and explains
+when a request cannot be applied. Close phrases close the issue here. A
+first line that starts like a plain phrase but is not exact gets a reply
+naming the exact forms, never silence. Untrusted accounts, bots, and
+quoted text do nothing.
 """
 
 import json
@@ -13,31 +16,53 @@ import re
 import subprocess
 from pathlib import Path
 
+LANES = {
+    "backlog": "Backlog",
+    "ready": "Ready",
+    "blocked": "Blocked",
+    "done": "Done",
+    "in progress": "In Progress",
+    "in review": "In Review",
+}
 PHRASES = {
-    "move to backlog": ("lane", "Backlog"),
-    "move this to backlog": ("lane", "Backlog"),
+    **{
+        f"move{this} to {word}": ("lane", lane)
+        for word, lane in LANES.items()
+        for this in ("", " this")
+    },
     "close this": ("close", "completed"),
     "close this as not planned": ("close", "not_planned"),
 }
+# Single spaces throughout, matching the workflow's startsWith routing.
 COMMAND_RE = re.compile(
-    r"(?i)^@admiral-worlock\s+"
-    r"(move(?:\s+this)?\s+to\s+backlog|close\s+this(?:\s+as\s+not\s+planned)?)\.?$"
+    r"(?i)^@admiral-worlock "
+    r"(move(?: this)? to (?:backlog|ready|blocked|done|in[ -]progress|in[ -]review)"
+    r"|close this(?: as not planned)?)\.?$"
+)
+NEAR_MISS_PREFIXES = (
+    "@admiral-worlock move to ",
+    "@admiral-worlock move this to ",
+    "@admiral-worlock close this",
 )
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 LOGIN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\Z")
 
 
+def first_line(body):
+    return (body or "").splitlines()[0].rstrip() if body else ""
+
+
 def parse(body):
-    """The (kind, value) for the last exact phrase on its own unquoted line."""
-    found = None
-    for line in (body or "").splitlines():
-        line = line.strip()
-        if line.startswith(">"):
-            continue
-        m = COMMAND_RE.match(line)
-        if m:
-            found = PHRASES[" ".join(m.group(1).lower().split())]
-    return found
+    """The (kind, value) for an exact phrase as the comment's first line."""
+    m = COMMAND_RE.match(first_line(body))
+    if not m:
+        return None
+    return PHRASES[" ".join(m.group(1).lower().replace("-", " ").split())]
+
+
+def is_near_miss(body):
+    """A first line that starts like a plain phrase but is not exact."""
+    return first_line(body).lower().startswith(NEAR_MISS_PREFIXES)
 
 
 def message(text):
@@ -49,12 +74,13 @@ def handle(event, repo, trusted_actors, api):
     issue = event.get("issue") or {}
     number = issue.get("number")
     command = parse(comment.get("body"))
+    near_miss = command is None and is_near_miss(comment.get("body"))
     if (
         event.get("action") != "created"
         or (event.get("repository") or {}).get("full_name") != repo
         or type(number) is not int
         or number <= 0
-        or command is None
+        or (command is None and not near_miss)
     ):
         return
     user = comment.get("user") or {}
@@ -71,6 +97,23 @@ def handle(event, repo, trusted_actors, api):
     ):
         return
     path = f"repos/{repo}/issues/{number}"
+    if near_miss:
+        api(
+            path + "/comments",
+            "POST",
+            {
+                "body": message(
+                    "Not applied: that is not an exact plain phrase. Use "
+                    "`@admiral-worlock move to <lane>` or "
+                    "`@admiral-worlock move this to <lane>` (backlog, ready, "
+                    "blocked, done, in progress, in review), "
+                    "`@admiral-worlock close this`, or "
+                    "`@admiral-worlock close this as not planned`, as the "
+                    "first line of the comment on its own."
+                )
+            },
+        )
+        return
     kind, value = command
     if issue.get("pull_request") is not None:
         api(
@@ -93,15 +136,15 @@ def handle(event, repo, trusted_actors, api):
                 "Not applied: this issue is closed, so its card stays in Done. "
                 "Reopen the issue first, then ask again."
             )
-        elif "needs-human" in labels:
+        elif "needs-human" in labels and value != "Blocked":
             reply = (
                 "Not applied yet: the needs-human label keeps this card in "
                 "Blocked. Remove that label once the human decision is made, "
-                "then the move to Backlog applies on the next board pass."
+                f"then the move to {value} applies on the next board pass."
             )
         else:
             reply = (
-                "Moving this card to Backlog on the next board pass. "
+                f"Moving this card to {value} on the next board pass. "
                 "Say `@admiral-worlock lane auto` to hand it back to the automation."
             )
         api(path + "/comments", "POST", {"body": message(reply)})

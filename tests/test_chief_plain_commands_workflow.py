@@ -1,6 +1,9 @@
 """Shape test for the plain-commands gate in reusable-chief-respond.yml
-(#816): exact phrases reach the tested script, and the model respond job
-excludes them so only one job fires. Stdlib only."""
+(#816): first lines starting like a plain phrase reach the tested script
+(which applies exact phrases and answers near misses), and the model
+respond job excludes those prefixes so only one job fires. A phrase on a
+later line matches neither prefix, so the respond job answers it.
+Stdlib only."""
 
 import os
 from pathlib import Path
@@ -18,7 +21,7 @@ def check(name, ok):
 
 
 text = Path(WORKFLOW).read_text()
-for phrase in ("move to backlog", "move this to backlog", "close this"):
+for phrase in ("move to ", "move this to ", "close this"):
     check(
         f"gate passes '{phrase}'",
         f"startsWith(github.event.comment.body, '@admiral-worlock {phrase}')" in text,
