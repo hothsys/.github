@@ -166,9 +166,7 @@ PLAIN_LANE_PHRASES = {
     "move to backlog": "Backlog",
     "move this to backlog": "Backlog",
 }
-PLAIN_LANE_RE = re.compile(
-    r"(?i)^@admiral-worlock\s+(move(?:\s+this)?\s+to\s+backlog)\.?$"
-)
+PLAIN_LANE_RE = re.compile(r"(?i)^@admiral-worlock\s+(move(?:\s+this)?\s+to\s+backlog)\.?$")
 
 
 def lane_override(comments):

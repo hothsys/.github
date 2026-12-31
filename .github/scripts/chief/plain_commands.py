@@ -67,10 +67,7 @@ def handle(event, repo, trusted_actors, api):
         or type(user.get("id")) is not int
         or sender.get("id") != user["id"]
         or sender.get("login") != login
-        or (
-            comment.get("author_association") not in TRUSTED
-            and login.lower() not in allowed
-        )
+        or (comment.get("author_association") not in TRUSTED and login.lower() not in allowed)
     ):
         return
     path = f"repos/{repo}/issues/{number}"
@@ -123,17 +120,13 @@ def handle(event, repo, trusted_actors, api):
         return
     try:
         updated = api(path, "PATCH", {"state": "closed", "state_reason": value})
-        verified = updated.get("state") == "closed" and (
-            updated.get("state_reason") or value
-        ) == value
+        verified = (
+            updated.get("state") == "closed" and (updated.get("state_reason") or value) == value
+        )
     except RuntimeError:
         verified = False
     if verified:
-        reply = (
-            "Closed as not planned."
-            if value == "not_planned"
-            else "Closed."
-        )
+        reply = "Closed as not planned." if value == "not_planned" else "Closed."
     else:
         reply = "Close could not be verified. Check the issue state before trying again."
     api(path + "/comments", "POST", {"body": message(reply)})

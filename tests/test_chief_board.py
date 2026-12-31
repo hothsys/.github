@@ -486,17 +486,62 @@ check(
 check("an outside lane directive never directs", b.lane_override([cm("@admiral-worlock lane Ready", "outsider")]), None)
 check("a trusted lane directive directs", b.lane_override([cm("@admiral-worlock lane Ready", "mindfazer")]), "Ready")
 # plain-English lane phrases (#816): fixed list, exact after the mention
-check("plain move to backlog directs", b.lane_override([cm("@admiral-worlock move to backlog")]), "Backlog")
-check("plain move this to backlog directs", b.lane_override([cm("@Admiral-Worlock move this to backlog.")]), "Backlog")
-check("plain phrase latest wins over lane command", b.lane_override([cm("@admiral-worlock lane Ready"), cm("@admiral-worlock move to backlog")]), "Backlog")
-check("lane auto clears a plain phrase", b.lane_override([cm("@admiral-worlock move to backlog"), cm("@admiral-worlock lane auto")]), None)
-check("unlisted plain wording does nothing", b.lane_override([cm("@admiral-worlock move to ready")]), None)
-check("plain phrase mid-sentence does nothing", b.lane_override([cm("please @admiral-worlock move to backlog soon")]), None)
-check("quoted plain phrase does nothing", b.lane_override([cm("> @admiral-worlock move to backlog")]), None)
-check("quoted lane command does nothing", b.lane_override([cm("> @admiral-worlock lane Ready")]), None)
-check("outside plain phrase never directs", b.lane_override([cm("@admiral-worlock move to backlog", "outsider")]), None)
-check("bot plain phrase never directs", b.lane_override([cm("@admiral-worlock move to backlog", "admiral-worlock[bot]")]), None)
-check("plain phrase cannot override needs-human", b.lane_for_issue(issue(assignees=1, labels=["needs-human"], comments=["@admiral-worlock move to backlog"]), set()), "Blocked")
+check(
+    "plain move to backlog directs",
+    b.lane_override([cm("@admiral-worlock move to backlog")]),
+    "Backlog",
+)
+check(
+    "plain move this to backlog directs",
+    b.lane_override([cm("@Admiral-Worlock move this to backlog.")]),
+    "Backlog",
+)
+check(
+    "plain phrase latest wins over lane command",
+    b.lane_override([cm("@admiral-worlock lane Ready"), cm("@admiral-worlock move to backlog")]),
+    "Backlog",
+)
+check(
+    "lane auto clears a plain phrase",
+    b.lane_override([cm("@admiral-worlock move to backlog"), cm("@admiral-worlock lane auto")]),
+    None,
+)
+check(
+    "unlisted plain wording does nothing",
+    b.lane_override([cm("@admiral-worlock move to ready")]),
+    None,
+)
+check(
+    "plain phrase mid-sentence does nothing",
+    b.lane_override([cm("please @admiral-worlock move to backlog soon")]),
+    None,
+)
+check(
+    "quoted plain phrase does nothing",
+    b.lane_override([cm("> @admiral-worlock move to backlog")]),
+    None,
+)
+check(
+    "quoted lane command does nothing", b.lane_override([cm("> @admiral-worlock lane Ready")]), None
+)
+check(
+    "outside plain phrase never directs",
+    b.lane_override([cm("@admiral-worlock move to backlog", "outsider")]),
+    None,
+)
+check(
+    "bot plain phrase never directs",
+    b.lane_override([cm("@admiral-worlock move to backlog", "admiral-worlock[bot]")]),
+    None,
+)
+check(
+    "plain phrase cannot override needs-human",
+    b.lane_for_issue(
+        issue(assignees=1, labels=["needs-human"], comments=["@admiral-worlock move to backlog"]),
+        set(),
+    ),
+    "Blocked",
+)
 check("outside None does not clear a Boss wait", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] @hgosalia: decide"), ("outsider", "## Action Items\nNone")]), True)
 for form in ("Boss: run the Mac steps", "The Boss: run the Mac steps", "@hgosalia: run the Mac steps", "Boss (@hgosalia): run the Mac steps"):
     check(f"owner actor form counts: {form.split(':')[0]}", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] " + form)]), True)

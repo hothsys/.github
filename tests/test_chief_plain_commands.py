@@ -54,9 +54,7 @@ class PlainCommands(unittest.TestCase):
 
     def test_parse_fixed_list_only(self):
         self.assertEqual(parse("@admiral-worlock move to backlog"), ("lane", "Backlog"))
-        self.assertEqual(
-            parse("@admiral-worlock move this to backlog."), ("lane", "Backlog")
-        )
+        self.assertEqual(parse("@admiral-worlock move this to backlog."), ("lane", "Backlog"))
         self.assertEqual(parse("@admiral-worlock close this"), ("close", "completed"))
         self.assertEqual(
             parse("@admiral-worlock close this as not planned"),
@@ -72,9 +70,7 @@ class PlainCommands(unittest.TestCase):
         self.assertIn("Moving this card to Backlog", self.replies(calls)[0])
 
     def test_lane_phrase_blocked_by_needs_human_explains(self):
-        calls = self.attempt(
-            "@admiral-worlock move this to backlog", labels=["needs-human"]
-        )
+        calls = self.attempt("@admiral-worlock move this to backlog", labels=["needs-human"])
         reply = self.replies(calls)[0]
         self.assertIn("Not applied yet", reply)
         self.assertIn("needs-human", reply)
@@ -83,14 +79,10 @@ class PlainCommands(unittest.TestCase):
     def test_close_phrases_close_with_reason(self):
         calls = self.attempt("@admiral-worlock close this")
         patch = next(c for c in calls if c[1] == "PATCH")
-        self.assertEqual(
-            patch[2], {"state": "closed", "state_reason": "completed"}
-        )
+        self.assertEqual(patch[2], {"state": "closed", "state_reason": "completed"})
         calls = self.attempt("@admiral-worlock close this as not planned")
         patch = next(c for c in calls if c[1] == "PATCH")
-        self.assertEqual(
-            patch[2], {"state": "closed", "state_reason": "not_planned"}
-        )
+        self.assertEqual(patch[2], {"state": "closed", "state_reason": "not_planned"})
         self.assertIn("Closed as not planned", self.replies(calls)[0])
 
     def test_untrusted_bot_quoted_and_unlisted_do_nothing(self):
@@ -100,9 +92,7 @@ class PlainCommands(unittest.TestCase):
             {"sender_id": 43},
         ):
             with self.subTest(kwargs=kwargs):
-                self.assertEqual(
-                    self.attempt("@admiral-worlock close this", **kwargs), []
-                )
+                self.assertEqual(self.attempt("@admiral-worlock close this", **kwargs), [])
         self.assertEqual(self.attempt("> @admiral-worlock close this"), [])
         self.assertEqual(self.attempt("@admiral-worlock close it please"), [])
 
