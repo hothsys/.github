@@ -76,22 +76,52 @@ def action_block(body):
     return "\n".join(body[idx:].splitlines()[1:]).strip()
 
 
-def last_action_item_is_boss(bodies, boss):
-    """True when the latest non-empty Action Items block names the Boss (or his login) as the owner of an open item.
-    bodies run oldest to newest. Empty blocks, comments with no block and admiral nudges are skipped, so they do not
-    clear an open Boss item. Same rule as chief-board.py."""
-    for body in reversed(bodies):
-        if not body or NUDGE_MARK in body:
-            continue
+UNBLOCK_MARK = "admiral-worlock-unblock"
+# A Boss comment answers his open item, except an Admiral command other than the ready words
+# (for example "@admiral-worlock lane auto" hands the card back to automation; it answers nothing).
+ANSWER_COMMANDS = {"ready", "queued", "unblocked"}
+
+
+def boss_comment_answers(body):
+    words = (body or "").strip().split()
+    if not words or not words[0].lower().startswith("@admiral-worlock"):
+        return True
+    return len(words) > 1 and words[1].lower().strip(".!,") in ANSWER_COMMANDS
+
+
+AGENT_LOGINS = {
+    x.strip().lower()
+    for x in os.environ.get("AGENT_LOGINS", "mindfazer,VetchTheSpy").split(",")
+    if x.strip()
+}
+
+
+def last_action_item_is_boss(entries, boss):
+    """True when a trusted account asked the Boss for something and he has not answered since.
+    entries run oldest to newest as (login, body). Same rule as board.py boss_has_action_item:
+    a block naming him on an open item opens the wait; only his own later comment, or the Admiral's
+    marked "Unblocked." for his thumbs-up, clears it. An agent's later "None", dropped line or tick
+    does not. Outside accounts and admiral nudges are ignored."""
+
+    def open_item(body):
         block = action_block(body)
-        if not block:
-            continue
-        return any(
+        return bool(block) and any(
             ("the boss" in ln.lower() or "@" + boss.lower() in ln.lower())
             and "[x]" not in ln.lower()
             for ln in block.splitlines()
         )
-    return False
+
+    waiting = False
+    for login, body in entries:
+        who = (login or "").lower()
+        if who == boss.lower():
+            if boss_comment_answers(body):
+                waiting = open_item(body)
+        elif who.removesuffix("[bot]") == "admiral-worlock" and UNBLOCK_MARK in (body or ""):
+            waiting = False
+        elif who in AGENT_LOGINS and body and NUDGE_MARK not in body and open_item(body):
+            waiting = True
+    return waiting
 
 
 BLOCKED_BY_RE = re.compile(r"(?i)\bblocked[\s-]*by\s+#(\d+)|\bdepends?\s+on\s+#(\d+)")
@@ -330,7 +360,9 @@ def compute(repo, boss, idle_h):
             label.get("name") == "needs-human" for label in i.get("labels", [])
         )  # the board shows these Blocked
         boss_turn = needs_human or last_action_item_is_boss(
-            [i.get("body")] + [c.get("body") for c in comments], boss
+            [((i.get("user") or {}).get("login"), i.get("body"))]
+            + [((c.get("user") or {}).get("login"), c.get("body")) for c in comments],
+            boss,
         )
         if (
             not i.get("assignees") and not boss_turn

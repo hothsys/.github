@@ -59,7 +59,8 @@ the same thread, once, and keep it short. You may:
 - Explain the current assignee, label, priority, or owner decision when verified. Respond does not change them.
 - Review a PR in the reply only when asked. Neither a reply nor a proposal is a formal approval.
 Special words (handled by scripts, not by you): "ping" gets "pong"; "queued", "ready" and "unblocked" get
-"Unblocked." with an Action Items block of None (this clears an open Boss item); "recheck" makes the gate look
+"Unblocked." with an Action Items block of None (an open Boss item clears only when the Boss typed the word
+himself or gave a thumbs-up; no agent's comment clears it); "recheck" makes the gate look
 at every open PR again. Plain phrases from the fixed list, exact as the first line of the comment and from a trusted account,
 are also script-handled: "move to <lane>" and "move this to <lane>" (backlog, ready, blocked, done,
 in progress, in review) move the card like the lane command, "close this" closes the issue, and

@@ -4,8 +4,8 @@
 One tap replaces the typed trigger words:
   - Issue comments: the Boss's thumbs-up on the LATEST comment of an open issue
     means ready/proceed, exactly as typing "@admiral-worlock ready" does: the
-    Admiral posts "Unblocked." with an empty Action Items block, which clears an
-    open Boss item on the board.
+    Admiral posts a marked "Unblocked.", which clears an open Boss item on the
+    board and in the digest.
   - PR bodies: the Boss's rocket on an open PR body means merge when green: once
     CI is green, no changes are requested, and the PR is not a draft and not in
     conflict, the Admiral squash-merges against the exact head commit, like the
@@ -155,6 +155,9 @@ ROCKET_MARK = re.compile(
 )
 ROCKET_FRESH_SECONDS = 6 * 3600
 ADMIRAL = "admiral-worlock[bot]"
+# The marker tells the board and digest that the Boss answered (his thumbs-up). They trust it
+# only from the Admiral's login, so an agent cannot forge it.
+UNBLOCK_BODY = "Unblocked.\n\n<!-- admiral-worlock-unblock -->\n\n## Action Items\nNone"
 
 
 def parse_ts(value):
@@ -248,7 +251,7 @@ def main():
                 break
             print(f"issue #{i['number']}: Boss thumbs-up on the latest comment -> ready")
             if not DRY:
-                comment(i["number"], "Unblocked.\n\n## Action Items\nNone")
+                comment(i["number"], UNBLOCK_BODY)
                 seen[str(r["id"])] = now
             actions += 1
 

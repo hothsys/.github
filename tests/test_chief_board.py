@@ -175,17 +175,35 @@ check(
     "Blocked",
 )
 check(
-    "later block saying None clears it",
+    "an agent's later None does not clear it",
     b.lane_for_issue(
         issue(assignees=1, body=BOSS, comments=["done\n\n**Action Items**\n- None.\n"]), set()
+    ),
+    "Blocked",
+)
+check(
+    "the Boss's own later None clears it",
+    b.lane_for_issue(
+        issue(assignees=1, body=BOSS, comments=["done\n\n**Action Items**\n- None.\n"], commenters=["hgosalia"]), set()
     ),
     "Ready",
 )
 check(
-    "later block with the Boss item checked clears it",
+    "an agent ticking the Boss item does not clear it",
     b.lane_for_issue(
         issue(
             assignees=1, body=BOSS, comments=["x\n\nAction Items\n- [x] Boss (@hgosalia): decide"]
+        ),
+        set(),
+    ),
+    "Blocked",
+)
+check(
+    "the Boss ticking his own item clears it",
+    b.lane_for_issue(
+        issue(
+            assignees=1, body=BOSS, comments=["x\n\nAction Items\n- [x] Boss (@hgosalia): decide"],
+            commenters=["hgosalia"],
         ),
         set(),
     ),
@@ -202,7 +220,7 @@ check(
     "Blocked",
 )
 check(
-    "newest non-empty block names someone else: Ready",
+    "an agent's newer block naming someone else keeps the Boss item: Blocked",
     b.lane_for_issue(
         issue(
             assignees=1,
@@ -210,6 +228,22 @@ check(
                 "a\n\nAction Items\n- The Boss: confirm",
                 "b\n\nAction Items\n- mindfazer: build",
             ],
+        ),
+        set(),
+    ),
+    "Blocked",
+)
+check(
+    "the Boss answering, then a block naming someone else: Ready",
+    b.lane_for_issue(
+        issue(
+            assignees=1,
+            comments=[
+                "a\n\nAction Items\n- The Boss: confirm",
+                "yes, A",
+                "b\n\nAction Items\n- mindfazer: build",
+            ],
+            commenters=["VetchTheSpy", "hgosalia", "VetchTheSpy"],
         ),
         set(),
     ),
@@ -282,8 +316,13 @@ check(
     "Blocked",
 )
 check(
-    "later priority-only block clears an earlier real item",
+    "an agent's later priority-only block does not clear an earlier real item",
     b.lane_for_issue(issue(assignees=1, body=BOSS, comments=[PRIO]), set()),
+    "Blocked",
+)
+check(
+    "the Boss's own priority-only block clears an earlier real item",
+    b.lane_for_issue(issue(assignees=1, body=BOSS, comments=[PRIO], commenters=["hgosalia"]), set()),
     "Ready",
 )
 check(
@@ -568,7 +607,24 @@ for form in ("Boss: run the Mac steps", "The Boss: run the Mac steps", "@hgosali
 for form in ("Boss: priority call.", "The Boss: priority call.", "@hgosalia: priority call.", "Boss (@hgosalia): set the priority"):
     check(f"priority-only owner line does not count: {form.split(':')[0]}", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] " + form)]), False)
 check("checked owner item does not count", b.boss_has_action_item([("mindfazer", "## Action Items\n- [x] The Boss: run the Mac steps")]), False)
-check("trusted None clears a Boss wait", b.boss_has_action_item([("mindfazer", "## Action Items\n- [ ] @hgosalia: decide"), ("VetchTheSpy", "## Action Items\nNone")]), False)
+ASK = ("mindfazer", "## Action Items\n- [ ] @hgosalia: decide")
+UNBLOCK = "Unblocked.\n\n<!-- admiral-worlock-unblock -->\n\n## Action Items\nNone"
+# Only the Boss clears his own wait; an agent's later block never does (the #107 incidents).
+check("agent None does not clear a Boss wait", b.boss_has_action_item([ASK, ("VetchTheSpy", "## Action Items\nNone")]), True)
+check("asking agent's own later None does not clear it", b.boss_has_action_item([ASK, ("mindfazer", "status\n\n## Action Items\nNone")]), True)
+check("agent dropping the line does not clear it", b.boss_has_action_item([ASK, ("mindfazer", "## Action Items\n- [ ] VetchTheSpy: review abc1234")]), True)
+check("agent ticking it does not clear it", b.boss_has_action_item([ASK, ("mindfazer", "## Action Items\n- [x] @hgosalia: decide")]), True)
+check("any Boss comment clears it", b.boss_has_action_item([ASK, ("hgosalia", "yes, go with option A")]), False)
+check("Boss typing the ready trigger clears it", b.boss_has_action_item([ASK, ("hgosalia", "@admiral-worlock ready")]), False)
+check("Boss lane handback is not an answer", b.boss_has_action_item([ASK, ("hgosalia", "@admiral-worlock lane auto")]), True)
+check("Boss recheck command is not an answer", b.boss_has_action_item([ASK, ("hgosalia", "@admiral-worlock recheck")]), True)
+check("Boss's own block can keep it open", b.boss_has_action_item([ASK, ("hgosalia", "thinking\n\n## Action Items\n- [ ] The Boss: decide by Friday")]), True)
+check("marked Unblocked from the Admiral (thumbs-up) clears it", b.boss_has_action_item([ASK, ("admiral-worlock", UNBLOCK)]), False)
+check("marked Unblocked, REST bot login form, clears it", b.boss_has_action_item([ASK, ("admiral-worlock[bot]", UNBLOCK)]), False)
+check("an agent cannot forge the unblock marker", b.boss_has_action_item([ASK, ("mindfazer", UNBLOCK)]), True)
+check("an unmarked Unblocked (agent typed ready) does not clear it", b.boss_has_action_item([ASK, ("admiral-worlock", "Unblocked.\n\n## Action Items\nNone")]), True)
+check("a new ask after his answer reopens it", b.boss_has_action_item([ASK, ("hgosalia", "yes"), ("mindfazer", "## Action Items\n- [ ] Boss: merge order?")]), True)
+check("lane: agent None after an ask keeps the issue Blocked", b.lane_for_issue(issue(assignees=1, comments=["## Action Items\n- [ ] @hgosalia: decide", "done\n\n## Action Items\nNone"], commenters=["mindfazer", "mindfazer"]), set()), "Blocked")
 check("lane shortcut cannot override needs-human", b.lane_for_issue(issue(assignees=1, labels=["needs-human"], comments=["@admiral-worlock lane Ready"]), set()), "Blocked")
 check(
     "a forced lane beats the computed one",

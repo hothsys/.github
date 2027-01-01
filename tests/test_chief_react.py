@@ -118,6 +118,9 @@ with patch.object(cr.subprocess, "run", return_value=CompletedProcess([], 0, std
         {"body": "Unblocked.\n\n## Action Items\nNone"},
     )
 
+check("thumbs-up Unblocked carries the board's unblock marker", "<!-- admiral-worlock-unblock -->" in cr.UNBLOCK_BODY, True)
+check("thumbs-up Unblocked still ends in an Action Items block", cr.UNBLOCK_BODY.endswith("## Action Items\nNone"), True)
+
 # A rejected POST exits visibly before saving or marking the reaction seen.
 responses = iter(
     [

@@ -85,7 +85,7 @@ issue = lambda n, t, assignees, age_h, comments=0: {"number": n, "title": t, "bo
 issues_api = [issue(73, "Security audit: known vulnerabilities", [], 5), issue(74, "Owned work", [{"login": "mindfazer"}], 5),
               dict(issue(75, "2026-12-05 Factory Digest", [], 30), labels=[{"name": "digest"}]),
               issue(78, "Fix Factory Digest", [], 5),
-              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose"),
+              dict(issue(76, "Boss decides", [], 5), body="Why.\n\n## Action Items\n- [ ] Boss (@hgosalia): choose", user={"login": "mindfazer"}),
               dict(issue(77, "Needs a human", [], 5), labels=[{"name": "needs-human"}])]
 d.api = fake_api({"repos/o/r/pulls?state=closed": [], "repos/o/r/pulls?state=open": [], "repos/o/r/issues?state=open": issues_api,
                   "repos/o/r/actions/runs": [runs], "repos/o/r/actions/workflows": [{"workflow_runs": [{"created_at": iso(5)}]}],
@@ -112,14 +112,21 @@ d.api = fake_api({"repos/o/r/actions/runs": [evil], "repos/o/r": [{"default_bran
 html_text = d.section("o/r", ([], [], [], [], [], [], [], [], d.failing_checks("o/r"), []))
 check("hostile: tag in a workflow name is escaped", "<img" not in html_text, True)
 check("hostile: quote in a run url cannot open an attribute", 'onclick="1"' not in html_text, True)
-# --- Boss item survives later empty blocks (same rule as chief-board.py) ---
-BOSS = "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide"
-check("boss: item stays open after an empty Action Items heading", d.last_action_item_is_boss([BOSS, "agreed\n\nAction items\n"], "hgosalia"), True)
-check("boss: item stays open after a comment with no block", d.last_action_item_is_boss([BOSS, "thanks"], "hgosalia"), True)
-check("boss: item stays open after an admiral nudge", d.last_action_item_is_boss([BOSS, "<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update."], "hgosalia"), True)
-check("boss: a later block saying None clears it", d.last_action_item_is_boss([BOSS, "done\n\nAction Items\n- None."], "hgosalia"), False)
-check("boss: a later checked item clears it", d.last_action_item_is_boss([BOSS, "x\n\nAction Items\n- [x] Boss (@hgosalia): decide"], "hgosalia"), False)
-check("boss: no block anywhere", d.last_action_item_is_boss(["x", "y"], "hgosalia"), False)
+# --- Boss item: only the Boss clears it (same rule as chief-board.py) ---
+BOSS = ("mindfazer", "Why\n\n## Action Items\n- [ ] Boss (@hgosalia): decide")
+UNBLOCK = "Unblocked.\n\n<!-- admiral-worlock-unblock -->\n\n## Action Items\nNone"
+lb = lambda *e: d.last_action_item_is_boss(list(e), "hgosalia")  # noqa: E731
+check("boss: item stays open after an empty Action Items heading", lb(BOSS, ("VetchTheSpy", "agreed\n\nAction items\n")), True)
+check("boss: item stays open after a comment with no block", lb(BOSS, ("VetchTheSpy", "thanks")), True)
+check("boss: item stays open after an admiral nudge", lb(BOSS, ("admiral-worlock[bot]", "<!-- admiral-worlock-nudge -->\nNo activity\n\n## Action Items\n- [ ] Post a status update.")), True)
+check("boss: an agent's later None does not clear it", lb(BOSS, ("mindfazer", "done\n\nAction Items\n- None.")), True)
+check("boss: an agent's tick does not clear it", lb(BOSS, ("VetchTheSpy", "x\n\nAction Items\n- [x] Boss (@hgosalia): decide")), True)
+check("boss: his own comment clears it", lb(BOSS, ("hgosalia", "yes")), False)
+check("boss: the Admiral's marked Unblocked clears it", lb(BOSS, ("admiral-worlock[bot]", UNBLOCK)), False)
+check("boss: an agent cannot forge the marker", lb(BOSS, ("mindfazer", UNBLOCK)), True)
+check("boss: an outsider's ask is ignored", lb(("outsider", "## Action Items\n- [ ] Boss (@hgosalia): decide")), False)
+check("boss: his lane handback is not an answer", lb(BOSS, ("hgosalia", "@admiral-worlock lane auto")), True)
+check("boss: no block anywhere", lb(("mindfazer", "x"), ("hgosalia", "y")), False)
 # Exhausted PRs stay in the normal Digest, including dependabot.
 with patch.dict(os.environ, {'CHIEF_STAGE':'4'}, clear=True):
     matrix = 'hothsys/matrix'
