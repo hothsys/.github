@@ -159,6 +159,14 @@ jobs:
               done
             done <<< "$ARTIFACT_PATH"
           else
+            # Downloading the tested artifact drops file permissions
+            # (#820), so a tracked launcher would ship in the ZIP
+            # without its executable bit. Restore the bit on every
+            # file the tagged commit tracks as executable that is
+            # present in the asset folder, before zipping. sha is set
+            # via GITHUB_ENV at tag validation.
+            # shellcheck disable=SC2154
+            bash .release-src/.github/scripts/release-restore-exec-bits.sh "$root" "$sha"
             zip_name="$REPO-$TAG.zip"
             # One path per line, each quoted: a path with spaces must not split.
             while IFS= read -r p; do
